@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" xmlns:c2pa="http://c2pa.org/manifest">
+<circle cx="512" cy="512" r="440" fill="#FFFFFF"/>
+<!-- B turned on its side: ears and eyes -->
+<path fill="#000000" fill-rule="evenodd" d="M232 540 V390 C232 180 500 180 512 345 C524 180 792 180 792 390 V540 Q792 572 760 572 H264 Q232 572 232 540 Z
+M320 430 a58 66 0 1 0 116 0 a58 66 0 1 0 -116 0 Z M588 430 a58 66 0 1 0 116 0 a58 66 0 1 0 -116 0 Z"/>
+<!-- Z: the body -->
+<path fill="#1E7BFF" d="M340 622 H684 V690 L468 784 H684 V854 H340 V786 L556 692 H340 Z"/>
+</svg>
