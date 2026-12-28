@@ -1,0 +1,57 @@
+export class ApiClientError extends Error {
+  status: number;
+  code?: string;
+  retryAfterSec?: number;
+  payload?: Record<string, unknown>;
+  constructor(message: string, status: number, code?: string, retryAfterSec?: number, payload?: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAfterSec = retryAfterSec;
+    this.payload = payload;
+  }
+}
+
+export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers || {});
+  headers.set("Accept", "application/json");
+  if (init.method && init.method.toUpperCase() !== "GET") {
+    headers.set("x-bzcoyn-request", "1");
+    if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(path, { ...init, headers, credentials: "include" });
+  let body: Record<string, unknown> = {};
+  const text = await res.text();
+  try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
+  if (!res.ok) {
+    throw new ApiClientError(
+      typeof body.error === "string" ? body.error : `Request failed (HTTP ${res.status})`,
+      res.status,
+      typeof body.code === "string" ? body.code : undefined,
+      typeof body.retryAfterSec === "number" ? body.retryAfterSec : undefined,
+      body,
+    );
+  }
+  return body as T;
+}
+
+export function fmtNum(v: string | number | null | undefined, digits = 2): string {
+  if (v === null || v === undefined || v === "") return "—";
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) return "—";
+  return n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+export function fmtSigned(v: string | number | null | undefined, digits = 2): string {
+  if (v === null || v === undefined || v === "") return "—";
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) return "—";
+  return `${n > 0 ? "+" : ""}${fmtNum(n, digits)}`;
+}
+
+export function pnlColor(v: string | number | null | undefined): string {
+  if (v === null || v === undefined) return "text-white";
+  const n = Number(v);
+  if (!Number.isFinite(n) || n === 0) return "text-white";
+  return n > 0 ? "text-[#4f9dff]" : "text-[#ff5d6d]";
+}
