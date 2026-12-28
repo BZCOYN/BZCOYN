@@ -1,0 +1,34 @@
+# Hand-over: Tickwire integration (2026-12-28)
+
+Written for the next developer or AI agent. Read `AGENTS.md` first, then `docs/TICKWIRE.md`.
+
+## Why this exists
+The owner moved from fxapis to **Tickwire** (https://tickwire.io) as the MT5 bridge and from Exness to **JustMarkets** (symbols `XAUUSD.m`, `BTCUSD.m`). The old fxapis flow kept failing ("account already connected", 500 on `/api/broker/session` because the app's MySQL/TiDB driver was pointed at a non-MySQL `DATABASE_URL`). Tickwire was added **next to** fxapis; nothing existing was removed.
+
+## What was added
+| File | Purpose |
+|---|---|
+| `api/bzcoyn/tickwire.ts` | Tickwire REST client (`X-API-Key`), env config, key-type detection, broker-agnostic symbol resolver (`XAUUSD` → `XAUUSD.m`/`XAUUSDm`/…), webhook HMAC check, event de-dup |
+| `api/bzcoyn/tickwireTrading.ts` | Demo verification, market data, order with SL/TP through `evaluateRiskGate`, modify SL/TP, close, status monitor, webhook handler |
+| `api/routes/tickwire.ts` | `/api/tickwire/*` routes (health public; everything else owner/admin + CSRF) |
+| `api/boot.ts` | Mounts the routes and the webhook at `TICKWIRE_WEBHOOK_PATH` (default `/hooks/tickwire`, outside `/api` so CSRF does not block Tickwire) |
+| `tests/tickwire.test.ts` | Signature (valid / tampered / wrong secret / stale / rotation), dedup, symbol allow-list incl. JustMarkets `.m` |
+| `.env.example`, `docs/TICKWIRE.md`, `docs/API_AND_SECRETS.md`, `AGENTS.md` | Variables and docs |
+
+## Hard rules you must keep
+- **Demo only.** An order is sent only if Tickwire's `account-information.type === "ACCOUNT_TRADE_MODE_DEMO"` and login/server match `TICKWIRE_EXPECTED_LOGIN` / `TICKWIRE_EXPECTED_SERVER`. Do not add a live switch.
+- **XAUUSD and BTCUSD only**, any broker suffix. Validation is in the zod schema *and* in `resolveAllowed` / `baseOfBrokerSymbol`.
+- **Every new order goes through `evaluateRiskGate`** (`api/bzcoyn/risk.ts`). Missing deal history, margin or tick value = blocked (fail-safe).
+- **SL mandatory** on open and modify. **Idempotency-Key** on every `/trade` call; same key = same result, never re-sent.
+- Never log or return keys. `/api/tickwire/health` only returns booleans/states.
+
+## Tested (Tickwire sandbox, not the owner's account)
+Status/health, quotes, 1m candles, rejections (no SL, EURUSD, lot > cap, SL wrong side, 2nd position same symbol), BUY 0.01 XAUUSD with SL+TP (filled, retcode 10009), idempotent repeat, SL/TP modify, close, webhooks (valid 200, duplicate ignored, forged 401, stale 401). Typecheck clean, 26 tests pass.
+
+## Not done / still open
+1. The **owner's JustMarkets demo** has not been tested — needs real `TICKWIRE_*` values on Render. Check `GET https://bzcoyn.onrender.com/api/tickwire/health` after deploy.
+2. BTCUSD execution not testable in the sandbox (symbol not listed there).
+3. The automatic engine (`api/bzcoyn/engine.ts`) and the AI analyst still read market data from **fxapis**; Tickwire is manual/owner-API only for now. Moving the engine to Tickwire is the next step.
+4. `DATABASE_URL` must be MySQL/TiDB (the code uses `mysql2`/drizzle-mysql). Without it, settings, AI model choice, audit log and persistent idempotency/dedup fall back to memory.
+5. No UI page yet for Tickwire; the routes are ready for one.
+6. The existing fxapis symbol list in `api/bzcoyn/config.ts` is still `XAUUSD`,`BTCUSD` without suffix.

@@ -14,3 +14,6 @@ Server-side environment variables — never expose values in frontend bundles, b
 MT5 login, password and server are entered per user on Connect, never placed in `.env`. Password travels browser→HTTPS→server→fxapis and is erased at fxapis on Disconnect. Only account identifiers and non-secret metadata are persisted.
 
 Encrypted DB key storage: AES-256-GCM with random 12-byte IV and SHA-256-derived key from `SESSION_SECRET`. API responses return only `openRouterKeyConfigured` and source (`env` or `server_db`), never the key. Environment-managed keys cannot be overwritten from Admin.
+
+## Tickwire
+See `docs/TICKWIRE.md` for the required `TICKWIRE_*` variables, routes, demo-only rules and the webhook contract.

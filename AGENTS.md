@@ -29,3 +29,4 @@ Read this before editing. Owner brief (28 Dec 2026), the OpenRouter/target speci
 - Keep `docs/*.md` synchronized with code; README links each authoritative doc. Markdown never enforces safety — server code does.
 - Keep `typescript-eslint` pinned `8.46.4` (registry `8.78.0` tarball 404).
 - Required checks: `npx tsc -b`, `npx vitest run tests/risk.test.ts tests/policy.test.ts`, `npm run build`; browser check 390×844 and 1440×900 with zero overflow/page errors. Never claim real MT5 execution unless actually run against a real demo account with owner keys.
+- Tickwire (demo-only MT5 bridge, broker-agnostic): read `docs/TICKWIRE.md` and the hand-over notes in `docs/HANDOVER_TICKWIRE.md` before touching `api/bzcoyn/tickwire*.ts` or `api/routes/tickwire.ts`.

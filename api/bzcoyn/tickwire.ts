@@ -1,0 +1,193 @@
+/**
+ * Tickwire client (https://tickwire.io/docs/). Server-only.
+ *
+ * Uses the documented `/users/current/accounts/{id}/…` REST API with the
+ * `X-API-Key` header. Every endpoint below was checked against
+ * https://tickwire.io/openapi.json and exercised in the Tickwire sandbox.
+ *
+ * Safety: BZCOYN only trades Tickwire accounts that the terminal itself reports
+ * as ACCOUNT_TRADE_MODE_DEMO, whose login and server match the configured
+ * expectations, and only XAUUSD / BTCUSD (plus a broker suffix like `m`).
+ */
+import crypto from "node:crypto";
+
+export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD"] as const;
+export type TickwireBase = (typeof TICKWIRE_ALLOWED_BASES)[number];
+
+export interface TwConfig {
+  baseUrl: string;
+  accountId: string;
+  apiKey: string;
+  tradingKey: string;
+  expectedLogin: string;
+  expectedServer: string;
+  symbols: TickwireBase[];
+  webhookPath: string;
+  webhookSecret: string;
+}
+
+const env = (n: string) => (process.env[n] || "").trim();
+
+export function tickwireConfig(): TwConfig {
+  const wanted = (env("TICKWIRE_SYMBOLS") || "XAUUSD,BTCUSD").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const symbols = wanted.filter((s): s is TickwireBase => (TICKWIRE_ALLOWED_BASES as readonly string[]).includes(s));
+  let path = env("TICKWIRE_WEBHOOK_PATH") || "/hooks/tickwire";
+  if (!path.startsWith("/")) path = `/${path}`;
+  if (path.startsWith("/api/")) path = "/hooks/tickwire"; // keep it out of the CSRF-guarded /api tree
+  return {
+    baseUrl: (env("TICKWIRE_BASE_URL") || "https://api.tickwire.io").replace(/\/+$/, ""),
+    accountId: env("TICKWIRE_ACCOUNT_ID"),
+    apiKey: env("TICKWIRE_API_KEY"),
+    tradingKey: env("TICKWIRE_TRADING_API_KEY") || env("TICKWIRE_API_KEY"),
+    expectedLogin: env("TICKWIRE_EXPECTED_LOGIN"),
+    expectedServer: env("TICKWIRE_EXPECTED_SERVER"),
+    symbols: symbols.length ? symbols : [...TICKWIRE_ALLOWED_BASES],
+    webhookPath: path,
+    webhookSecret: env("TICKWIRE_WEBHOOK_SECRET"),
+  };
+}
+
+/** Which variables are set (booleans only — never values). */
+export function tickwireVarPresence() {
+  const names = ["TICKWIRE_ACCOUNT_ID", "TICKWIRE_API_KEY", "TICKWIRE_BASE_URL", "TICKWIRE_EXPECTED_LOGIN", "TICKWIRE_EXPECTED_SERVER", "TICKWIRE_SYMBOLS", "TICKWIRE_TRADING_API_KEY", "TICKWIRE_WEBHOOK_PATH", "TICKWIRE_WEBHOOK_SECRET"];
+  return Object.fromEntries(names.map((n) => [n, Boolean(env(n))]));
+}
+
+/** Key kind from its documented prefix, so misconfiguration can be reported without showing the key. */
+export function keyKind(key: string): "full" | "read_only" | "sandbox" | "agent" | "legacy" | "missing" | "unknown" {
+  if (!key) return "missing";
+  if (key.startsWith("tw_live_")) return "full";
+  if (key.startsWith("tw_ro_")) return "read_only";
+  if (key.startsWith("twsk_")) return "sandbox";
+  if (key.startsWith("twag_")) return "agent";
+  if (key.startsWith("fxs_")) return "legacy";
+  return "unknown";
+}
+
+export function tickwireConfigured(): boolean {
+  const c = tickwireConfig();
+  return Boolean(c.apiKey && c.accountId);
+}
+
+export class TickwireError extends Error {
+  status: number; code: string; requestId: string | null; retryAfterSec: number | null;
+  constructor(status: number, code: string, message: string, requestId: string | null = null, retryAfterSec: number | null = null) {
+    super(message); this.name = "TickwireError"; this.status = status; this.code = code; this.requestId = requestId; this.retryAfterSec = retryAfterSec;
+  }
+}
+
+function scrubKey(text: string, ...keys: string[]): string {
+  let t = text;
+  for (const k of keys) if (k && k.length > 6) t = t.split(k).join("[redacted]");
+  return t.slice(0, 400);
+}
+
+type Opts = { method?: string; body?: unknown; trading?: boolean; idempotencyKey?: string; reason?: string; timeoutMs?: number };
+
+export async function twCall<T>(path: string, opts: Opts = {}): Promise<T> {
+  const c = tickwireConfig();
+  const key = opts.trading ? c.tradingKey : c.apiKey;
+  if (!key) throw new TickwireError(503, "TICKWIRE_KEY_MISSING", "TICKWIRE_API_KEY is not set on the server.");
+  const headers: Record<string, string> = { "X-API-Key": key, Accept: "application/json", "X-Actor": "bzcoyn" };
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  if (opts.reason) headers["X-Reason"] = encodeURIComponent(opts.reason).slice(0, 200);
+  let res: Response;
+  try {
+    res = await fetch(`${c.baseUrl}${path}`, {
+      method: opts.method || "GET", headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
+    });
+  } catch (e) {
+    const timeout = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+    throw new TickwireError(504, timeout ? "TICKWIRE_TIMEOUT" : "TICKWIRE_UNREACHABLE", timeout ? "Tickwire did not answer in time." : "Could not reach Tickwire from the server.");
+  }
+  const text = await res.text();
+  let json: unknown = null;
+  try { json = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
+  if (!res.ok) {
+    const e = (json && typeof json === "object" ? json : {}) as { code?: string; tickwireError?: string; error?: string; message?: string; requestId?: string };
+    const ra = Number(res.headers.get("retry-after"));
+    throw new TickwireError(res.status, e.code || e.tickwireError || e.error || `HTTP_${res.status}`,
+      scrubKey(e.message || `Tickwire answered HTTP ${res.status}.`, c.apiKey, c.tradingKey), e.requestId || null, Number.isFinite(ra) && ra > 0 ? ra : null);
+  }
+  return json as T;
+}
+
+// ---- Shapes (from the Tickwire OpenAPI document) ----
+export interface TwHealthSummary { status: string; connected: boolean | null; tradingEnabled: boolean | null; reasons: unknown[]; checkedAt: string | null; error: string | null }
+export interface TwAccount { _id: string; name: string; login: string | null; server: string; platform: string; state: string; connectionStatus: string; health?: TwHealthSummary }
+export interface TwAccountInfo { platform: string; broker?: string | null; currency: string; server?: string | null; balance: number; equity: number; margin: number; freeMargin: number; leverage: number; marginLevel?: number | null; tradeAllowed: boolean; investorMode?: boolean | null; login: number | string; type?: string | null }
+export interface TwHealth { status: string; connected: boolean; read_only?: boolean | null; trading_enabled?: boolean | null; reasons: unknown[]; reason_codes?: string[] | null; checked_at?: string | null; prices_live?: boolean }
+export interface TwPrice { symbol: string; bid: number; ask: number; profitTickValue?: number | null; lossTickValue?: number | null; time: string; brokerTime: string }
+export interface TwSpec { symbol: string; tickSize: number; minVolume: number; maxVolume: number; volumeStep: number; contractSize: number; digits: number; point: number; tradeMode?: string; stopsLevel?: number | null }
+export interface TwPosition { id: string; type: string; symbol: string; time: string; openPrice: number; currentPrice?: number | null; volume: number; swap: number; commission: number; profit: number; unrealizedProfit?: number; stopLoss?: number | null; takeProfit?: number | null; comment?: string | null; clientId?: string | null; updateTime?: string | null }
+export interface TwCandle { symbol: string; timeframe: string; time: string; open: number; high: number; low: number; close: number; tickVolume: number; spread?: number | null }
+export interface TwDeal { id: string; type: string; entryType?: string; time: string; symbol?: string; volume?: number; price?: number; profit?: number; commission?: number; swap?: number; positionId?: string }
+export interface TwTradeResult { numericCode: number; stringCode: string; message: string; orderId?: string | null; positionId?: string | null; outcome?: string; isEffective?: boolean | null; replayed?: boolean; price?: number }
+
+export const TW_SUCCESS_CODES = new Set([0, 10008, 10009, 10010, 10025]);
+
+const acct = (id: string) => `/users/current/accounts/${encodeURIComponent(id)}`;
+
+export const tw = {
+  account: (id: string) => twCall<TwAccount>(acct(id)),
+  info: (id: string) => twCall<TwAccountInfo>(`${acct(id)}/account-information`),
+  health: async (id: string): Promise<TwHealth> => {
+    try { return await twCall<TwHealth>(`${acct(id)}/health`); }
+    catch (e) { if (e instanceof TickwireError && e.status === 503) return { status: "down", connected: false, reasons: [e.code] }; throw e; }
+  },
+  symbols: (id: string) => twCall<string[]>(`${acct(id)}/symbols`),
+  price: (id: string, symbol: string) => twCall<TwPrice>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/current-price`),
+  spec: (id: string, symbol: string) => twCall<TwSpec>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/specification`),
+  candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "1h", limit = 100) =>
+    twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`),
+  positions: (id: string) => twCall<TwPosition[]>(`${acct(id)}/positions?includeDeals=false`),
+  deals: (id: string, startIso: string, endIso: string) => twCall<TwDeal[]>(`${acct(id)}/history-deals/time/${encodeURIComponent(startIso)}/${encodeURIComponent(endIso)}`),
+  margin: (id: string, body: { type: "ORDER_TYPE_BUY" | "ORDER_TYPE_SELL"; symbol: string; volume: number; openPrice: number }) =>
+    twCall<{ margin?: number }>(`${acct(id)}/calculate-margin`, { method: "POST", body }),
+  trade: (id: string, body: Record<string, unknown>, idempotencyKey: string, reason: string) =>
+    twCall<TwTradeResult>(`${acct(id)}/trade`, { method: "POST", body, trading: true, idempotencyKey, reason, timeoutMs: 45_000 }),
+};
+
+/** Map an allowed base (XAUUSD) to the broker's exact name (any broker: XAUUSD.m on JustMarkets, XAUUSDm, XAUUSD.r …). */
+export function resolveBrokerSymbol(base: string, brokerSymbols: string[]): string | null {
+  const b = base.toUpperCase();
+  if (!(TICKWIRE_ALLOWED_BASES as readonly string[]).includes(b)) return null;
+  if (brokerSymbols.includes(b)) return b;
+  const cand = brokerSymbols.filter((s) => s.toUpperCase().startsWith(b) && /^[a-z.#_+-]{1,3}$/i.test(s.slice(b.length)));
+  return cand.sort((x, y) => x.length - y.length)[0] || null;
+}
+
+/** The allowed base for a broker symbol name, or null if it is not XAUUSD/BTCUSD. */
+export function baseOfBrokerSymbol(symbol: string): TickwireBase | null {
+  const u = symbol.toUpperCase();
+  for (const b of TICKWIRE_ALLOWED_BASES) if (u === b || (u.startsWith(b) && /^[A-Z.#_+-]{1,3}$/.test(u.slice(b.length)))) return b;
+  return null;
+}
+
+// ---- Webhook signature verification (https://tickwire.io/docs/webhooks/#verify-the-signature) ----
+export function verifyTickwireSignature(secret: string, headers: { timestamp?: string | null; signature?: string | null; signatures?: string | null }, rawBody: string | Buffer, nowSec = Date.now() / 1000, toleranceS = 300): { ok: boolean; reason?: string } {
+  if (!secret) return { ok: false, reason: "secret_missing" };
+  const ts = headers.timestamp || "";
+  if (!/^\d{9,11}$/.test(ts)) return { ok: false, reason: "timestamp_missing" };
+  if (Math.abs(nowSec - Number(ts)) > toleranceS) return { ok: false, reason: "timestamp_out_of_tolerance" };
+  const given = String(headers.signatures || headers.signature || "");
+  if (!given) return { ok: false, reason: "signature_missing" };
+  const expected = crypto.createHmac("sha256", secret).update(`${ts}.`).update(rawBody).digest("hex");
+  const eb = Buffer.from(expected);
+  const ok = given.split(",").some((s) => { const sig = s.trim().replace(/^sha256=/, ""); const sb = Buffer.from(sig); return sb.length === eb.length && crypto.timingSafeEqual(sb, eb); });
+  return ok ? { ok: true } : { ok: false, reason: "signature_mismatch" };
+}
+
+// ---- Duplicate-event guard: Tickwire keeps one event id across retries/resends ----
+export class EventDeduper {
+  private seen = new Map<string, number>();
+  constructor(private ttlMs = 96 * 3600_000, private max = 20_000) {}
+  has(id: string, now = Date.now()): boolean { const t = this.seen.get(id); return t != null && now - t < this.ttlMs; }
+  add(id: string, now = Date.now()) {
+    this.seen.set(id, now);
+    if (this.seen.size > this.max) { for (const [k, t] of this.seen) { if (now - t >= this.ttlMs || this.seen.size > this.max) this.seen.delete(k); else break; } }
+  }
+}

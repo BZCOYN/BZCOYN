@@ -11,6 +11,9 @@ import { REQUEST_ID_HEADER, runWithRequestId } from "./lib/requestcontext";
 import { csrfGuard } from "./bzcoyn/auth";
 import { brokerRoutes } from "./routes/broker";
 import { adminRoutes } from "./routes/admin";
+import { tickwireRoutes } from "./routes/tickwire";
+import { tickwireConfig } from "./bzcoyn/tickwire";
+import { handleTickwireWebhook } from "./bzcoyn/tickwireTrading";
 import { startBackgroundLoop } from "./bzcoyn/engine";
 
 const app = new Hono<{ Bindings: HttpBindings }>();
@@ -82,6 +85,20 @@ app.use("/api/broker/*", csrfGuard);
 app.use("/api/admin/*", csrfGuard);
 app.route("/api/broker", brokerRoutes);
 app.route("/api/admin", adminRoutes);
+app.use("/api/tickwire/*", csrfGuard);
+app.route("/api/tickwire", tickwireRoutes);
+
+// Tickwire webhook receiver (https://tickwire.io/docs/webhooks/). The signature
+// covers the RAW body, so read it as text before any JSON parsing.
+app.post(
+  tickwireConfig().webhookPath,
+  bodyLimit({ maxSize: 256 * 1024, onError: (c) => c.json({ error: "payload too large" }, 413) }),
+  async (c) => {
+    const raw = await c.req.text();
+    const r = await handleTickwireWebhook(raw, (n) => c.req.header(n));
+    return c.json(r.body, r.status as 200);
+  },
+);
 startBackgroundLoop();
 
 app.all("/api/*", (c) => c.json({ error: "Not Found" }, 404));
