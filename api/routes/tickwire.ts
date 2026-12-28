@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { isAdmin, checkRate, clientIp } from "../bzcoyn/auth";
 import { tickwireConfig, tickwireConfigured, TickwireError, tw, type TickwireBase } from "../bzcoyn/tickwire";
-import { closeTickwirePosition, getManagedPositions, getMarket, modifyTickwirePosition, placeTickwireOrder, publicTickwireStatus, twMonitor, verifyDemoAccount } from "../bzcoyn/tickwireTrading";
+import { analyzeWithAi, closeTickwirePosition, getManagedPositions, getMarket, modifyTickwirePosition, placeTickwireOrder, publicTickwireStatus, twMonitor, verifyDemoAccount } from "../bzcoyn/tickwireTrading";
 
 const route = new Hono();
 
@@ -73,6 +73,13 @@ route.post("/positions/modify", async (c) => {
   const p = posSchema.safeParse(await c.req.json().catch(() => null));
   if (!p.success || p.data.stopLoss == null) return c.json({ error: "positionId, idempotencyKey and stopLoss required." }, 400);
   try { const r = await modifyTickwirePosition(p.data.positionId, p.data.stopLoss, p.data.takeProfit ?? null, p.data.idempotencyKey); return c.json(r, r.ok ? 200 : 422); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
+});
+
+route.post("/ai/analyze", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { symbol?: string };
+  const sym = String(b.symbol || "").toUpperCase();
+  if (sym !== "XAUUSD" && sym !== "BTCUSD") return c.json({ error: "symbol must be XAUUSD or BTCUSD" }, 400);
+  try { const r = await analyzeWithAi(sym); return c.json(r, r.ok ? 200 : 503); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
 });
 
 export { route as tickwireRoutes };

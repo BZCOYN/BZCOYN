@@ -5,12 +5,13 @@
  * XAUUSD/BTCUSD only, mandatory stop loss, emergency stop. There is no switch
  * that enables live-money trading through Tickwire.
  */
-import type { SettingsDTO } from "../../contracts/bzcoyn";
+import type { SettingsDTO, Provider } from "../../contracts/bzcoyn";
+import { callModel, getOpenRouterKey, parseJsonFromText, providerKeyConfigured } from "./ai";
 import { DEFAULT_SETTINGS } from "./config";
 import { evaluateRiskGate } from "./risk";
 import type { FxPosition, FxQuote, FxSymbolSpec } from "./fxapis";
-import { emergencyMemoryOverride, getKv, getSettings, logAudit, setKv } from "./store";
-import { johannesburgDayStartIso } from "./policy";
+import { emergencyMemoryOverride, getKv, getModelRolesSafe, getSettings, logAudit, setKv } from "./store";
+import { johannesburgDayStartIso, RegimeSchema } from "./policy";
 import {
   tw, tickwireConfig, tickwireConfigured, TickwireError, resolveBrokerSymbol, baseOfBrokerSymbol, TW_SUCCESS_CODES,
   keyKind, tickwireVarPresence, EventDeduper, verifyTickwireSignature,
@@ -181,14 +182,15 @@ export const twMonitor = { lastEventAt: null as string | null, lastHealthEvent: 
 export async function publicTickwireStatus() {
   const c = tickwireConfig();
   const base = { variables: tickwireVarPresence(), apiKeyKind: keyKind(c.apiKey), tradingKeyKind: keyKind(c.tradingKey), symbolsAllowed: c.symbols, webhookPath: c.webhookPath, webhookSecretSet: Boolean(c.webhookSecret), webhookLastEventAt: twMonitor.lastEventAt, liveTrading: "disabled (demo only)" as const };
-  if (!tickwireConfigured()) return { ...base, api: { ok: false, error: "TICKWIRE_API_KEY and TICKWIRE_ACCOUNT_ID must be set." } };
+  const ai = await aiModelsPublic().catch(() => null);
+  if (!tickwireConfigured()) return { ...base, ai, api: { ok: false, error: "TICKWIRE_API_KEY and TICKWIRE_ACCOUNT_ID must be set." } };
   try {
     const v = await verifyDemoAccount();
     const symbols = await brokerSymbols().catch(() => [] as string[]);
-    return { ...base, api: { ok: true }, account: { state: v.state, connectionStatus: v.connectionStatus, health: v.health?.status ?? null, connected: v.connected, isDemo: v.isDemo, loginMatches: v.loginMatches, serverMatches: v.serverMatches, tradeAllowed: v.tradeAllowed, verified: v.ok, problems: v.reasons }, brokerSymbols: Object.fromEntries(c.symbols.map((b) => [b, resolveBrokerSymbol(b, symbols)])) };
+    return { ...base, ai, api: { ok: true }, account: { state: v.state, connectionStatus: v.connectionStatus, health: v.health?.status ?? null, connected: v.connected, isDemo: v.isDemo, loginMatches: v.loginMatches, serverMatches: v.serverMatches, tradeAllowed: v.tradeAllowed, verified: v.ok, problems: v.reasons }, brokerSymbols: Object.fromEntries(c.symbols.map((b) => [b, resolveBrokerSymbol(b, symbols)])) };
   } catch (e) {
     const te = e instanceof TickwireError ? e : null;
-    return { ...base, api: { ok: false, status: te?.status ?? null, code: te?.code ?? "ERROR", error: te?.message ?? "Unexpected error", requestId: te?.requestId ?? null } };
+    return { ...base, ai, api: { ok: false, status: te?.status ?? null, code: te?.code ?? "ERROR", error: te?.message ?? "Unexpected error", requestId: te?.requestId ?? null } };
   }
 }
 
@@ -216,4 +218,41 @@ export async function handleTickwireWebhook(raw: string, h: (n: string) => strin
   void setKv(`tw_evt:${eventId}`, { at, type }).catch(() => undefined);
   void logAudit("tickwire", "webhook", `${type} ${eventId}`.slice(0, 200));
   return { status: 200, body: { ok: true } };
+}
+
+// ---- AI market read on Tickwire data (optional; never places orders) ----
+
+const aiMem = { day: "", count: 0 };
+const AI_DAILY_CAP_FALLBACK = 24;
+
+export async function aiModelsPublic() {
+  const r = await getModelRolesSafe();
+  const badge = (m: typeof r.primary) => (m ? { provider: m.provider as Provider, modelId: m.modelId, label: m.label } : null);
+  const keySet = Boolean(await getOpenRouterKey().catch(() => null));
+  return { primary: badge(r.primary), reviewer: badge(r.reviewer), source: r.source, openRouterKeySet: keySet };
+}
+
+export async function analyzeWithAi(base: TickwireBase) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (aiMem.day !== day) { aiMem.day = day; aiMem.count = 0; }
+  if (aiMem.count >= AI_DAILY_CAP_FALLBACK) return { ok: false as const, error: `Daily AI request cap reached (${AI_DAILY_CAP_FALLBACK}). Trading is unaffected.` };
+  const roles = await getModelRolesSafe();
+  const candidates = [roles.primary, roles.reviewer].filter((m): m is NonNullable<typeof m> => Boolean(m));
+  if (!candidates.length) return { ok: false as const, error: "No AI model selected." };
+  const m = await getMarket(base);
+  if (!m.symbol || !m.quote) return { ok: false as const, error: m.error || "No market data." };
+  const candles = await tw.candles(tickwireConfig().accountId, m.symbol, "5m", 48);
+  const ctx = { symbol: m.symbol, bid: m.quote.bid, ask: m.quote.ask, spreadPoints: m.quote.spread, m5: candles.map((c) => [c.time.slice(11, 16), c.open, c.high, c.low, c.close]) };
+  const prompt = `You are an optional market-regime analyst for ${base}. You never place trades. Reply with JSON only: {"market_regime":"trend|range|high_volatility|uncertain","bias":"bullish|bearish|neutral","confidence":0..1,"reasons":[<=4 short strings],"risks":[<=4 short strings],"valid_until":"ISO time about 20 minutes after ${new Date().toISOString()}"}. Data (M5 candles time,open,high,low,close): ${JSON.stringify(ctx).slice(0, 3500)}`;
+  const errors: string[] = [];
+  for (const role of candidates) {
+    if (role.provider !== "openrouter" && !providerKeyConfigured(role.provider as Provider)) { errors.push(`${role.modelId}: ${role.provider} key not set`); continue; }
+    try {
+      aiMem.count += 1;
+      const r = await callModel({ provider: role.provider as Provider, modelId: role.modelId, role: "tickwire-analyst", prompt, priceIn: role.priceIn, priceOut: role.priceOut, maxOutputTokens: 350, timeoutMs: 40_000 });
+      const analysis = parseJsonFromText(r.text, RegimeSchema);
+      return { ok: true as const, model: role.modelId, underlyingModel: r.underlyingModel || role.modelId, symbol: m.symbol, analysis, note: "AI read only — it does not place or approve orders." };
+    } catch (e) { errors.push(`${role.modelId}: ${e instanceof Error ? e.message : "error"}`); }
+  }
+  return { ok: false as const, error: errors.join(" | ").slice(0, 600) };
 }

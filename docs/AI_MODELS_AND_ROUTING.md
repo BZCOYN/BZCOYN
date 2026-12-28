@@ -21,6 +21,9 @@ Fetched from `https://openrouter.ai/api/v1/models`; prices shown as USD per 1M i
 
 OpenRouter free-tier guidance (20 RPM; 50/day or 1,000/day after qualifying $10 credit purchase per docs) must be verified in the user's dashboard. Free models can queue, rate-limit or disappear; failed attempts can count. Direct OpenAI and Gemini adapters also remain.
 
+## Current defaults (2026-12-28)
+Primary `z-ai/glm-5.3:free`, reviewer/fallback `nvidia/nemotron-3-ultra-550b-a55b:free`. Override with `AI_PRIMARY_MODEL` / `AI_REVIEWER_MODEL` or in Admin (Admin needs a working MySQL `DATABASE_URL`). Tickwire market read: `POST /api/tickwire/ai/analyze` (see `docs/TICKWIRE.md`).
+
 ## Selection and benchmarks
 Strong-models-only defaults ON and blocks lightweight nano/mini/lite and `openrouter/free` from Primary. Candidate set prioritizes Grok, DeepSeek reasoning, Nemotron Ultra and GLM, and also includes user-requested Qwen3.8-27B and Gemini 3.8 Flash. There is **no silent weak fallback**.
 

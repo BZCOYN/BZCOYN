@@ -20,7 +20,8 @@ Source of truth: https://tickwire.io/docs/ and https://tickwire.io/openapi.json.
 
 ## Routes
 - `GET /api/tickwire/health` — public, secret-free: which variables are set, key type, API reachable, account connected/demo/login/server match.
-- Admin only (owner session + CSRF header): `GET /api/tickwire/status`, `GET /api/tickwire/market`, `GET /api/tickwire/candles?symbol=XAUUSD&timeframe=1m`, `GET /api/tickwire/positions`, `POST /api/tickwire/orders/market`, `POST /api/tickwire/positions/modify`, `POST /api/tickwire/positions/close`.
+- Website: the connect card shows `src/sections/TickwirePanel.tsx` when the Tickwire account is connected.
+- Admin only (owner session + CSRF header): `POST /api/tickwire/ai/analyze` (AI market read, advice only), `GET /api/tickwire/status`, `GET /api/tickwire/market`, `GET /api/tickwire/candles?symbol=XAUUSD&timeframe=1m`, `GET /api/tickwire/positions`, `POST /api/tickwire/orders/market`, `POST /api/tickwire/positions/modify`, `POST /api/tickwire/positions/close`.
 
 ## Webhook
 Register `https://<your-domain>/hooks/tickwire` (or your `TICKWIRE_WEBHOOK_PATH`) with `POST https://api.tickwire.io/v1/webhooks`; store the returned secret as `TICKWIRE_WEBHOOK_SECRET`.

@@ -143,6 +143,20 @@ export async function updateSettings(patch: SettingsPatch): Promise<SettingsDTO>
 export type ModelRow = typeof bzcoynModels.$inferSelect;
 export async function listModels(): Promise<ModelRow[]> { await ensureDb(); return getDb().select().from(bzcoynModels).orderBy(bzcoynModels.provider, bzcoynModels.modelId); }
 export async function getModelRoles() { const all = await listModels(); return { primary: all.find((m) => m.isPrimary && m.enabled) || null, reviewer: all.find((m) => m.isReviewer && m.enabled) || null, all }; }
+/**
+ * Model roles that still work when the database is unreachable: DB choice first,
+ * otherwise AI_PRIMARY_MODEL / AI_REVIEWER_MODEL (OpenRouter ids), otherwise the
+ * free seed defaults (GLM 5.3 free primary, Nemotron 3 Ultra free reviewer).
+ */
+export async function getModelRolesSafe(): Promise<{ primary: ModelRow | null; reviewer: ModelRow | null; source: "database" | "env" | "defaults" }> {
+  try { const r = await getModelRoles(); if (r.primary || r.reviewer) return { primary: r.primary, reviewer: r.reviewer, source: "database" }; } catch { /* DB down */ }
+  const now = new Date();
+  const mk = (modelId: string, role: "p" | "r"): ModelRow => { const seed = SEED_MODELS.find((m) => m.modelId === modelId); const free = modelId.endsWith(":free"); return { id: `fallback-${role}`, provider: (seed?.provider || "openrouter") as string, modelId, label: seed?.label || modelId, enabled: true, isPrimary: role === "p", isReviewer: role === "r", priceIn: seed?.priceIn || (free ? "0" : "0"), priceOut: seed?.priceOut || (free ? "0" : "0"), createdAt: now, updatedAt: now } as unknown as ModelRow; };
+  const envP = (process.env.AI_PRIMARY_MODEL || "").trim(), envR = (process.env.AI_REVIEWER_MODEL || "").trim();
+  const dP = SEED_MODELS.find((m) => m.isPrimary && m.enabled)?.modelId || null, dR = SEED_MODELS.find((m) => m.isReviewer && m.enabled)?.modelId || null;
+  const p = envP || dP, r = envR || dR;
+  return { primary: p ? mk(p, "p") : null, reviewer: r ? mk(r, "r") : null, source: envP || envR ? "env" : "defaults" };
+}
 export async function createModel(data: { provider: "openai" | "gemini" | "openrouter"; modelId: string; label?: string; enabled?: boolean; priceIn?: string; priceOut?: string }) {
   await ensureDb(); const id = crypto.randomUUID();
   await getDb().insert(bzcoynModels).values({ id, provider: data.provider, modelId: data.modelId, label: data.label || data.modelId, enabled: data.enabled ?? true, isPrimary: false, isReviewer: false, priceIn: data.priceIn || "0", priceOut: data.priceOut || "0" }).onDuplicateKeyUpdate({ set: { enabled: data.enabled ?? true, updatedAt: new Date() } });

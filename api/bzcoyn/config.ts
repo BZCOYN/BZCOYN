@@ -10,15 +10,15 @@ export const DEFAULT_SETTINGS = {
 };
 
 export const SEED_MODELS = [
-  { provider: "openai" as const, modelId: "gpt-6-luna", label: "GPT-6 Luna", enabled: true, isPrimary: true, isReviewer: false, priceIn: "0.10", priceOut: "0.50" },
-  { provider: "gemini" as const, modelId: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", enabled: true, isPrimary: false, isReviewer: true, priceIn: "1.50", priceOut: "7.50" },
+  { provider: "openai" as const, modelId: "gpt-6-luna", label: "GPT-6 Luna", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0.10", priceOut: "0.50" },
+  { provider: "gemini" as const, modelId: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", enabled: false, isPrimary: false, isReviewer: false, priceIn: "1.50", priceOut: "7.50" },
   { provider: "openai" as const, modelId: "gpt-6.2-sol", label: "GPT-6.2 Sol (optional upgrade)", enabled: false, isPrimary: false, isReviewer: false, priceIn: "2", priceOut: "10" },
   { provider: "openrouter" as const, modelId: "x-ai/grok-4.7", label: "Grok 4.7 (paid)", enabled: false, isPrimary: false, isReviewer: false, priceIn: "2", priceOut: "6" },
-  { provider: "openrouter" as const, modelId: "nvidia/nemotron-3-ultra-550b-a55b:free", label: "Nemotron 3 Ultra (free)", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0", priceOut: "0" },
+  { provider: "openrouter" as const, modelId: "nvidia/nemotron-3-ultra-550b-a55b:free", label: "Nemotron 3 Ultra (free)", enabled: true, isPrimary: false, isReviewer: true, priceIn: "0", priceOut: "0" },
   { provider: "openrouter" as const, modelId: "qwen/qwen3.8-27b", label: "Qwen3.8 27B", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0.06", priceOut: "1.96" },
   { provider: "openrouter" as const, modelId: "google/gemini-3.8-flash", label: "Gemini 3.8 Flash", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0.825", priceOut: "4.125" },
   { provider: "openrouter" as const, modelId: "deepseek/deepseek-v4-pro", label: "DeepSeek V4 Pro", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0.89", priceOut: "1.5069" },
-  { provider: "openrouter" as const, modelId: "z-ai/glm-5.3:free", label: "GLM 5.3 (free)", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0", priceOut: "0" },
+  { provider: "openrouter" as const, modelId: "z-ai/glm-5.3:free", label: "GLM 5.3 (free)", enabled: true, isPrimary: true, isReviewer: false, priceIn: "0", priceOut: "0" },
   { provider: "openrouter" as const, modelId: "openrouter/free", label: "Free Models Router (unpinned)", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0", priceOut: "0" },
 ];
 

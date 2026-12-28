@@ -15,6 +15,12 @@ The owner moved from fxapis to **Tickwire** (https://tickwire.io) as the MT5 bri
 | `tests/tickwire.test.ts` | Signature (valid / tampered / wrong secret / stale / rotation), dedup, symbol allow-list incl. JustMarkets `.m` |
 | `.env.example`, `docs/TICKWIRE.md`, `docs/API_AND_SECRETS.md`, `AGENTS.md` | Variables and docs |
 
+## Update 2 (same day): website screen + free AI
+- `src/sections/TickwirePanel.tsx` (new) + `src/sections/ConnectScreen.tsx`: when `GET /api/tickwire/health` reports the account connected, the connect card shows the Tickwire demo panel instead of the fxapis login form (status, owner unlock with `ADMIN_ACCESS_CODE`, balance, XAUUSD/BTCUSD quotes, order form with mandatory SL, positions with close, AI market read). The old fxapis form is still one click away ("Use the old fxapis login form instead"). This removes the "Server search is offline until FXAPIS_API_KEY…" message for Tickwire users.
+- AI defaults (`api/bzcoyn/config.ts` SEED_MODELS): primary **GLM 5.3 free** (`z-ai/glm-5.3:free`), reviewer/fallback **Nemotron 3 Ultra free** (`nvidia/nemotron-3-ultra-550b-a55b:free`). Picked from the live OpenRouter free list on 2026-12-28 (both 1M context, strongest general free models listed). GPT-6 Luna / Gemini seeds are now disabled by default.
+- `getModelRolesSafe()` in `api/bzcoyn/store.ts`: DB choice → `AI_PRIMARY_MODEL` / `AI_REVIEWER_MODEL` env → free defaults, so models show and work even while the DB is down.
+- `POST /api/tickwire/ai/analyze {symbol}` (admin): Tickwire M5 candles → model → `RegimeSchema` JSON. Tries primary, then reviewer. In-memory cap 24 calls/day. Advice only; never places orders. Needs `OPENROUTER_API_KEY` on the server. Not yet tested with a real OpenRouter key.
+
 ## Hard rules you must keep
 - **Demo only.** An order is sent only if Tickwire's `account-information.type === "ACCOUNT_TRADE_MODE_DEMO"` and login/server match `TICKWIRE_EXPECTED_LOGIN` / `TICKWIRE_EXPECTED_SERVER`. Do not add a live switch.
 - **XAUUSD and BTCUSD only**, any broker suffix. Validation is in the zod schema *and* in `resolveAllowed` / `baseOfBrokerSymbol`.
