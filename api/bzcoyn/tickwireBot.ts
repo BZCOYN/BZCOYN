@@ -10,21 +10,22 @@
  * - Time exit: closes robot positions after settings.timeExitMinutes.
  * State is kept in memory and mirrored to the KV table when the database works; after a restart without a DB it starts stopped (safe).
  */
-import { atrSeries, detectSetup, type Candle } from "./indicators";
+import { atrSeries, detectSetup, ema, type Candle, type SetupCandidate } from "./indicators";
 import { getKv, setKv, logAudit } from "./store";
 import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, type TickwireBase, type TwCandle } from "./tickwire";
-import { analyzeWithAi, closeTickwirePosition, getMarket, modifyTickwirePosition, placeTickwireOrder, safeSettings, verifyDemoAccount } from "./tickwireTrading";
+import { aiKeyAvailable, analyzeWithAi, closeTickwirePosition, getMarket, modifyTickwirePosition, placeTickwireOrder, safeSettings, verifyDemoAccount } from "./tickwireTrading";
 import { DEMO_BOT_LIMITS } from "./config";
 
 export const BOT_COMMENT = "bzcoyn-bot";
-const TICK_MS = 30_000;
+const TICK_MS = 15_000;
 
 export interface BotLog { at: string; symbol?: string; text: string; kind: "info" | "trade" | "skip" | "error" }
 export const bot = {
-  running: false, symbols: ["XAUUSD", "BTCUSD"] as TickwireBase[], useAi: true,
+  running: false, symbols: ["XAUUSD", "BTCUSD"] as TickwireBase[], useAi: false,
   startedAt: null as string | null, lastTickAt: null as string | null, status: {} as Record<string, string>,
   lastCandle: {} as Record<string, number>, log: [] as BotLog[], busy: false,
 };
+let aiFailUntil = 0;
 const protectTried = new Map<string, number>();
 const aiCache = new Map<string, { at: number; bias: string; confidence: number; model: string }>();
 
@@ -48,6 +49,22 @@ export async function stopBot() {
   bot.running = false; bot.status = {}; addLog({ kind: "info", text: "Robot stopped. Open trades keep their stop loss and take profit." });
   await persist(); await logAudit("admin", "tickwire_bot_stop", "").catch(() => undefined);
   return { ok: true as const };
+}
+
+/**
+ * Fast M1 momentum scalp (used when the slower trend-pullback setup has no signal).
+ * BUY: EMA5 > EMA13, EMA13 rising, last closed candle bullish with a real body (≥ 0.25 ATR), price not over-extended (< 1.5 ATR from EMA13).
+ * SELL: mirror. Fires at most once per closed candle per pair. Needs no API keys.
+ */
+export function detectScalp(c1: Candle[]): SetupCandidate | null {
+  if (c1.length < 40) return null;
+  const close = c1.map((c) => c.close), e5 = ema(close, 5), e13 = ema(close, 13), atr = atrSeries(c1, 14);
+  const i = c1.length - 1, last = c1[i], f = e5[i], m = e13[i], m3 = e13[i - 3], a = atr[i];
+  if (f == null || m == null || m3 == null || a == null || !(a > 0)) return null;
+  const body = last.close - last.open;
+  if (f > m && m > m3 && body >= 0.25 * a && last.close > f && last.close - m < 1.5 * a) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: m, reason: "M1 momentum scalp (EMA5 > EMA13, rising)" };
+  if (f < m && m < m3 && -body >= 0.25 * a && last.close < f && m - last.close < 1.5 * a) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: m, reason: "M1 momentum scalp (EMA5 < EMA13, falling)" };
+  return null;
 }
 
 function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
@@ -84,10 +101,13 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
 }
 
 async function aiAgrees(base: TickwireBase, dir: "buy" | "sell"): Promise<{ ok: boolean; note: string }> {
+  // AI is optional: with no AI key, or while the AI is failing, the robot trades on strategy rules alone (no waiting).
+  if (!(await aiKeyAvailable())) return { ok: true, note: "no AI key — strategy rules only" };
+  if (aiFailUntil > Date.now()) return { ok: true, note: "AI paused after an error — strategy rules only" };
   let a = aiCache.get(base);
   if (!a || Date.now() - a.at > 15 * 60_000) {
-    const r = await analyzeWithAi(base).catch((e) => ({ ok: false as const, error: e instanceof Error ? e.message : "error" }));
-    if (!r.ok) return { ok: true, note: `AI unavailable (${String(r.error).slice(0, 120)}); using strategy rules only` };
+    const r = await analyzeWithAi(base, { timeoutMs: 15_000 }).catch((e) => ({ ok: false as const, error: e instanceof Error ? e.message : "error" }));
+    if (!r.ok) { aiFailUntil = Date.now() + 10 * 60_000; addLog({ kind: "info", text: `AI unavailable, trading on rules only for 10 min: ${String(r.error).slice(0, 160)}` }); return { ok: true, note: "AI unavailable — strategy rules only" }; }
     a = { at: Date.now(), bias: r.analysis.bias, confidence: r.analysis.confidence, model: r.underlyingModel || r.model }; aiCache.set(base, a);
   }
   const against = (dir === "buy" && a.bias === "bearish") || (dir === "sell" && a.bias === "bullish");
@@ -134,8 +154,8 @@ export async function tick() {
         const inTrade = openHere > 0 ? ` (${openHere} open)` : "";
         const [r1, r5] = await Promise.all([tw.candles(id, m.symbol, "1m", 120), tw.candles(id, m.symbol, "5m", 320)]);
         const c1 = r1.map(toC).filter((c) => c.timeMs + 60_000 <= now - 1000), c5 = r5.map(toC).filter((c) => c.timeMs + 300_000 <= now - 1000);
-        const cand = detectSetup(c1, c5);
-        if (!cand) { bot.status[base] = `Watching ${m.symbol}${inTrade} — waiting for next setup`; continue; }
+        const cand = detectSetup(c1, c5) ?? detectScalp(c1);
+        if (!cand) { bot.status[base] = `Watching ${m.symbol}${inTrade} — scanning for the next scalp`; continue; }
         if (bot.lastCandle[base] === cand.candleTimeMs) continue;
         bot.lastCandle[base] = cand.candleTimeMs;
         let aiNote = "";

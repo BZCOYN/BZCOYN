@@ -57,3 +57,11 @@ Status/health, quotes, 1m candles, rejections (no SL, EURUSD, lot > cap, SL wron
 - Safety: every robot tick adds an ATR-based stop loss to any XAUUSD/BTCUSD position that has none (including trades opened outside BZCOYN). SL can never be removed.
 - Unchanged: demo-only verification, exact login/server match, XAUUSD/BTCUSD allow-list, mandatory SL, robot lot cap (`lotSize`), daily trade cap, margin buffers, idempotency keys, time exit.
 - Sandbox-tested: with a gold trade open the robot opened 2 more gold trades, was blocked at 3/3, and added a missing SL to an unprotected SELL.
+
+## Update: scalping signal, AI optional, own AI models
+
+- `detectScalp` (api/bzcoyn/tickwireBot.ts): M1 momentum scalp used when the slower `detectSetup` has no signal. BUY when EMA5 > EMA13, EMA13 rising, last closed candle bullish with body ≥ 0.25 ATR and close < 1.5 ATR from EMA13; SELL mirrored. Once per closed candle per pair. Loop every 15 s. Simulated random-walk day: ~300 signals; real trades are limited by 3 per pair, 6 total, 40 per day (`maxDailyTrades`).
+- Not true HFT: Tickwire is a REST API and orders take a network round trip; this is fast scalping.
+- AI filter is OFF by default and fully optional. With no AI key the robot never calls AI. If AI fails it pauses AI for 10 minutes and trades on rules only (15 s AI timeout in the robot).
+- Extra OpenAI-compatible models from any provider: set `OPENAI_BASE_URL`, `OPENAI_API_KEY` and `AI_EXTRA_MODELS` (comma list, e.g. `gpt-6-luna-trial,minimax-m3.1-flash-trial`). They are tried before the OpenRouter models.
+- The spinning 3D coin was removed from the connect/robot page.
