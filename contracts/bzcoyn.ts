@@ -1,6 +1,6 @@
 export type ConnectionStatus = "Connecting" | "Connected" | "Disconnected" | "Error";
 export type StepState = "pending" | "active" | "done" | "error";
-export type Provider = "openai" | "gemini";
+export type Provider = "openai" | "gemini" | "openrouter";
 
 export interface ChecklistStep {
   key: "server" | "account" | "market" | "ai" | "engine";
@@ -34,6 +34,21 @@ export interface SettingsDTO {
   emergencyStop: boolean;
   dailyAiCapUsd: string;
   commissionPerLot: string;
+  dailyTarget: string;
+  targetCurrency: string;
+  dailyMaxLossAmount: string;
+  lockClosePositions: boolean;
+  pyramidEnabled: boolean;
+  pyramidMinProfitBuffer: string;
+  maxMarginUsagePct: string;
+  minFreeMarginPct: string;
+  maxBasketRiskPct: string;
+  aiEnabled: boolean;
+  aiIntervalHours: number;
+  monthlyAiBudgetUsd: string;
+  aiDailyRequestCap: number;
+  aiMaxOutputTokens: number;
+  strongModelsOnly: boolean;
   updatedAt: string;
 }
 
@@ -118,6 +133,12 @@ export interface LiveStateDTO {
   suggestedStops: Record<string, { buy: { sl: string; tp: string }; sell: { sl: string; tp: string } } | null>;
   models: ModelBadgePair;
   settings: SettingsDTO;
+  dailyLock?: {
+    date: string; currency: string; targetAmount: string; realizedNet: string | null;
+    targetLocked: boolean; lossLocked: boolean; reason: string | null;
+    lockMessage: string | null; timezone: string;
+  };
+  analyst?: { enabled: boolean; lastRunAt: string | null; status: string; summary: string | null };
   checkedAt: string;
 }
 
@@ -192,6 +213,9 @@ export interface ModelAdminDTO {
   priceIn: string;
   priceOut: string;
   available: boolean | null;
+  contextLength?: number | null;
+  isFree?: boolean;
+  pricingVerifiedAt?: string | null;
 }
 
 export interface AdminOverviewDTO {
@@ -200,6 +224,12 @@ export interface AdminOverviewDTO {
   unavailableConfigured: { modelId: string; provider: Provider; reason: string }[];
   liveTradingMasterEnv: boolean;
   aiCostTodayUsd: string;
+  aiMonthlyCostUsd?: string;
+  aiMonthlyRequests?: number;
+  openRouterKeyConfigured?: boolean;
+  openRouterKeySource?: "env" | "server_db" | null;
+  benchmark?: BenchmarkSummary | null;
+  openRouterCandidates?: { id: string; name: string; priceIn: string; priceOut: string; contextLength: number | null; isFree: boolean; added: boolean }[];
   engineHeartbeat: { running: boolean; lastTickAt: string | null; tickIntervalMs: number };
   members: MemberDTO[];
   audit: { id: string; action: string; detail: string; createdAt: string }[];
@@ -222,9 +252,18 @@ export interface MemberDTO {
 }
 
 export interface ConnectionTestResult {
-  target: "fxapis" | "database" | "openai" | "gemini" | "supabase";
+  target: "fxapis" | "database" | "openai" | "gemini" | "openrouter" | "supabase";
   ok: boolean;
   latencyMs: number;
   message: string;
   detail?: string;
+}
+
+export interface BenchmarkModelResult {
+  modelId: string; label: string; isFree: boolean; priceIn: string; priceOut: string;
+  runs: number; successes: number; schemaValid: number; rate429: number;
+  p50Ms: number; p95Ms: number; avgCostUsd: string; underlyingModels: string[]; sample?: unknown; error?: string;
+}
+export interface BenchmarkSummary {
+  measuredAt: string; promptVersion: string; runsPerModel: number; results: BenchmarkModelResult[];
 }

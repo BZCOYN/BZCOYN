@@ -138,3 +138,9 @@ export const bzcoynAudit = mysqlTable(
   },
   (t) => [index("bzcoyn_audit_created_idx").on(t.createdAt)],
 );
+
+export const bzcoynKv = mysqlTable("bzcoyn_kv", {
+  k: varchar("k", { length: 140 }).primaryKey(),
+  v: text("v").notNull(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
