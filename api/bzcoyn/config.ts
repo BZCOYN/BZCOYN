@@ -22,6 +22,17 @@ export const DEMO_BOT_LIMITS = {
   dailyLossPct: 25,         // robot stops opening new trades after a 25% loss today
 };
 
+/** Comment written on every BZCOYN order (visible in MT5). Older robot trades used "bzcoyn-bot". */
+export const ORDER_COMMENT = "BZCOYN 1.0";
+export const LEGACY_BOT_COMMENTS = ["bzcoyn-bot"];
+
+/**
+ * Per-symbol spread limits in broker points for Tickwire orders. The global maxSpreadPoints (35)
+ * fits gold; BTCUSD quotes in much bigger points (e.g. 640 points = $6.40 on a 2-digit symbol),
+ * so 35 would block every BTC trade. 2500 points = $25 on a 2-digit BTCUSD.
+ */
+export const SPREAD_LIMIT_POINTS: Record<string, number> = { BTCUSD: 2500 };
+
 export const SEED_MODELS = [
   { provider: "openai" as const, modelId: "gpt-6-luna", label: "GPT-6 Luna", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0.10", priceOut: "0.50" },
   { provider: "gemini" as const, modelId: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", enabled: false, isPrimary: false, isReviewer: false, priceIn: "1.50", priceOut: "7.50" },

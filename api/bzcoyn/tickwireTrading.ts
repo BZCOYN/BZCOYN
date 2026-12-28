@@ -7,7 +7,7 @@
  */
 import type { SettingsDTO, Provider } from "../../contracts/bzcoyn";
 import { callModel, getOpenRouterKey, parseJsonFromText, providerKeyConfigured } from "./ai";
-import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS } from "./config";
+import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS, ORDER_COMMENT, SPREAD_LIMIT_POINTS } from "./config";
 import { evaluateRiskGate } from "./risk";
 import type { FxPosition, FxQuote, FxSymbolSpec } from "./fxapis";
 import { emergencyMemoryOverride, getKv, getModelRolesSafe, getSettings, logAudit, setKv } from "./store";
@@ -106,7 +106,9 @@ export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"
   if (!symbol) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "Only XAUUSD and BTCUSD (as listed in TICKWIRE_SYMBOLS) can be traded." };
   const base = await safeSettings();
   // Robot orders on the verified demo account use the demo robot limits (see DEMO_BOT_LIMITS).
-  const s = p.source === "engine" ? { ...base, maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol, maxPositions: DEMO_BOT_LIMITS.maxPositions, maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct), dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct) } : base;
+  const s0 = p.source === "engine" ? { ...base, maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol, maxPositions: DEMO_BOT_LIMITS.maxPositions, maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct), dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct) } : base;
+  // Symbol-specific spread limit (BTCUSD points are far larger than gold's).
+  const s = SPREAD_LIMIT_POINTS[p.base.toUpperCase()] != null ? { ...s0, maxSpreadPoints: Math.max(s0.maxSpreadPoints, SPREAD_LIMIT_POINTS[p.base.toUpperCase()]) } : s0;
   const [price, spec, positionsRaw] = await Promise.all([tw.price(id, symbol), tw.spec(id, symbol), tw.positions(id)]);
   const quote = toFxQuote(price, spec), positions = positionsRaw.map(toFxPosition), info = v.info!;
   const vol = Number(p.volume), sl = Number(p.stopLoss), entry = p.side === "buy" ? price.ask : price.bid;
@@ -138,7 +140,7 @@ export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"
   if (spec.volumeStep && Math.abs(vol / spec.volumeStep - Math.round(vol / spec.volumeStep)) > 1e-6) risk.reasons.push(`Volume must be a multiple of ${spec.volumeStep}.`);
   const reasons = [...new Set(risk.reasons)];
   if (reasons.length) return { ok: false, state: "not_sent", code: "RISK_BLOCKED", message: reasons.join(" "), reasons };
-  const body: Record<string, unknown> = { actionType: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, stopLoss: Number(sl.toFixed(spec.digits)), comment: p.source === "engine" ? "bzcoyn-bot" : "bzcoyn-demo" };
+  const body: Record<string, unknown> = { actionType: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, stopLoss: Number(sl.toFixed(spec.digits)), comment: ORDER_COMMENT };
   if (p.takeProfit) body.takeProfit = Number(Number(p.takeProfit).toFixed(spec.digits));
   let out: TwOrderOutcome;
   try {

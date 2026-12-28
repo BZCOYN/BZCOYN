@@ -14,9 +14,10 @@ import { atrSeries, detectSetup, ema, type Candle, type SetupCandidate } from ".
 import { getKv, setKv, logAudit } from "./store";
 import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, type TickwireBase, type TwCandle } from "./tickwire";
 import { aiKeyAvailable, analyzeWithAi, closeTickwirePosition, getMarket, modifyTickwirePosition, placeTickwireOrder, safeSettings, verifyDemoAccount } from "./tickwireTrading";
-import { DEMO_BOT_LIMITS } from "./config";
+import { DEMO_BOT_LIMITS, ORDER_COMMENT, LEGACY_BOT_COMMENTS } from "./config";
 
-export const BOT_COMMENT = "bzcoyn-bot";
+export const BOT_COMMENT = ORDER_COMMENT;
+const isBotComment = (c?: string | null) => c === BOT_COMMENT || LEGACY_BOT_COMMENTS.includes(c || "");
 const TICK_MS = 15_000;
 
 export interface BotLog { at: string; symbol?: string; text: string; kind: "info" | "trade" | "skip" | "error" }
@@ -140,7 +141,7 @@ export async function tick() {
     }
     // Time exit for robot trades.
     for (const p of positions) {
-      if (p.comment !== BOT_COMMENT || !baseOfBrokerSymbol(p.symbol)) continue;
+      if (!isBotComment(p.comment) || !baseOfBrokerSymbol(p.symbol)) continue;
       if (now - Date.parse(p.time) >= s.timeExitMinutes * 60_000) {
         const r = await closeTickwirePosition(p.id, `bot-exit-${p.id}`);
         addLog({ kind: r.ok ? "trade" : "error", symbol: p.symbol, text: r.ok ? `Closed after ${s.timeExitMinutes} min (profit ${p.profit}).` : `Time-exit close failed: ${r.message}` });
