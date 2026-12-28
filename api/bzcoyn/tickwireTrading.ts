@@ -7,7 +7,7 @@
  */
 import type { SettingsDTO, Provider } from "../../contracts/bzcoyn";
 import { callModel, getOpenRouterKey, parseJsonFromText, providerKeyConfigured } from "./ai";
-import { DEFAULT_SETTINGS } from "./config";
+import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS } from "./config";
 import { evaluateRiskGate } from "./risk";
 import type { FxPosition, FxQuote, FxSymbolSpec } from "./fxapis";
 import { emergencyMemoryOverride, getKv, getModelRolesSafe, getSettings, logAudit, setKv } from "./store";
@@ -104,7 +104,9 @@ export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"
   if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
   const symbol = await resolveAllowed(p.base);
   if (!symbol) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "Only XAUUSD and BTCUSD (as listed in TICKWIRE_SYMBOLS) can be traded." };
-  const s = await safeSettings();
+  const base = await safeSettings();
+  // Robot orders on the verified demo account use the demo robot limits (see DEMO_BOT_LIMITS).
+  const s = p.source === "engine" ? { ...base, maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol, maxPositions: DEMO_BOT_LIMITS.maxPositions, maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct), dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct) } : base;
   const [price, spec, positionsRaw] = await Promise.all([tw.price(id, symbol), tw.spec(id, symbol), tw.positions(id)]);
   const quote = toFxQuote(price, spec), positions = positionsRaw.map(toFxPosition), info = v.info!;
   const vol = Number(p.volume), sl = Number(p.stopLoss), entry = p.side === "buy" ? price.ask : price.bid;

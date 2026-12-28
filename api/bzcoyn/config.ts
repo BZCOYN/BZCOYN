@@ -9,6 +9,19 @@ export const DEFAULT_SETTINGS = {
   aiDailyRequestCap: 12, aiMaxOutputTokens: 350, strongModelsOnly: true,
 };
 
+/**
+ * Demo robot limits (Tickwire, demo account only). The owner asked for a robot that keeps trading
+ * (several trades per pair, minimum lot on small demo balances) instead of skipping. These replace
+ * the stricter manual limits ONLY for robot orders on a verified demo account. Live trading stays impossible.
+ */
+export const DEMO_BOT_LIMITS = {
+  maxPerSymbol: 3,          // robot may open up to 3 positions on the same pair (e.g. 3 on gold)
+  maxPositions: 6,          // total open positions across XAUUSD + BTCUSD
+  minLotMaxRiskPct: 15,     // on small balances use the broker minimum lot if its stop-loss risk is ≤ 15% of equity
+  maxBasketRiskPct: 45,     // total stop-loss risk of all open trades on a pair ≤ 45% of equity
+  dailyLossPct: 25,         // robot stops opening new trades after a 25% loss today
+};
+
 export const SEED_MODELS = [
   { provider: "openai" as const, modelId: "gpt-6-luna", label: "GPT-6 Luna", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0.10", priceOut: "0.50" },
   { provider: "gemini" as const, modelId: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", enabled: false, isPrimary: false, isReviewer: false, priceIn: "1.50", priceOut: "7.50" },

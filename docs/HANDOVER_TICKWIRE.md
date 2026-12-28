@@ -48,3 +48,12 @@ Status/health, quotes, 1m candles, rejections (no SL, EURUSD, lot > cap, SL wron
 4. `DATABASE_URL` must be MySQL/TiDB (the code uses `mysql2`/drizzle-mysql). Without it, settings, AI model choice, audit log and persistent idempotency/dedup fall back to memory.
 5. No UI page yet for Tickwire; the routes are ready for one.
 6. The existing fxapis symbol list in `api/bzcoyn/config.ts` is still `XAUUSD`,`BTCUSD` without suffix.
+
+## Update: fully automatic robot (no manual trading in the UI)
+
+- The panel no longer has the manual order form or the manual "AI market read" button. The owner only picks pairs and presses Start/Stop. (The `/api/tickwire/orders/market` and `/plan` routes still exist server-side, admin-only.)
+- The robot no longer skips a pair that already has open trades. It keeps looking for setups and may hold up to `DEMO_BOT_LIMITS.maxPerSymbol` (3) positions per pair and `maxPositions` (6) in total (`api/bzcoyn/config.ts`).
+- Robot orders on the verified demo account use `DEMO_BOT_LIMITS` instead of the stricter manual limits: basket stop-loss risk ≤ 45% of equity, daily loss stop 25%. On small balances it uses the broker minimum lot when that lot's stop-loss risk is ≤ 15% of equity, instead of skipping.
+- Safety: every robot tick adds an ATR-based stop loss to any XAUUSD/BTCUSD position that has none (including trades opened outside BZCOYN). SL can never be removed.
+- Unchanged: demo-only verification, exact login/server match, XAUUSD/BTCUSD allow-list, mandatory SL, robot lot cap (`lotSize`), daily trade cap, margin buffers, idempotency keys, time exit.
+- Sandbox-tested: with a gold trade open the robot opened 2 more gold trades, was blocked at 3/3, and added a missing SL to an unprotected SELL.

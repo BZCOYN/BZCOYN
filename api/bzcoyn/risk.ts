@@ -57,7 +57,7 @@ export function evaluateRiskGate(input: RiskInput): RiskDecision {
   const open = input.openPositions || [];
   if (open.length >= s.maxPositions) reasons.push(`Open position limit reached (${open.length}/${s.maxPositions}).`);
   const sameSymbol = open.filter((p) => p.symbol === input.symbol).length;
-  if (sameSymbol >= s.maxPerSymbol) reasons.push(`One-position-per-symbol limit reached for ${input.symbol} (${sameSymbol}/${s.maxPerSymbol}).`);
+  if (sameSymbol >= s.maxPerSymbol) reasons.push(`Per-symbol (per-pair) position limit reached for ${input.symbol} (${sameSymbol}/${s.maxPerSymbol}).`);
   if (input.todayNewTrades >= s.maxDailyTrades) reasons.push(`Daily new-trade limit reached (${input.todayNewTrades}/${s.maxDailyTrades}).`);
   if (input.startEquity && input.startEquity > 0 && input.currentEquity != null) {
     const lossPct = ((input.startEquity - input.currentEquity) / input.startEquity) * 100;

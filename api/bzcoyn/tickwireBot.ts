@@ -3,6 +3,7 @@
  * - Watches the selected pairs (XAUUSD / BTCUSD → broker names such as XAUUSD.m).
  * - Entry signal: the existing BZCOYN strategy `detectSetup` (M5 EMA50/200 trend + M1 EMA20 pullback).
  * - Optional AI filter (free OpenRouter models): skips a signal when the AI strongly disagrees. AI never places orders.
+ * - Keeps trading a pair that already has open trades, up to DEMO_BOT_LIMITS.maxPerSymbol; adds a stop loss to any position missing one.
  * - Lot size: from the risk budget (maxBasketRiskPct of equity) and the stop distance, using the broker tick value,
  *   rounded down to the volume step and capped by the robot lot cap (settings.lotSize). Too-small accounts are skipped, not forced.
  * - Every order goes through placeTickwireOrder → evaluateRiskGate (demo-only, mandatory SL, daily caps, spread, margin).
@@ -12,7 +13,8 @@
 import { atrSeries, detectSetup, type Candle } from "./indicators";
 import { getKv, setKv, logAudit } from "./store";
 import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, type TickwireBase, type TwCandle } from "./tickwire";
-import { analyzeWithAi, closeTickwirePosition, getMarket, placeTickwireOrder, safeSettings, verifyDemoAccount } from "./tickwireTrading";
+import { analyzeWithAi, closeTickwirePosition, getMarket, modifyTickwirePosition, placeTickwireOrder, safeSettings, verifyDemoAccount } from "./tickwireTrading";
+import { DEMO_BOT_LIMITS } from "./config";
 
 export const BOT_COMMENT = "bzcoyn-bot";
 const TICK_MS = 30_000;
@@ -23,6 +25,7 @@ export const bot = {
   startedAt: null as string | null, lastTickAt: null as string | null, status: {} as Record<string, string>,
   lastCandle: {} as Record<string, number>, log: [] as BotLog[], busy: false,
 };
+const protectTried = new Map<string, number>();
 const aiCache = new Map<string, { at: number; bias: string; confidence: number; model: string }>();
 
 function addLog(e: Omit<BotLog, "at">) { bot.log.unshift({ at: new Date().toISOString(), ...e }); if (bot.log.length > 40) bot.log.length = 40; }
@@ -74,7 +77,9 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   const dec = Math.max(0, (String(step).split(".")[1] || "").length);
   const minLotRisk = lossPerLot * spec.minVolume;
   const out = { symbol: m.symbol, side, entry, stopLoss: sl.toFixed(spec.digits), takeProfit: tp.toFixed(spec.digits), currency: info.currency, riskBudget: Number(riskBudget.toFixed(2)), minLotRisk: Number(minLotRisk.toFixed(2)), stopDistance: Number(sd.toFixed(spec.digits)) };
-  if (lot < spec.minVolume - 1e-9) return { ok: false as const, ...out, volume: spec.minVolume.toFixed(dec), error: `Account too small for ${m.symbol} right now: the smallest lot (${spec.minVolume}) risks about ${minLotRisk.toFixed(2)} ${info.currency} at this stop, but your risk limit is ${riskBudget.toFixed(2)} ${info.currency} (${s.maxBasketRiskPct}% of equity).` };
+  // Robot on a small demo balance: use the broker minimum lot instead of skipping, if its risk stays within the demo cap.
+  if (opts.forRobot && lot < spec.minVolume - 1e-9 && minLotRisk <= info.equity * DEMO_BOT_LIMITS.minLotMaxRiskPct / 100) lot = spec.minVolume;
+  if (lot < spec.minVolume - 1e-9) return { ok: false as const, ...out, volume: spec.minVolume.toFixed(dec), error: `Account too small for ${m.symbol} right now: the smallest lot (${spec.minVolume}) risks about ${minLotRisk.toFixed(2)} ${info.currency} at this stop, more than ${opts.forRobot ? `${DEMO_BOT_LIMITS.minLotMaxRiskPct}% of equity (robot demo cap)` : `your risk limit of ${riskBudget.toFixed(2)} ${info.currency} (${s.maxBasketRiskPct}% of equity)`}.` };
   return { ok: true as const, ...out, volume: lot.toFixed(dec), risk: Number((lossPerLot * lot).toFixed(2)) };
 }
 
@@ -97,6 +102,22 @@ export async function tick() {
     const id = tickwireConfig().accountId; const s = await safeSettings(); const now = Date.now();
     bot.lastTickAt = new Date().toISOString();
     const positions = await tw.positions(id);
+    // Safety: any XAUUSD/BTCUSD position without a stop loss gets one (ATR-based), so nothing runs unprotected.
+    for (const p of positions) {
+      const b = baseOfBrokerSymbol(p.symbol);
+      if (!b || (p.stopLoss != null && p.stopLoss > 0) || (protectTried.get(p.id) ?? 0) > now - 5 * 60_000) continue;
+      protectTried.set(p.id, now);
+      try {
+        const [price, spec] = await Promise.all([tw.price(id, p.symbol), tw.spec(id, p.symbol)]);
+        const atr = atrSeries((await tw.candles(id, p.symbol, "1m", 120)).map(toC), 14).at(-1);
+        if (!atr || !Number.isFinite(atr)) continue;
+        const sd = Math.max(Number(s.slAtrMult) * atr, spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, (price.ask - price.bid) * 2);
+        const isSell = p.type.endsWith("SELL");
+        const slv = Number((isSell ? price.ask + sd : price.bid - sd).toFixed(spec.digits));
+        const r = await modifyTickwirePosition(p.id, slv, p.takeProfit ?? null, `bot-protect-${p.id}-${Math.floor(now / 300_000)}`);
+        addLog({ kind: r.ok ? "trade" : "error", symbol: p.symbol, text: r.ok ? `Added missing stop loss ${slv} to ${isSell ? "SELL" : "BUY"} ${p.volume}.` : `Could not add stop loss: ${r.message}` });
+      } catch (e) { addLog({ kind: "error", symbol: p.symbol, text: `Could not add stop loss: ${e instanceof Error ? e.message.slice(0, 160) : "error"}` }); }
+    }
     // Time exit for robot trades.
     for (const p of positions) {
       if (p.comment !== BOT_COMMENT || !baseOfBrokerSymbol(p.symbol)) continue;
@@ -108,11 +129,13 @@ export async function tick() {
     for (const base of bot.symbols) {
       try {
         const m = await getMarket(base); if (!m.symbol) { bot.status[base] = m.error || "Not available"; continue; }
-        if (positions.some((p) => baseOfBrokerSymbol(p.symbol) === base)) { bot.status[base] = "In a trade — managing"; continue; }
+        const openHere = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base).length;
+        if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = `${openHere} trades open on ${m.symbol} (max ${DEMO_BOT_LIMITS.maxPerSymbol}) — managing`; continue; }
+        const inTrade = openHere > 0 ? ` (${openHere} open)` : "";
         const [r1, r5] = await Promise.all([tw.candles(id, m.symbol, "1m", 120), tw.candles(id, m.symbol, "5m", 320)]);
         const c1 = r1.map(toC).filter((c) => c.timeMs + 60_000 <= now - 1000), c5 = r5.map(toC).filter((c) => c.timeMs + 300_000 <= now - 1000);
         const cand = detectSetup(c1, c5);
-        if (!cand) { bot.status[base] = `Watching ${m.symbol} — no setup yet`; continue; }
+        if (!cand) { bot.status[base] = `Watching ${m.symbol}${inTrade} — waiting for next setup`; continue; }
         if (bot.lastCandle[base] === cand.candleTimeMs) continue;
         bot.lastCandle[base] = cand.candleTimeMs;
         let aiNote = "";
