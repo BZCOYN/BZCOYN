@@ -1,24 +1,14 @@
 import { and, desc, eq, gte, isNull, sql } from "drizzle-orm";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { getDb } from "../queries/connection";
-import {
-  bzcoynAccounts,
-  bzcoynAiCalls,
-  bzcoynAudit,
-  bzcoynModels,
-  bzcoynOrders,
-  bzcoynRuntime,
-  bzcoynSettings,
-} from "@db/schema";
+import { bzcoynAccounts, bzcoynAiCalls, bzcoynAudit, bzcoynModels, bzcoynOrders, bzcoynRuntime, bzcoynSettings, bzcoynKv } from "@db/schema";
 import type { SettingsDTO } from "../../contracts/bzcoyn";
 import { DEFAULT_SETTINGS, SEED_MODELS } from "./config";
 
 let initPromise: Promise<void> | null = null;
 let settingsCache: { value: SettingsDTO; at: number } | null = null;
 export let emergencyMemoryOverride = false;
-
-export function setEmergencyMemoryOverride(on: boolean) {
-  emergencyMemoryOverride = on;
-}
+export function setEmergencyMemoryOverride(on: boolean) { emergencyMemoryOverride = on; }
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS bzcoyn_settings (
@@ -29,321 +19,192 @@ const DDL = [
     time_exit_minutes INT NOT NULL DEFAULT 15, skip_wide_spread BOOLEAN NOT NULL DEFAULT TRUE,
     skip_news BOOLEAN NOT NULL DEFAULT TRUE, symbols TEXT NOT NULL, live_trading_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     emergency_stop BOOLEAN NOT NULL DEFAULT FALSE, daily_ai_cap_usd VARCHAR(16) NOT NULL DEFAULT '5',
-    commission_per_lot VARCHAR(16) NOT NULL DEFAULT '0', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+    commission_per_lot VARCHAR(16) NOT NULL DEFAULT '0', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
   `CREATE TABLE IF NOT EXISTS bzcoyn_models (
     id VARCHAR(36) PRIMARY KEY, provider VARCHAR(16) NOT NULL, model_id VARCHAR(128) NOT NULL,
-    label VARCHAR(128) NOT NULL DEFAULT '', enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    is_primary BOOLEAN NOT NULL DEFAULT FALSE, is_reviewer BOOLEAN NOT NULL DEFAULT FALSE,
-    price_in VARCHAR(16) NOT NULL DEFAULT '0', price_out VARCHAR(16) NOT NULL DEFAULT '0',
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+    label VARCHAR(128) NOT NULL DEFAULT '', enabled BOOLEAN NOT NULL DEFAULT TRUE, is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+    is_reviewer BOOLEAN NOT NULL DEFAULT FALSE, price_in VARCHAR(16) NOT NULL DEFAULT '0', price_out VARCHAR(16) NOT NULL DEFAULT '0',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
   `CREATE TABLE IF NOT EXISTS bzcoyn_accounts (
     id VARCHAR(36) PRIMARY KEY, session_id VARCHAR(80) NOT NULL, fx_account_id VARCHAR(64) NOT NULL,
-    login VARCHAR(64) NOT NULL, server VARCHAR(128) NOT NULL, label VARCHAR(128) NOT NULL DEFAULT '',
-    environment VARCHAR(16), broker_name VARCHAR(128), mode VARCHAR(32) NOT NULL DEFAULT 'warm_on_demand',
-    disconnected_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+    login VARCHAR(64) NOT NULL, server VARCHAR(128) NOT NULL, label VARCHAR(128) NOT NULL DEFAULT '', environment VARCHAR(16),
+    broker_name VARCHAR(128), mode VARCHAR(32) NOT NULL DEFAULT 'warm_on_demand', disconnected_at TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
   `CREATE TABLE IF NOT EXISTS bzcoyn_runtime (
-    fx_account_id VARCHAR(64) PRIMARY KEY, engine_running BOOLEAN NOT NULL DEFAULT FALSE,
-    last_tick_at TIMESTAMP NULL, last_ai_at TIMESTAMP NULL, last_error TEXT,
-    day_start_date VARCHAR(10), day_start_equity VARCHAR(32), daily_halted BOOLEAN NOT NULL DEFAULT FALSE,
-    managed_position_ids TEXT NOT NULL, pause_reason TEXT,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+    fx_account_id VARCHAR(64) PRIMARY KEY, engine_running BOOLEAN NOT NULL DEFAULT FALSE, last_tick_at TIMESTAMP NULL,
+    last_ai_at TIMESTAMP NULL, last_error TEXT, day_start_date VARCHAR(10), day_start_equity VARCHAR(32),
+    daily_halted BOOLEAN NOT NULL DEFAULT FALSE, managed_position_ids TEXT NOT NULL, pause_reason TEXT,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
   `CREATE TABLE IF NOT EXISTS bzcoyn_orders (
     id VARCHAR(36) PRIMARY KEY, idempotency_key VARCHAR(80) NOT NULL, fx_account_id VARCHAR(64) NOT NULL,
     fx_order_id VARCHAR(64), symbol VARCHAR(32) NOT NULL, side VARCHAR(8) NOT NULL, volume VARCHAR(16) NOT NULL,
     stop_loss VARCHAR(32), take_profit VARCHAR(32), source VARCHAR(16) NOT NULL DEFAULT 'manual',
-    state VARCHAR(32) NOT NULL DEFAULT 'accepted', error TEXT,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+    state VARCHAR(32) NOT NULL DEFAULT 'accepted', error TEXT, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
   `CREATE TABLE IF NOT EXISTS bzcoyn_ai_calls (
-    id VARCHAR(36) PRIMARY KEY, provider VARCHAR(16) NOT NULL, model_id VARCHAR(128) NOT NULL,
-    role VARCHAR(16) NOT NULL, input_tokens INT NOT NULL DEFAULT 0, output_tokens INT NOT NULL DEFAULT 0,
-    cost_usd VARCHAR(24) NOT NULL DEFAULT '0', ok BOOLEAN NOT NULL DEFAULT TRUE, latency_ms INT NOT NULL DEFAULT 0,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+    id VARCHAR(36) PRIMARY KEY, provider VARCHAR(16) NOT NULL, model_id VARCHAR(128) NOT NULL, role VARCHAR(16) NOT NULL,
+    input_tokens INT NOT NULL DEFAULT 0, output_tokens INT NOT NULL DEFAULT 0, cost_usd VARCHAR(24) NOT NULL DEFAULT '0',
+    ok BOOLEAN NOT NULL DEFAULT TRUE, latency_ms INT NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+  `CREATE TABLE IF NOT EXISTS bzcoyn_kv (k VARCHAR(140) PRIMARY KEY, v TEXT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
   `CREATE TABLE IF NOT EXISTS bzcoyn_audit (
-    id VARCHAR(36) PRIMARY KEY, actor VARCHAR(32) NOT NULL, action VARCHAR(64) NOT NULL,
-    detail TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
+    id VARCHAR(36) PRIMARY KEY, actor VARCHAR(32) NOT NULL, action VARCHAR(64) NOT NULL, detail TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 ];
 
 export async function ensureDb(): Promise<void> {
-  if (!initPromise) {
-    initPromise = (async () => {
-      const db = getDb();
-      for (const ddl of DDL) await db.execute(sql.raw(ddl));
-      await db.execute(sql.raw(
-        `CREATE INDEX IF NOT EXISTS bzcoyn_accounts_session_idx ON bzcoyn_accounts (session_id)`,
-      )).catch(() => undefined);
-      await seedDefaults();
-    })().catch((err) => {
-      initPromise = null;
-      throw err;
-    });
-  }
+  if (!initPromise) initPromise = (async () => {
+    const db = getDb(); for (const ddl of DDL) await db.execute(sql.raw(ddl));
+    await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS bzcoyn_accounts_session_idx ON bzcoyn_accounts (session_id)`)).catch(() => undefined);
+    await seedDefaults();
+  })().catch((e) => { initPromise = null; throw e; });
   return initPromise;
 }
 
 async function seedDefaults() {
   const db = getDb();
-  const existing = await db.select().from(bzcoynSettings).where(eq(bzcoynSettings.id, "main")).limit(1);
-  if (!existing.length) {
+  const rows = await db.select({ id: bzcoynSettings.id }).from(bzcoynSettings).where(eq(bzcoynSettings.id, "main")).limit(1);
+  if (!rows.length) {
+    const d = DEFAULT_SETTINGS;
     await db.insert(bzcoynSettings).values({
-      id: "main",
-      ...DEFAULT_SETTINGS,
-      symbols: JSON.stringify(DEFAULT_SETTINGS.symbols),
-      liveTradingEnabled: process.env.LIVE_TRADING_ENABLED === "true",
-      emergencyStop: false,
+      id: "main", lotSize: d.lotSize, maxLotSize: d.maxLotSize, maxPositions: d.maxPositions, maxPerSymbol: d.maxPerSymbol,
+      maxDailyTrades: d.maxDailyTrades, dailyLossPct: d.dailyLossPct, maxSpreadPoints: d.maxSpreadPoints,
+      slAtrMult: d.slAtrMult, tpStopMult: d.tpStopMult, timeExitMinutes: d.timeExitMinutes,
+      skipWideSpread: d.skipWideSpread, skipNews: d.skipNews, symbols: JSON.stringify(d.symbols),
+      liveTradingEnabled: process.env.LIVE_TRADING_ENABLED === "true", emergencyStop: false,
+      dailyAiCapUsd: d.dailyAiCapUsd, commissionPerLot: d.commissionPerLot,
     }).onDuplicateKeyUpdate({ set: { id: "main" } });
   }
   for (const m of SEED_MODELS) {
-    const rows = await db.select().from(bzcoynModels)
-      .where(and(eq(bzcoynModels.provider, m.provider), eq(bzcoynModels.modelId, m.modelId))).limit(1);
-    if (!rows.length) {
-      await db.insert(bzcoynModels).values({ id: crypto.randomUUID(), ...m }).onDuplicateKeyUpdate({ set: { modelId: m.modelId } });
-    }
+    const found = await db.select().from(bzcoynModels).where(and(eq(bzcoynModels.provider, m.provider), eq(bzcoynModels.modelId, m.modelId))).limit(1);
+    if (!found.length) await db.insert(bzcoynModels).values({ id: crypto.randomUUID(), ...m }).onDuplicateKeyUpdate({ set: { modelId: m.modelId } });
   }
 }
 
-function rowToSettings(r: typeof bzcoynSettings.$inferSelect): SettingsDTO {
-  let symbols: string[] = DEFAULT_SETTINGS.symbols;
-  try {
-    const parsed = JSON.parse(r.symbols);
-    if (Array.isArray(parsed) && parsed.length) symbols = parsed.map(String);
-  } catch { /* keep default */ }
+const EXTRA_SETTING_KEYS = ["dailyTarget", "targetCurrency", "dailyMaxLossAmount", "lockClosePositions", "pyramidEnabled", "pyramidMinProfitBuffer", "maxMarginUsagePct", "minFreeMarginPct", "maxBasketRiskPct", "aiEnabled", "aiIntervalHours", "monthlyAiBudgetUsd", "aiDailyRequestCap", "aiMaxOutputTokens", "strongModelsOnly"] as const;
+function extraDefaults() {
   return {
-    lotSize: r.lotSize, maxLotSize: r.maxLotSize, maxPositions: r.maxPositions, maxPerSymbol: r.maxPerSymbol,
-    maxDailyTrades: r.maxDailyTrades, dailyLossPct: r.dailyLossPct, maxSpreadPoints: r.maxSpreadPoints,
-    slAtrMult: r.slAtrMult, tpStopMult: r.tpStopMult, timeExitMinutes: r.timeExitMinutes,
-    skipWideSpread: r.skipWideSpread, skipNews: r.skipNews, symbols,
-    liveTradingEnabled: r.liveTradingEnabled, emergencyStop: r.emergencyStop || emergencyMemoryOverride,
-    dailyAiCapUsd: r.dailyAiCapUsd, commissionPerLot: r.commissionPerLot, updatedAt: r.updatedAt.toISOString(),
+    dailyTarget: DEFAULT_SETTINGS.dailyTarget, targetCurrency: DEFAULT_SETTINGS.targetCurrency, dailyMaxLossAmount: "", lockClosePositions: false,
+    pyramidEnabled: false, pyramidMinProfitBuffer: DEFAULT_SETTINGS.pyramidMinProfitBuffer, maxMarginUsagePct: DEFAULT_SETTINGS.maxMarginUsagePct,
+    minFreeMarginPct: DEFAULT_SETTINGS.minFreeMarginPct, maxBasketRiskPct: DEFAULT_SETTINGS.maxBasketRiskPct, aiEnabled: DEFAULT_SETTINGS.aiEnabled,
+    aiIntervalHours: DEFAULT_SETTINGS.aiIntervalHours, monthlyAiBudgetUsd: DEFAULT_SETTINGS.monthlyAiBudgetUsd,
+    aiDailyRequestCap: DEFAULT_SETTINGS.aiDailyRequestCap, aiMaxOutputTokens: DEFAULT_SETTINGS.aiMaxOutputTokens, strongModelsOnly: true,
   };
+}
+function rowToSettings(r: typeof bzcoynSettings.$inferSelect): SettingsDTO {
+  let symbols = DEFAULT_SETTINGS.symbols;
+  try { const p = JSON.parse(r.symbols); if (Array.isArray(p) && p.length) symbols = p.map(String); } catch { /* default */ }
+  return { lotSize: r.lotSize, maxLotSize: r.maxLotSize, maxPositions: r.maxPositions, maxPerSymbol: r.maxPerSymbol, maxDailyTrades: r.maxDailyTrades, dailyLossPct: r.dailyLossPct, maxSpreadPoints: r.maxSpreadPoints, slAtrMult: r.slAtrMult, tpStopMult: r.tpStopMult, timeExitMinutes: r.timeExitMinutes, skipWideSpread: r.skipWideSpread, skipNews: r.skipNews, symbols, liveTradingEnabled: r.liveTradingEnabled, emergencyStop: r.emergencyStop || emergencyMemoryOverride, dailyAiCapUsd: r.dailyAiCapUsd, commissionPerLot: r.commissionPerLot, ...extraDefaults(), updatedAt: r.updatedAt.toISOString() };
+}
+
+export async function getKv<T>(key: string): Promise<T | null> {
+  await ensureDb(); const rows = await getDb().select().from(bzcoynKv).where(eq(bzcoynKv.k, key)).limit(1);
+  if (!rows.length) return null; try { return JSON.parse(rows[0].v) as T; } catch { return null; }
+}
+export async function setKv(key: string, value: unknown): Promise<void> {
+  await ensureDb(); const v = JSON.stringify(value);
+  await getDb().insert(bzcoynKv).values({ k: key, v, updatedAt: new Date() }).onDuplicateKeyUpdate({ set: { v, updatedAt: new Date() } });
+}
+function secretCipher() {
+  if (!process.env.SESSION_SECRET) throw new Error("SESSION_SECRET must be set in server secrets before saving an API key in the database.");
+  return createHash("sha256").update(process.env.SESSION_SECRET).digest();
+}
+export async function saveServerSecret(name: string, plain: string): Promise<void> {
+  const iv = randomBytes(12), c = createCipheriv("aes-256-gcm", secretCipher(), iv);
+  const data = Buffer.concat([c.update(plain, "utf8"), c.final()]);
+  await setKv(`secret:${name}`, { iv: iv.toString("hex"), tag: c.getAuthTag().toString("hex"), data: data.toString("hex") });
+}
+export async function getServerSecret(name: string): Promise<string | null> {
+  const raw = await getKv<{ iv: string; tag: string; data: string }>(`secret:${name}`).catch(() => null); if (!raw) return null;
+  try { const d = createDecipheriv("aes-256-gcm", secretCipher(), Buffer.from(raw.iv, "hex")); d.setAuthTag(Buffer.from(raw.tag, "hex")); return Buffer.concat([d.update(Buffer.from(raw.data, "hex")), d.final()]).toString("utf8"); } catch { return null; }
+}
+export async function deleteServerSecret(name: string): Promise<void> {
+  await ensureDb(); await getDb().delete(bzcoynKv).where(eq(bzcoynKv.k, `secret:${name}`));
 }
 
 export async function getSettings(force = false): Promise<SettingsDTO> {
-  await ensureDb();
-  if (!force && settingsCache && Date.now() - settingsCache.at < 2000) return settingsCache.value;
+  await ensureDb(); if (!force && settingsCache && Date.now() - settingsCache.at < 2000) return settingsCache.value;
   const rows = await getDb().select().from(bzcoynSettings).where(eq(bzcoynSettings.id, "main")).limit(1);
-  const dto = rowToSettings(rows[0]);
-  settingsCache = { value: dto, at: Date.now() };
-  return dto;
+  const extra = await getKv<Record<string, unknown>>("settings_extra");
+  const dto = { ...rowToSettings(rows[0]), ...(extra || {}) } as SettingsDTO;
+  settingsCache = { value: dto, at: Date.now() }; return dto;
 }
-
 export type SettingsPatch = Partial<Omit<SettingsDTO, "updatedAt" | "symbols">> & { symbols?: string[] };
-
 export async function updateSettings(patch: SettingsPatch): Promise<SettingsDTO> {
-  await ensureDb();
-  const values: Record<string, unknown> = { updatedAt: new Date() };
+  await ensureDb(); const values: Record<string, unknown> = { updatedAt: new Date() }, extra: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(patch)) {
     if (v === undefined) continue;
-    values[k] = k === "symbols" ? JSON.stringify(v) : v;
+    if ((EXTRA_SETTING_KEYS as readonly string[]).includes(k)) extra[k] = v;
+    else values[k] = k === "symbols" ? JSON.stringify(v) : v;
   }
-  await getDb().update(bzcoynSettings).set(values).where(eq(bzcoynSettings.id, "main"));
-  settingsCache = null;
-  return getSettings(true);
+  if (Object.keys(extra).length) await setKv("settings_extra", { ...((await getKv<Record<string, unknown>>("settings_extra")) || {}), ...extra });
+  await getDb().update(bzcoynSettings).set(values).where(eq(bzcoynSettings.id, "main")); settingsCache = null; return getSettings(true);
 }
 
 export type ModelRow = typeof bzcoynModels.$inferSelect;
-
-export async function listModels(): Promise<ModelRow[]> {
-  await ensureDb();
-  return getDb().select().from(bzcoynModels).orderBy(bzcoynModels.provider, bzcoynModels.modelId);
+export async function listModels(): Promise<ModelRow[]> { await ensureDb(); return getDb().select().from(bzcoynModels).orderBy(bzcoynModels.provider, bzcoynModels.modelId); }
+export async function getModelRoles() { const all = await listModels(); return { primary: all.find((m) => m.isPrimary && m.enabled) || null, reviewer: all.find((m) => m.isReviewer && m.enabled) || null, all }; }
+export async function createModel(data: { provider: "openai" | "gemini" | "openrouter"; modelId: string; label?: string; enabled?: boolean; priceIn?: string; priceOut?: string }) {
+  await ensureDb(); const id = crypto.randomUUID();
+  await getDb().insert(bzcoynModels).values({ id, provider: data.provider, modelId: data.modelId, label: data.label || data.modelId, enabled: data.enabled ?? true, isPrimary: false, isReviewer: false, priceIn: data.priceIn || "0", priceOut: data.priceOut || "0" }).onDuplicateKeyUpdate({ set: { enabled: data.enabled ?? true, updatedAt: new Date() } });
+  return (await getDb().select().from(bzcoynModels).where(eq(bzcoynModels.id, id)).limit(1))[0];
 }
-
-export async function getModelRoles(): Promise<{ primary: ModelRow | null; reviewer: ModelRow | null; all: ModelRow[] }> {
-  const all = await listModels();
-  return {
-    primary: all.find((m) => m.isPrimary && m.enabled) || null,
-    reviewer: all.find((m) => m.isReviewer && m.enabled) || null,
-    all,
-  };
-}
-
-export async function createModel(data: {
-  provider: "openai" | "gemini"; modelId: string; label?: string; enabled?: boolean;
-  priceIn?: string; priceOut?: string;
-}) {
-  await ensureDb();
-  const id = crypto.randomUUID();
-  await getDb().insert(bzcoynModels).values({
-    id, provider: data.provider, modelId: data.modelId, label: data.label || data.modelId,
-    enabled: data.enabled ?? true, isPrimary: false, isReviewer: false,
-    priceIn: data.priceIn || "0", priceOut: data.priceOut || "0",
-  }).onDuplicateKeyUpdate({ set: { enabled: data.enabled ?? true, updatedAt: new Date() } });
-  return getDb().select().from(bzcoynModels).where(eq(bzcoynModels.id, id)).limit(1).then((r) => r[0]);
-}
-
-export async function updateModel(id: string, patch: Partial<{
-  enabled: boolean; isPrimary: boolean; isReviewer: boolean; label: string; priceIn: string; priceOut: string;
-}>) {
-  await ensureDb();
-  const db = getDb();
-  if (patch.isPrimary) {
-    await db.update(bzcoynModels).set({ isPrimary: false, updatedAt: new Date() }).where(eq(bzcoynModels.isPrimary, true));
-  }
-  if (patch.isReviewer) {
-    await db.update(bzcoynModels).set({ isReviewer: false, updatedAt: new Date() }).where(eq(bzcoynModels.isReviewer, true));
-  }
-  if (patch.enabled === false) {
-    const cur = await db.select().from(bzcoynModels).where(eq(bzcoynModels.id, id)).limit(1);
-    if (cur[0]?.isPrimary) await db.update(bzcoynModels).set({ isPrimary: false }).where(eq(bzcoynModels.id, id));
-    if (cur[0]?.isReviewer) await db.update(bzcoynModels).set({ isReviewer: false }).where(eq(bzcoynModels.id, id));
-  }
+export async function updateModel(id: string, patch: Partial<{ enabled: boolean; isPrimary: boolean; isReviewer: boolean; label: string; priceIn: string; priceOut: string }>) {
+  await ensureDb(); const db = getDb();
+  if (patch.isPrimary) await db.update(bzcoynModels).set({ isPrimary: false, updatedAt: new Date() }).where(eq(bzcoynModels.isPrimary, true));
+  if (patch.isReviewer) await db.update(bzcoynModels).set({ isReviewer: false, updatedAt: new Date() }).where(eq(bzcoynModels.isReviewer, true));
+  if (patch.enabled === false) { const cur = (await db.select().from(bzcoynModels).where(eq(bzcoynModels.id, id)).limit(1))[0]; if (cur?.isPrimary) await db.update(bzcoynModels).set({ isPrimary: false }).where(eq(bzcoynModels.id, id)); if (cur?.isReviewer) await db.update(bzcoynModels).set({ isReviewer: false }).where(eq(bzcoynModels.id, id)); }
   const clean = Object.fromEntries(Object.entries({ ...patch, updatedAt: new Date() }).filter(([, v]) => v !== undefined));
   await db.update(bzcoynModels).set(clean).where(eq(bzcoynModels.id, id));
-  return db.select().from(bzcoynModels).where(eq(bzcoynModels.id, id)).limit(1).then((r) => r[0]);
+  return (await db.select().from(bzcoynModels).where(eq(bzcoynModels.id, id)).limit(1))[0];
 }
+export async function deleteModel(id: string) { await ensureDb(); await getDb().delete(bzcoynModels).where(eq(bzcoynModels.id, id)); }
 
-export async function deleteModel(id: string) {
-  await ensureDb();
-  await getDb().delete(bzcoynModels).where(eq(bzcoynModels.id, id));
+export async function recordAiCall(row: { provider: string; modelId: string; role: string; inputTokens: number; outputTokens: number; costUsd: number; ok: boolean; latencyMs: number }) {
+  try { await ensureDb(); await getDb().insert(bzcoynAiCalls).values({ id: crypto.randomUUID(), provider: row.provider, modelId: row.modelId, role: row.role, inputTokens: Math.round(row.inputTokens), outputTokens: Math.round(row.outputTokens), costUsd: row.costUsd.toFixed(6), ok: row.ok, latencyMs: Math.round(row.latencyMs) }); } catch { /* non-fatal */ }
 }
-
-export async function recordAiCall(row: {
-  provider: string; modelId: string; role: string; inputTokens: number; outputTokens: number; costUsd: number; ok: boolean; latencyMs: number;
-}) {
-  try {
-    await ensureDb();
-    await getDb().insert(bzcoynAiCalls).values({
-      id: crypto.randomUUID(), provider: row.provider, modelId: row.modelId, role: row.role,
-      inputTokens: Math.round(row.inputTokens), outputTokens: Math.round(row.outputTokens),
-      costUsd: row.costUsd.toFixed(6), ok: row.ok, latencyMs: Math.round(row.latencyMs),
-    });
-  } catch { /* never crash engine on cost log write */ }
-}
-
 export async function getAiCostToday(): Promise<string> {
-  try {
-    await ensureDb();
-    const start = new Date();
-    start.setUTCHours(0, 0, 0, 0);
-    const rows = await getDb().select({ costUsd: bzcoynAiCalls.costUsd }).from(bzcoynAiCalls).where(gte(bzcoynAiCalls.createdAt, start));
-    const total = rows.reduce((a, r) => a + Number(r.costUsd || 0), 0);
-    return total.toFixed(4);
-  } catch {
-    return "0";
-  }
+  try { await ensureDb(); const start = new Date(); start.setUTCHours(0, 0, 0, 0); const rows = await getDb().select({ costUsd: bzcoynAiCalls.costUsd }).from(bzcoynAiCalls).where(gte(bzcoynAiCalls.createdAt, start)); return rows.reduce((a, r) => a + Number(r.costUsd || 0), 0).toFixed(4); } catch { return "0"; }
+}
+export async function getAiCostMonth(): Promise<{ costUsd: string; requests: number }> {
+  try { await ensureDb(); const n = new Date(), start = new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1)); const rows = await getDb().select({ costUsd: bzcoynAiCalls.costUsd }).from(bzcoynAiCalls).where(gte(bzcoynAiCalls.createdAt, start)); return { costUsd: rows.reduce((a, r) => a + Number(r.costUsd || 0), 0).toFixed(4), requests: rows.length }; } catch { return { costUsd: "0", requests: 0 }; }
+}
+export async function getAiRequestsToday(): Promise<number> {
+  try { await ensureDb(); const start = new Date(); start.setUTCHours(0, 0, 0, 0); const rows = await getDb().select({ id: bzcoynAiCalls.id }).from(bzcoynAiCalls).where(gte(bzcoynAiCalls.createdAt, start)); return rows.length; } catch { return 0; }
 }
 
-export async function linkSessionAccount(sessionId: string, fx: {
-  id: string; login: string; server: string; label?: string | null; environment?: string | null; brokerName?: string | null; mode?: string;
-}) {
-  await ensureDb();
-  const db = getDb();
-  const found = await db.select().from(bzcoynAccounts)
-    .where(and(eq(bzcoynAccounts.sessionId, sessionId), eq(bzcoynAccounts.fxAccountId, fx.id))).limit(1);
-  if (found.length) {
-    await db.update(bzcoynAccounts).set({
-      environment: fx.environment ?? found[0].environment, brokerName: fx.brokerName ?? found[0].brokerName,
-      disconnectedAt: null, updatedAt: new Date(),
-    }).where(eq(bzcoynAccounts.id, found[0].id));
-  } else {
-    await db.insert(bzcoynAccounts).values({
-      id: crypto.randomUUID(), sessionId, fxAccountId: fx.id, login: fx.login, server: fx.server,
-      label: fx.label || "", environment: fx.environment ?? null, brokerName: fx.brokerName ?? null, mode: fx.mode || "warm_on_demand",
-    });
-  }
+export async function linkSessionAccount(sessionId: string, fx: { id: string; login: string; server: string; label?: string | null; environment?: string | null; brokerName?: string | null; mode?: string }) {
+  await ensureDb(); const db = getDb();
+  const found = await db.select().from(bzcoynAccounts).where(and(eq(bzcoynAccounts.sessionId, sessionId), eq(bzcoynAccounts.fxAccountId, fx.id))).limit(1);
+  if (found.length) await db.update(bzcoynAccounts).set({ environment: fx.environment ?? found[0].environment, brokerName: fx.brokerName ?? found[0].brokerName, disconnectedAt: null, updatedAt: new Date() }).where(eq(bzcoynAccounts.id, found[0].id));
+  else await db.insert(bzcoynAccounts).values({ id: crypto.randomUUID(), sessionId, fxAccountId: fx.id, login: fx.login, server: fx.server, label: fx.label || "", environment: fx.environment ?? null, brokerName: fx.brokerName ?? null, mode: fx.mode || "warm_on_demand" });
   await ensureRuntime(fx.id);
 }
-
 export async function getSessionAccountRows(sessionId: string, includeDisconnected = false) {
-  await ensureDb();
-  const base = eq(bzcoynAccounts.sessionId, sessionId);
-  return getDb().select().from(bzcoynAccounts)
-    .where(includeDisconnected ? base : and(base, isNull(bzcoynAccounts.disconnectedAt)))
-    .orderBy(desc(bzcoynAccounts.createdAt));
+  await ensureDb(); const base = eq(bzcoynAccounts.sessionId, sessionId);
+  return getDb().select().from(bzcoynAccounts).where(includeDisconnected ? base : and(base, isNull(bzcoynAccounts.disconnectedAt))).orderBy(desc(bzcoynAccounts.createdAt));
 }
-
-export async function getAccountOwnership(fxAccountId: string) {
-  await ensureDb();
-  return getDb().select().from(bzcoynAccounts).where(eq(bzcoynAccounts.fxAccountId, fxAccountId));
-}
-
-export async function assertOwnsAccount(sessionId: string, fxAccountId: string): Promise<boolean> {
-  const rows = await getDb().select().from(bzcoynAccounts)
-    .where(and(eq(bzcoynAccounts.sessionId, sessionId), eq(bzcoynAccounts.fxAccountId, fxAccountId))).limit(1);
-  return rows.length > 0;
-}
-
+export async function getAccountOwnership(fxAccountId: string) { await ensureDb(); return getDb().select().from(bzcoynAccounts).where(eq(bzcoynAccounts.fxAccountId, fxAccountId)); }
+export async function assertOwnsAccount(sessionId: string, fxAccountId: string): Promise<boolean> { await ensureDb(); return (await getDb().select().from(bzcoynAccounts).where(and(eq(bzcoynAccounts.sessionId, sessionId), eq(bzcoynAccounts.fxAccountId, fxAccountId))).limit(1)).length > 0; }
 export async function markAccountDisconnected(sessionId: string, fxAccountId: string) {
-  await ensureDb();
-  await getDb().update(bzcoynAccounts).set({ disconnectedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(bzcoynAccounts.sessionId, sessionId), eq(bzcoynAccounts.fxAccountId, fxAccountId)));
-  await setRuntime(fxAccountId, { engineRunning: false });
+  await ensureDb(); await getDb().update(bzcoynAccounts).set({ disconnectedAt: new Date(), updatedAt: new Date() }).where(and(eq(bzcoynAccounts.sessionId, sessionId), eq(bzcoynAccounts.fxAccountId, fxAccountId))); await setRuntime(fxAccountId, { engineRunning: false });
 }
-
 export async function ensureRuntime(fxAccountId: string) {
-  await ensureDb();
-  const db = getDb();
-  const found = await db.select().from(bzcoynRuntime).where(eq(bzcoynRuntime.fxAccountId, fxAccountId)).limit(1);
-  if (!found.length) {
-    await db.insert(bzcoynRuntime).values({ fxAccountId, managedPositionIds: "[]" }).onDuplicateKeyUpdate({ set: { fxAccountId } });
-    return (await db.select().from(bzcoynRuntime).where(eq(bzcoynRuntime.fxAccountId, fxAccountId)).limit(1))[0];
-  }
+  await ensureDb(); const db = getDb(), found = await db.select().from(bzcoynRuntime).where(eq(bzcoynRuntime.fxAccountId, fxAccountId)).limit(1);
+  if (!found.length) { await db.insert(bzcoynRuntime).values({ fxAccountId, managedPositionIds: "[]" }).onDuplicateKeyUpdate({ set: { fxAccountId } }); return (await db.select().from(bzcoynRuntime).where(eq(bzcoynRuntime.fxAccountId, fxAccountId)).limit(1))[0]; }
   return found[0];
 }
-
 export async function setRuntime(fxAccountId: string, patch: Partial<typeof bzcoynRuntime.$inferInsert>) {
-  await ensureRuntime(fxAccountId);
-  const clean = Object.fromEntries(Object.entries({ ...patch, updatedAt: new Date() }).filter(([, v]) => v !== undefined));
+  await ensureRuntime(fxAccountId); const clean = Object.fromEntries(Object.entries({ ...patch, updatedAt: new Date() }).filter(([, v]) => v !== undefined));
   await getDb().update(bzcoynRuntime).set(clean).where(eq(bzcoynRuntime.fxAccountId, fxAccountId));
   return (await getDb().select().from(bzcoynRuntime).where(eq(bzcoynRuntime.fxAccountId, fxAccountId)).limit(1))[0];
 }
-
-export async function listAllRuntimes() {
-  await ensureDb();
-  return getDb().select().from(bzcoynRuntime).where(eq(bzcoynRuntime.engineRunning, true));
+export async function listAllRuntimes() { await ensureDb(); return getDb().select().from(bzcoynRuntime).where(eq(bzcoynRuntime.engineRunning, true)); }
+export async function recordOrder(row: { idempotencyKey: string; fxAccountId: string; fxOrderId?: string | null; symbol: string; side: string; volume: string; stopLoss?: string | null; takeProfit?: string | null; source: string; state: string; error?: string | null }) {
+  await ensureDb(); await getDb().insert(bzcoynOrders).values({ id: crypto.randomUUID(), ...row, stopLoss: row.stopLoss ?? null, takeProfit: row.takeProfit ?? null, error: row.error ?? null }).onDuplicateKeyUpdate({ set: { fxOrderId: row.fxOrderId ?? null, state: row.state, error: row.error ?? null, updatedAt: new Date() } });
 }
-
-export async function recordOrder(row: {
-  idempotencyKey: string; fxAccountId: string; fxOrderId?: string | null; symbol: string; side: string;
-  volume: string; stopLoss?: string | null; takeProfit?: string | null; source: string; state: string; error?: string | null;
-}) {
-  await ensureDb();
-  await getDb().insert(bzcoynOrders).values({
-    id: crypto.randomUUID(), ...row, stopLoss: row.stopLoss ?? null, takeProfit: row.takeProfit ?? null, error: row.error ?? null,
-  }).onDuplicateKeyUpdate({ set: {
-    fxOrderId: row.fxOrderId ?? null, state: row.state, error: row.error ?? null, updatedAt: new Date(),
-  } });
-}
-
-export async function getOrderByKey(key: string) {
-  await ensureDb();
-  const rows = await getDb().select().from(bzcoynOrders).where(eq(bzcoynOrders.idempotencyKey, key)).limit(1);
-  return rows[0] || null;
-}
-
-export async function logAudit(actor: string, action: string, detail: string) {
-  try {
-    await ensureDb();
-    await getDb().insert(bzcoynAudit).values({ id: crypto.randomUUID(), actor, action, detail: detail.slice(0, 1000) });
-  } catch { /* non-fatal */ }
-}
-
-export async function listAudit(limit = 30) {
-  await ensureDb();
-  const rows = await getDb().select().from(bzcoynAudit).orderBy(desc(bzcoynAudit.createdAt)).limit(limit);
-  return rows.map((r) => ({ id: r.id, action: r.action, detail: r.detail, createdAt: r.createdAt.toISOString() }));
-}
-
-export async function testDbConnection(): Promise<number> {
-  await ensureDb();
-  const t = Date.now();
-  await getDb().select().from(bzcoynSettings).where(eq(bzcoynSettings.id, "main")).limit(1);
-  return Date.now() - t;
-}
-
-export async function listActiveLinkedAccounts() {
-  await ensureDb();
-  return getDb().select().from(bzcoynAccounts).where(isNull(bzcoynAccounts.disconnectedAt));
-}
-
-export async function listAllAccountLinks() {
-  await ensureDb();
-  return getDb().select().from(bzcoynAccounts);
-}
+export async function getOrderByKey(key: string) { await ensureDb(); return (await getDb().select().from(bzcoynOrders).where(eq(bzcoynOrders.idempotencyKey, key)).limit(1))[0] || null; }
+export async function logAudit(actor: string, action: string, detail: string) { try { await ensureDb(); await getDb().insert(bzcoynAudit).values({ id: crypto.randomUUID(), actor, action, detail: detail.slice(0, 1000) }); } catch { /* non-fatal */ } }
+export async function listAudit(limit = 30) { await ensureDb(); return (await getDb().select().from(bzcoynAudit).orderBy(desc(bzcoynAudit.createdAt)).limit(limit)).map((r) => ({ id: r.id, action: r.action, detail: r.detail, createdAt: r.createdAt.toISOString() })); }
+export async function testDbConnection(): Promise<number> { await ensureDb(); const t = Date.now(); await getDb().select().from(bzcoynSettings).where(eq(bzcoynSettings.id, "main")).limit(1); return Date.now() - t; }
+export async function listActiveLinkedAccounts() { await ensureDb(); return getDb().select().from(bzcoynAccounts).where(isNull(bzcoynAccounts.disconnectedAt)); }
+export async function listAllAccountLinks() { await ensureDb(); return getDb().select().from(bzcoynAccounts); }
