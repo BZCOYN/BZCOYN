@@ -65,3 +65,11 @@ Status/health, quotes, 1m candles, rejections (no SL, EURUSD, lot > cap, SL wron
 - AI filter is OFF by default and fully optional. With no AI key the robot never calls AI. If AI fails it pauses AI for 10 minutes and trades on rules only (15 s AI timeout in the robot).
 - Extra OpenAI-compatible models from any provider: set `OPENAI_BASE_URL`, `OPENAI_API_KEY` and `AI_EXTRA_MODELS` (comma list, e.g. `gpt-6-luna-trial,minimax-m3.1-flash-trial`). They are tried before the OpenRouter models.
 - The spinning 3D coin was removed from the connect/robot page.
+
+## Update: sniper entries, BTC spread, order comment (Dec 2026)
+- Robot signal order: `detectSniper` (M1 pullback to EMA21 + engulfing/rejection wick, M5 EMA20 trend filter, structural SL beyond the pullback wick + 0.15 ATR, capped at 2 ATR) → fallback `detectSetup` (M5 EMA50/200 trend + M1 EMA20 pullback). `detectScalp` (momentum) is kept in code but no longer used.
+- `planTrade(..., { stop })` uses the structural stop when given; TP = stop distance × `tpStopMult`.
+- Protection loop: any XAUUSD/BTCUSD position missing SL **or** TP gets the missing one(s); existing values are kept.
+- Spread limits: `SPREAD_LIMIT_POINTS` in `api/bzcoyn/config.ts` (BTCUSD 2500 points); gold uses the global `maxSpreadPoints` (35).
+- Order comment: `ORDER_COMMENT = "BZCOYN 1.0"`; old robot trades with `bzcoyn-bot` are still recognised for time exits.
+- UI: open positions list scrolls (max-h-72).

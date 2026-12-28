@@ -53,6 +53,41 @@ export async function stopBot() {
 }
 
 /**
+ * M1 "sniper" entry — the robot's main signal.
+ * BUY: M5 trend up (close above a rising M5 EMA20) and M1 EMA9 > EMA21. In the last 4 M1 candles price pulled back
+ * into the EMA21 zone (within 0.3 ATR) without breaking it by more than 0.5 ATR. The last closed candle is a bullish
+ * rejection: it engulfs the previous candle's body, or its lower wick is at least 40% of its range, closes above EMA9,
+ * has a range of at least 0.3 ATR and is not over-extended (< 1.2 ATR above EMA21).
+ * Stop goes just beyond the pullback low (0.15 ATR buffer), so the stop is tight and structural. SELL: mirror.
+ */
+export function detectSniper(c1: Candle[], c5: Candle[]): SetupCandidate | null {
+  if (c1.length < 40 || c5.length < 30) return null;
+  const cl1 = c1.map((c) => c.close), e9 = ema(cl1, 9), e21 = ema(cl1, 21), atr = atrSeries(c1, 14);
+  const cl5 = c5.map((c) => c.close), m20 = ema(cl5, 20);
+  const i = c1.length - 1, j = c5.length - 1, a = atr[i], f = e9[i], m = e21[i], t = m20[j], t3 = m20[j - 3];
+  if (a == null || !(a > 0) || f == null || m == null || t == null || t3 == null) return null;
+  const last = c1[i], prev = c1[i - 1], range = last.high - last.low;
+  if (range < 0.3 * a) return null;
+  const win = c1.slice(i - 3, i + 1), lo = Math.min(...win.map((c) => c.low)), hi = Math.max(...win.map((c) => c.high));
+  const upTrend = c5[j].close > t && t > t3 && f > m, downTrend = c5[j].close < t && t < t3 && f < m;
+  if (upTrend) {
+    const pulled = lo <= m + 0.3 * a && lo >= m - 0.5 * a;
+    const engulf = last.close > last.open && prev.close < prev.open && last.close >= prev.open && last.open <= prev.close;
+    const pin = last.close > last.open && (Math.min(last.open, last.close) - last.low) >= 0.4 * range;
+    if (pulled && (engulf || pin) && last.close > f && last.close - m < 1.2 * a)
+      return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: m, stop: lo - 0.15 * a, reason: `M1 sniper BUY: pullback to EMA21 + ${engulf ? "bullish engulfing" : "rejection wick"}` };
+  }
+  if (downTrend) {
+    const pulled = hi >= m - 0.3 * a && hi <= m + 0.5 * a;
+    const engulf = last.close < last.open && prev.close > prev.open && last.close <= prev.open && last.open >= prev.close;
+    const pin = last.close < last.open && (last.high - Math.max(last.open, last.close)) >= 0.4 * range;
+    if (pulled && (engulf || pin) && last.close < f && m - last.close < 1.2 * a)
+      return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: m, stop: hi + 0.15 * a, reason: `M1 sniper SELL: pullback to EMA21 + ${engulf ? "bearish engulfing" : "rejection wick"}` };
+  }
+  return null;
+}
+
+/**
  * Fast M1 momentum scalp (used when the slower trend-pullback setup has no signal).
  * BUY: EMA5 > EMA13, EMA13 rising, last closed candle bullish with a real body (≥ 0.25 ATR), price not over-extended (< 1.5 ATR from EMA13).
  * SELL: mirror. Fires at most once per closed candle per pair. Needs no API keys.
@@ -71,7 +106,7 @@ export function detectScalp(c1: Candle[]): SetupCandidate | null {
 function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
 
 /** Risk-based lot size and ATR stops for one order. Used by the robot and by the "Auto" button. */
-export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: { atr?: number; forRobot?: boolean } = {}) {
+export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: { atr?: number; forRobot?: boolean; stop?: number } = {}) {
   const id = tickwireConfig().accountId; const s = await safeSettings();
   const m = await getMarket(base);
   if (!m.symbol || !m.quote || !m.spec) return { ok: false as const, error: m.error || `No price for ${base}.` };
@@ -81,8 +116,10 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   if (!atr) { const c1 = (await tw.candles(id, m.symbol, "1m", 120)).map(toC); atr = atrSeries(c1, 14).at(-1) ?? undefined; }
   if (!atr || !Number.isFinite(atr)) return { ok: false as const, error: "Not enough candle data to size the stop." };
   const minDist = Math.max(spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, (price.ask - price.bid) * 2);
-  const sd = Math.max(Number(s.slAtrMult) * atr, minDist);
   const entry = side === "buy" ? price.ask : price.bid;
+  // Sniper entries pass a structural stop (beyond the rejection wick); keep it between the broker minimum and 2 ATR.
+  const structural = opts.stop != null && Number.isFinite(opts.stop) ? (side === "buy" ? entry - opts.stop : opts.stop - entry) : NaN;
+  const sd = Number.isFinite(structural) && structural > 0 ? Math.min(Math.max(structural, minDist), 2 * atr) : Math.max(Number(s.slAtrMult) * atr, minDist);
   const sl = side === "buy" ? entry - sd : entry + sd, tp = side === "buy" ? entry + sd * Number(s.tpStopMult) : entry - sd * Number(s.tpStopMult);
   const tickValue = price.lossTickValue ?? price.profitTickValue ?? null;
   if (!tickValue || !spec.tickSize) return { ok: false as const, error: "Broker tick value unavailable; cannot size the lot safely." };
@@ -126,7 +163,8 @@ export async function tick() {
     // Safety: any XAUUSD/BTCUSD position without a stop loss gets one (ATR-based), so nothing runs unprotected.
     for (const p of positions) {
       const b = baseOfBrokerSymbol(p.symbol);
-      if (!b || (p.stopLoss != null && p.stopLoss > 0) || (protectTried.get(p.id) ?? 0) > now - 5 * 60_000) continue;
+      const hasSl = p.stopLoss != null && p.stopLoss > 0, hasTp = p.takeProfit != null && p.takeProfit > 0;
+      if (!b || (hasSl && hasTp) || (protectTried.get(p.id) ?? 0) > now - 5 * 60_000) continue;
       protectTried.set(p.id, now);
       try {
         const [price, spec] = await Promise.all([tw.price(id, p.symbol), tw.spec(id, p.symbol)]);
@@ -134,9 +172,10 @@ export async function tick() {
         if (!atr || !Number.isFinite(atr)) continue;
         const sd = Math.max(Number(s.slAtrMult) * atr, spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, (price.ask - price.bid) * 2);
         const isSell = p.type.endsWith("SELL");
-        const slv = Number((isSell ? price.ask + sd : price.bid - sd).toFixed(spec.digits));
-        const r = await modifyTickwirePosition(p.id, slv, p.takeProfit ?? null, `bot-protect-${p.id}-${Math.floor(now / 300_000)}`);
-        addLog({ kind: r.ok ? "trade" : "error", symbol: p.symbol, text: r.ok ? `Added missing stop loss ${slv} to ${isSell ? "SELL" : "BUY"} ${p.volume}.` : `Could not add stop loss: ${r.message}` });
+        const slv = hasSl ? p.stopLoss! : Number((isSell ? price.ask + sd : price.bid - sd).toFixed(spec.digits));
+        const entryP = p.openPrice, tpv = hasTp ? p.takeProfit! : Number((isSell ? Math.min(entryP, price.bid) - sd * Number(s.tpStopMult) : Math.max(entryP, price.ask) + sd * Number(s.tpStopMult)).toFixed(spec.digits));
+        const r = await modifyTickwirePosition(p.id, slv, tpv, `bot-protect-${p.id}-${Math.floor(now / 300_000)}`);
+        addLog({ kind: r.ok ? "trade" : "error", symbol: p.symbol, text: r.ok ? `Added missing ${[hasSl ? "" : `stop loss ${slv}`, hasTp ? "" : `take profit ${tpv}`].filter(Boolean).join(" and ")} to ${isSell ? "SELL" : "BUY"} ${p.volume}.` : `Could not add stop loss: ${r.message}` });
       } catch (e) { addLog({ kind: "error", symbol: p.symbol, text: `Could not add stop loss: ${e instanceof Error ? e.message.slice(0, 160) : "error"}` }); }
     }
     // Time exit for robot trades.
@@ -155,17 +194,17 @@ export async function tick() {
         const inTrade = openHere > 0 ? ` (${openHere} open)` : "";
         const [r1, r5] = await Promise.all([tw.candles(id, m.symbol, "1m", 120), tw.candles(id, m.symbol, "5m", 320)]);
         const c1 = r1.map(toC).filter((c) => c.timeMs + 60_000 <= now - 1000), c5 = r5.map(toC).filter((c) => c.timeMs + 300_000 <= now - 1000);
-        const cand = detectSetup(c1, c5) ?? detectScalp(c1);
+        const cand = detectSniper(c1, c5) ?? detectSetup(c1, c5);
         if (!cand) { bot.status[base] = `Watching ${m.symbol}${inTrade} — scanning for the next scalp`; continue; }
         if (bot.lastCandle[base] === cand.candleTimeMs) continue;
         bot.lastCandle[base] = cand.candleTimeMs;
         let aiNote = "";
         if (bot.useAi) { const a = await aiAgrees(base, cand.direction); aiNote = ` · ${a.note}`; if (!a.ok) { bot.status[base] = `Skipped ${cand.direction} — ${a.note}`; addLog({ kind: "skip", symbol: m.symbol, text: `Skipped ${cand.direction.toUpperCase()}: ${a.note}.` }); continue; } }
-        const plan = await planTrade(base, cand.direction, { atr: cand.atr, forRobot: true });
+        const plan = await planTrade(base, cand.direction, { atr: cand.atr, forRobot: true, stop: cand.stop });
         if (!plan.ok) { bot.status[base] = "Skipped — see log"; addLog({ kind: "skip", symbol: m.symbol, text: `Skipped ${cand.direction.toUpperCase()}: ${plan.error}` }); continue; }
         const r = await placeTickwireOrder({ base, side: cand.direction, volume: plan.volume, stopLoss: plan.stopLoss, takeProfit: plan.takeProfit, idempotencyKey: `bot-${base}-${cand.candleTimeMs}`, source: "engine" });
         bot.status[base] = r.ok ? `Opened ${cand.direction.toUpperCase()} ${plan.volume}` : "Order blocked — see log";
-        addLog({ kind: r.ok ? "trade" : "skip", symbol: m.symbol, text: r.ok ? `${cand.direction.toUpperCase()} ${plan.volume} lot at ${r.result?.price ?? plan.entry}, SL ${plan.stopLoss}, TP ${plan.takeProfit} (risk ≈ ${plan.risk} ${plan.currency})${aiNote}.` : `${cand.direction.toUpperCase()} not placed: ${r.message}` });
+        addLog({ kind: r.ok ? "trade" : "skip", symbol: m.symbol, text: r.ok ? `${cand.direction.toUpperCase()} ${plan.volume} lot at ${r.result?.price ?? plan.entry}, SL ${plan.stopLoss}, TP ${plan.takeProfit} (risk ≈ ${plan.risk} ${plan.currency}) — ${cand.reason}${aiNote}.` : `${cand.direction.toUpperCase()} not placed: ${r.message}` });
       } catch (e) { bot.status[base] = "Error — see log"; addLog({ kind: "error", symbol: base, text: e instanceof Error ? e.message.slice(0, 200) : "error" }); }
     }
   } catch (e) { addLog({ kind: "error", text: e instanceof Error ? e.message.slice(0, 200) : "error" }); }

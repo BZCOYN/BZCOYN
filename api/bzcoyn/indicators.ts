@@ -13,6 +13,8 @@ export interface SetupCandidate {
   ema20: number;
   candleTimeMs: number;
   reason: string;
+  /** Optional structural stop price (sniper entries put the SL just beyond the rejection wick). */
+  stop?: number;
 }
 
 export interface BacktestParams {
