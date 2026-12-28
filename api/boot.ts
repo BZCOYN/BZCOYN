@@ -15,6 +15,7 @@ import { tickwireRoutes } from "./routes/tickwire";
 import { tickwireConfig } from "./bzcoyn/tickwire";
 import { handleTickwireWebhook } from "./bzcoyn/tickwireTrading";
 import { startBackgroundLoop } from "./bzcoyn/engine";
+import { startTickwireBotLoop } from "./bzcoyn/tickwireBot";
 
 const app = new Hono<{ Bindings: HttpBindings }>();
 
@@ -100,6 +101,7 @@ app.post(
   },
 );
 startBackgroundLoop();
+startTickwireBotLoop();
 
 app.all("/api/*", (c) => c.json({ error: "Not Found" }, 404));
 

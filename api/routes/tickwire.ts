@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { isAdmin, checkRate, clientIp } from "../bzcoyn/auth";
 import { tickwireConfig, tickwireConfigured, TickwireError, tw, type TickwireBase } from "../bzcoyn/tickwire";
+import { bot, planTrade, publicBot, startBot, stopBot } from "../bzcoyn/tickwireBot";
 import { analyzeWithAi, closeTickwirePosition, getManagedPositions, getMarket, modifyTickwirePosition, placeTickwireOrder, publicTickwireStatus, twMonitor, verifyDemoAccount } from "../bzcoyn/tickwireTrading";
 
 const route = new Hono();
@@ -81,5 +82,20 @@ route.post("/ai/analyze", async (c) => {
   if (sym !== "XAUUSD" && sym !== "BTCUSD") return c.json({ error: "symbol must be XAUUSD or BTCUSD" }, 400);
   try { const r = await analyzeWithAi(sym); return c.json(r, r.ok ? 200 : 503); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
 });
+
+route.get("/bot", (c) => c.json(publicBot()));
+route.post("/bot/start", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { symbols?: string[]; useAi?: boolean };
+  const symbols = [...new Set((b.symbols || []).map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD").filter((x) => (tickwireConfig().symbols as string[]).includes(x));
+  if (!symbols.length) return c.json({ error: "Pick at least one pair (XAUUSD or BTCUSD)." }, 400);
+  try { const r = await startBot(symbols, b.useAi !== false); return c.json(r.ok ? publicBot() : { error: r.error }, r.ok ? 200 : 422); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
+});
+route.post("/bot/stop", async (c) => { await stopBot(); return c.json(publicBot()); });
+route.get("/plan", async (c) => {
+  const base = (c.req.query("symbol") || "").toUpperCase(), side = c.req.query("side");
+  if ((base !== "XAUUSD" && base !== "BTCUSD") || (side !== "buy" && side !== "sell")) return c.json({ error: "symbol and side required" }, 400);
+  try { return c.json(await planTrade(base, side)); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
+});
+void bot;
 
 export { route as tickwireRoutes };

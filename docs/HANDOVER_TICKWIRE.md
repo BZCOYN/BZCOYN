@@ -21,6 +21,16 @@ The owner moved from fxapis to **Tickwire** (https://tickwire.io) as the MT5 bri
 - `getModelRolesSafe()` in `api/bzcoyn/store.ts`: DB choice → `AI_PRIMARY_MODEL` / `AI_REVIEWER_MODEL` env → free defaults, so models show and work even while the DB is down.
 - `POST /api/tickwire/ai/analyze {symbol}` (admin): Tickwire M5 candles → model → `RegimeSchema` JSON. Tries primary, then reviewer. In-memory cap 24 calls/day. Advice only; never places orders. Needs `OPENROUTER_API_KEY` on the server. Not yet tested with a real OpenRouter key.
 
+## Update 3: automatic robot (Start/Stop)
+- `api/bzcoyn/tickwireBot.ts` (new), started from `api/boot.ts` via `startTickwireBotLoop()` (30 s tick).
+- Owner picks pairs (XAUUSD/BTCUSD → broker `.m` names) and presses Start/Stop in `TickwirePanel`. Routes: `GET /api/tickwire/bot`, `POST /bot/start {symbols, useAi}`, `POST /bot/stop`, `GET /plan?symbol&side`.
+- Signal = existing `detectSetup` (M5 EMA50/200 trend + M1 EMA20 pullback) on Tickwire candles. Optional AI filter skips a signal when AI is the opposite bias with confidence ≥ 0.6; if AI fails, rules only.
+- `planTrade()` sizes the lot: risk budget = equity × `maxBasketRiskPct`% ÷ (stop distance ÷ tickSize × lossTickValue), rounded down to the volume step, capped by `lotSize` (robot) / `maxLotSize` (manual). Stop = max(`slAtrMult` × M1 ATR14, broker minimum); TP = stop × `tpStopMult`. If even the minimum lot is over the risk budget, the trade is skipped with a clear log line (small accounts, e.g. R200, will be skipped on gold).
+- Orders go through `placeTickwireOrder(..., source: "engine")` → same `evaluateRiskGate`; comment `bzcoyn-bot`; idempotency key `bot-<symbol>-<candleTime>` so a signal can't double-fire. Time exit closes `bzcoyn-bot` positions after `timeExitMinutes`.
+- State is memory + KV (if DB works). Without a DB, a Render restart leaves the robot STOPPED (safe default). Render free plan sleeps after inactivity, which also pauses the robot.
+- AI fallback chain: primary → reviewer → `google/gemma-4-31b-it:free` → `openrouter/free`. Cap 60 analyses/day (in memory).
+- `src/lib/api.ts` now shows the server's `message` field, so rejected orders show the real reason instead of "HTTP 422".
+
 ## Hard rules you must keep
 - **Demo only.** An order is sent only if Tickwire's `account-information.type === "ACCOUNT_TRADE_MODE_DEMO"` and login/server match `TICKWIRE_EXPECTED_LOGIN` / `TICKWIRE_EXPECTED_SERVER`. Do not add a live switch.
 - **XAUUSD and BTCUSD only**, any broker suffix. Validation is in the zod schema *and* in `resolveAllowed` / `baseOfBrokerSymbol`.

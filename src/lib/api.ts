@@ -25,7 +25,7 @@ export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}
   try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
   if (!res.ok) {
     throw new ApiClientError(
-      typeof body.error === "string" ? body.error : `Request failed (HTTP ${res.status})`,
+      typeof body.error === "string" ? body.error : typeof body.message === "string" ? body.message : `Request failed (HTTP ${res.status})`,
       res.status,
       typeof body.code === "string" ? body.code : undefined,
       typeof body.retryAfterSec === "number" ? body.retryAfterSec : undefined,

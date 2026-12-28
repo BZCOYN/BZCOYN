@@ -75,7 +75,7 @@ export function toFxPosition(p: TwPosition): FxPosition {
   return { id: p.id, brokerPositionId: p.id, symbol: p.symbol, side: p.type === "POSITION_TYPE_SELL" ? "sell" : "buy", volume: String(p.volume), openPrice: String(p.openPrice), currentPrice: p.currentPrice == null ? null : String(p.currentPrice), stopLoss: p.stopLoss == null ? null : String(p.stopLoss), takeProfit: p.takeProfit == null ? null : String(p.takeProfit), swap: String(p.swap ?? 0), profit: String(p.profit ?? 0), openedAt: p.time, observedAt: new Date().toISOString() };
 }
 
-async function safeSettings(): Promise<SettingsDTO> {
+export async function safeSettings(): Promise<SettingsDTO> {
   try { return await getSettings(); }
   catch { return { ...DEFAULT_SETTINGS, symbols: [...DEFAULT_SETTINGS.symbols], liveTradingEnabled: false, emergencyStop: emergencyMemoryOverride, updatedAt: new Date().toISOString() } as SettingsDTO; }
 }
@@ -96,7 +96,7 @@ export interface TwOrderOutcome { ok: boolean; state: "filled" | "rejected" | "n
 
 const recentOrders = new Map<string, TwOrderOutcome>();
 /** Manual demo market order with mandatory SL (TP optional), through the BZCOYN risk gate. */
-export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"; volume: string; stopLoss: string; takeProfit?: string; idempotencyKey: string }): Promise<TwOrderOutcome> {
+export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"; volume: string; stopLoss: string; takeProfit?: string; idempotencyKey: string; source?: "manual" | "engine" }): Promise<TwOrderOutcome> {
   const c = tickwireConfig(); const id = c.accountId;
   const prev = recentOrders.get(p.idempotencyKey) || await getKv<TwOrderOutcome>(`tw_order:${p.idempotencyKey}`).catch(() => null);
   if (prev) return { ...prev, message: `${prev.message} (existing idempotent order, not re-sent)` };
@@ -125,7 +125,7 @@ export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"
   try { marginNeed = (await tw.margin(id, { type: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, openPrice: entry })).margin ?? null; } catch { marginNeed = null; }
   const fxSpec: FxSymbolSpec = { name: symbol, description: "", digits: spec.digits, contractSize: spec.contractSize, volumeMin: spec.minVolume, volumeMax: spec.maxVolume, volumeStep: spec.volumeStep, tradable: true, currencyBase: "", currencyProfit: "" };
   const risk = evaluateRiskGate({
-    settings: s, environment: "demo", engineSource: "manual", engineRunning: true, aiReady: true, emergencyStop: s.emergencyStop || emergencyMemoryOverride,
+    settings: s, environment: "demo", engineSource: p.source || "manual", engineRunning: true, aiReady: true, emergencyStop: s.emergencyStop || emergencyMemoryOverride,
     dailyHalted: false, todayNewTrades: todayNew, startEquity: info.equity - todayRealized, currentEquity: info.equity,
     openPositions: positions, quote, symbolSpec: fxSpec, symbol, side: p.side, volume: p.volume, stopLoss: p.stopLoss, takeProfit: p.takeProfit,
     newsEvents: [], margin: String(info.margin), freeMargin: String(info.freeMargin), estimatedOrderMargin: marginNeed, worstCaseOrderLoss: worst, basketWorstCaseLoss: basket,
@@ -136,11 +136,11 @@ export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"
   if (spec.volumeStep && Math.abs(vol / spec.volumeStep - Math.round(vol / spec.volumeStep)) > 1e-6) risk.reasons.push(`Volume must be a multiple of ${spec.volumeStep}.`);
   const reasons = [...new Set(risk.reasons)];
   if (reasons.length) return { ok: false, state: "not_sent", code: "RISK_BLOCKED", message: reasons.join(" "), reasons };
-  const body: Record<string, unknown> = { actionType: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, stopLoss: Number(sl.toFixed(spec.digits)), comment: "bzcoyn-demo" };
+  const body: Record<string, unknown> = { actionType: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, stopLoss: Number(sl.toFixed(spec.digits)), comment: p.source === "engine" ? "bzcoyn-bot" : "bzcoyn-demo" };
   if (p.takeProfit) body.takeProfit = Number(Number(p.takeProfit).toFixed(spec.digits));
   let out: TwOrderOutcome;
   try {
-    const r = await tw.trade(id, body, p.idempotencyKey, "BZCOYN manual demo order");
+    const r = await tw.trade(id, body, p.idempotencyKey, p.source === "engine" ? "BZCOYN robot demo order" : "BZCOYN manual demo order");
     const okCode = TW_SUCCESS_CODES.has(r.numericCode) && r.outcome !== "rejected" && r.outcome !== "unknown";
     out = { ok: okCode, state: r.outcome === "unknown" ? "unknown" : okCode ? "filled" : "rejected", code: r.stringCode, message: r.outcome === "unknown" ? "Order outcome unknown — check positions before retrying; do not resend with a new key." : r.message,
       result: { orderId: r.orderId ?? null, positionId: r.positionId ?? null, price: r.price ?? null, stringCode: r.stringCode, numericCode: r.numericCode, outcome: r.outcome ?? null, replayed: Boolean(r.replayed) } };
@@ -223,7 +223,8 @@ export async function handleTickwireWebhook(raw: string, h: (n: string) => strin
 // ---- AI market read on Tickwire data (optional; never places orders) ----
 
 const aiMem = { day: "", count: 0 };
-const AI_DAILY_CAP_FALLBACK = 24;
+const AI_DAILY_CAP_FALLBACK = 60;
+const FREE_FALLBACKS = ["google/gemma-4-31b-it:free", "openrouter/free"];
 
 export async function aiModelsPublic() {
   const r = await getModelRolesSafe();
@@ -238,6 +239,8 @@ export async function analyzeWithAi(base: TickwireBase) {
   if (aiMem.count >= AI_DAILY_CAP_FALLBACK) return { ok: false as const, error: `Daily AI request cap reached (${AI_DAILY_CAP_FALLBACK}). Trading is unaffected.` };
   const roles = await getModelRolesSafe();
   const candidates = [roles.primary, roles.reviewer].filter((m): m is NonNullable<typeof m> => Boolean(m));
+  for (const f of FREE_FALLBACKS) if (!candidates.some((c) => c.modelId === f)) candidates.push({ ...(candidates[0] || {}), provider: "openrouter", modelId: f, label: f, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
+  aiMem.count += 1;
   if (!candidates.length) return { ok: false as const, error: "No AI model selected." };
   const m = await getMarket(base);
   if (!m.symbol || !m.quote) return { ok: false as const, error: m.error || "No market data." };
@@ -248,7 +251,6 @@ export async function analyzeWithAi(base: TickwireBase) {
   for (const role of candidates) {
     if (role.provider !== "openrouter" && !providerKeyConfigured(role.provider as Provider)) { errors.push(`${role.modelId}: ${role.provider} key not set`); continue; }
     try {
-      aiMem.count += 1;
       const r = await callModel({ provider: role.provider as Provider, modelId: role.modelId, role: "tickwire-analyst", prompt, priceIn: role.priceIn, priceOut: role.priceOut, maxOutputTokens: 350, timeoutMs: 40_000 });
       const analysis = parseJsonFromText(r.text, RegimeSchema);
       return { ok: true as const, model: role.modelId, underlyingModel: r.underlyingModel || role.modelId, symbol: m.symbol, analysis, note: "AI read only — it does not place or approve orders." };
