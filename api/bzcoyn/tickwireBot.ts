@@ -3,6 +3,7 @@
  * Fast path: M1 scalp on the last closed candle. One new entry per pair per minute.
  * Optional AI is a filter only. A slow AI call never blocks a start or a trade.
  * Daily target is floating profit for the day. Hit it and the robot stops.
+ * Lot starts at the broker minimum and steps up as equity grows, still inside the risk cap.
  */
 import { atrSeries, detectSetup, ema, type Candle, type SetupCandidate } from "./indicators";
 import { getKv, setKv, logAudit } from "./store";
@@ -91,6 +92,14 @@ export function detectScalp(c1: Candle[]): SetupCandidate | null {
 
 function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
 
+function equityLotCap(equity: number): number {
+  if (equity < 3000) return 0.01;
+  if (equity < 10000) return 0.02;
+  if (equity < 30000) return 0.05;
+  if (equity < 100000) return 0.1;
+  return 0.2;
+}
+
 export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: { atr?: number; forRobot?: boolean; stop?: number } = {}) {
   const id = tickwireConfig().accountId; const s = await safeSettings();
   const m = await getMarket(base);
@@ -109,7 +118,8 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   if (!tickValue || !spec.tickSize) return { ok: false as const, error: "Broker tick value unavailable; cannot size the lot safely." };
   const lossPerLot = (sd / spec.tickSize) * tickValue;
   const riskBudget = info.equity * Number(s.maxBasketRiskPct) / 100;
-  const cap = Math.min(Number(opts.forRobot ? s.lotSize : s.maxLotSize), spec.maxVolume);
+  const grown = opts.forRobot ? equityLotCap(info.equity) : Number(s.maxLotSize);
+  const cap = Math.min(Math.max(Number(opts.forRobot ? s.lotSize : s.maxLotSize), grown), spec.maxVolume);
   const step = spec.volumeStep || 0.01;
   let lot = Math.floor((riskBudget / lossPerLot) / step + 1e-9) * step;
   lot = Math.min(lot, cap);
