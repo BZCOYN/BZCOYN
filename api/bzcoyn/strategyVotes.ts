@@ -1,7 +1,7 @@
 import type { Candle } from "./indicators";
 
 export type Side = "buy" | "sell";
-export type Vote = { name: string; side: Side | null };
+export type Vote = { name: string; side: Side | null; weight: number };
 
 function last(c: Candle[]): Candle { return c[c.length - 1]; }
 function range(c: Candle[]): { hi: number; lo: number; mid: number } {
@@ -64,24 +64,24 @@ export function allVotes(c1: Candle[], c5: Candle[], htf: Candle[]): Vote[] {
   const exec = c5.length >= 12 ? c5 : c1;
   const frame = htf.length >= 16 ? htf : exec;
   const out: Vote[] = [];
-  const add = (name: string, side: Side | null) => { out.push({ name, side }); };
+  const add = (name: string, side: Side | null, weight = 1) => { out.push({ name, side, weight }); };
 
   const trend = structure(frame);
   const sweep = swept(c1);
   const brk = broke(exec);
-  add("Eagle Way", trend);
-  add("Break and Retest", brk);
+  add("Eagle Way", trend, 3);
+  add("Break and Retest", brk, 2);
   add("Supply Demand flip", brk);
-  add("Understanding Liquidity", sweep);
-  add("AMD", sweep);
-  add("SMC premium discount", inDiscount(frame) ? "buy" : inPremium(frame) ? "sell" : null);
-  add("Market Structure", structure(frame));
+  add("Understanding Liquidity", sweep, 2);
+  add("AMD", sweep, 2);
+  add("SMC premium discount", inDiscount(frame) ? "buy" : inPremium(frame) ? "sell" : null, 2);
+  add("Market Structure", structure(frame), 2);
   add("Market Structure Basic", structure(exec));
   add("Momentum", structure(c1));
   add("Order Blocks", sweep);
   add("Smart Money Concept", trend && (inDiscount(frame) || inPremium(frame)) ? trend : null);
   add("Smart money entry types", sweep || brk);
-  add("ICT structure", structure(frame));
+  add("ICT structure", structure(frame), 2);
   add("ICT Snipers", sweep);
   add("Liquidity Trader Zed", sweep);
   add("Marco Trades liquidity", swept(c5.length ? c5 : c1));
@@ -109,10 +109,14 @@ export function smtSide(a: Candle[], b: Candle[]): Side | null {
   return null;
 }
 
+export function weightOf(votes: Vote[], side: Side): number {
+  return votes.filter((v) => v.side === side).reduce((n, v) => n + v.weight, 0);
+}
+
 export function voteLine(votes: Vote[]): string {
   const up = votes.filter((v) => v.side === "buy");
   const down = votes.filter((v) => v.side === "sell");
   const quiet = votes.filter((v) => v.side === null);
-  const label = (v: Vote) => `${v.name} ${v.side === "buy" ? "up" : v.side === "sell" ? "down" : "no read"}`;
-  return `${up.length} up, ${down.length} down, ${quiet.length} no read of ${votes.length} · ${votes.map(label).join(", ")}`;
+  const label = (v: Vote) => `${v.name} ${v.side === "buy" ? "up" : v.side === "sell" ? "down" : "no read"}${v.weight > 1 ? ` x${v.weight}` : ""}`;
+  return `${up.length} up (${weightOf(votes, "buy")}), ${down.length} down (${weightOf(votes, "sell")}), ${quiet.length} no read of ${votes.length} · ${votes.map(label).join(", ")}`;
 }

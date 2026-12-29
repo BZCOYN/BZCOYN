@@ -9,7 +9,7 @@
  * - Optional AI is a filter only and never blocks the loop for long. Non-blocking KV keeps Start fast.
  */
 import { atrSeries, detectSetup, ema, groupM5, type Candle, type SetupCandidate } from "./indicators";
-import { allVotes, smtSide, voteLine } from "./strategyVotes";
+import { allVotes, smtSide, voteLine, weightOf } from "./strategyVotes";
 import { getKv, setKv, logAudit } from "./store";
 import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, TICKWIRE_ALLOWED_BASES, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
 import {
@@ -400,10 +400,12 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
   const buys = votes.filter((v) => v.side === "buy");
   const sells = votes.filter((v) => v.side === "sell");
   const quiet = votes.filter((v) => !v.side);
+  const upW = weightOf(votes, "buy"), downW = weightOf(votes, "sell");
   const bias = htfBias(frame);
+  // Trend is a gate, not a tie-break. It must agree or be unknown. A tie in weight waits.
   let side: "buy" | "sell" | null = null;
-  if (buys.length > sells.length && buys.length >= 8 && (bias === null || bias === "buy")) side = "buy";
-  else if (sells.length > buys.length && sells.length >= 8 && (bias === null || bias === "sell")) side = "sell";
+  if (upW > downW && upW >= 8 && (bias === null || bias === "buy")) side = "buy";
+  else if (downW > upW && downW >= 8 && (bias === null || bias === "sell")) side = "sell";
   if (!side) return null;
   const entry = sniperEntry(c1, c5, side);
   if (!entry) return null;
@@ -414,7 +416,7 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
     atr: entry.atr || 0,
     ema20: entry.ema20 || last.close,
     stop: entry.stop,
-    reason: `${entry.reason} | ${buys.length} up, ${sells.length} down, ${quiet.length} no read of ${votes.length} | ${agreed}`,
+    reason: `${entry.reason} | up ${upW}, down ${downW}, trend ${bias ?? "unknown"}${bias && bias !== side ? " blocks" : " agrees"} | ${agreed}`,
   };
 }
 
