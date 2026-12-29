@@ -240,15 +240,18 @@ export function detectTrendSide(c1: Candle[], bias: "buy" | "sell" | null): Setu
 
 export function chooseSignal(c1: Candle[], c5: Candle[]): SetupCandidate | null {
   const bias = htfBias(c5);
+  const agrees = (s: SetupCandidate | null) => s && (bias === null || s.direction === bias);
   const struct = detectSetup(c1, c5) ?? detectSniper(c1, c5);
-  if (struct) return struct;
+  if (agrees(struct)) return struct;
   const scalp = detectScalp(c1);
-  if (scalp && (bias === null || scalp.direction === bias)) return scalp;
+  if (agrees(scalp)) return scalp;
   const fvg = detectFvgStructure(c1, bias);
-  if (fvg) return fvg;
+  if (agrees(fvg)) return fvg;
   const mom = detectMomentum(c1);
-  if (mom && (bias === null || mom.direction === bias)) return mom;
-  return detectTrendSide(c1, bias);
+  if (agrees(mom)) return mom;
+  const side = detectTrendSide(c1, bias);
+  if (agrees(side)) return side;
+  return null;
 }
 
 function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
@@ -311,13 +314,8 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   const dec = Math.max(0, (String(step).split(".")[1] || "").length);
   const floorStep = (v: number) => Math.floor(v / step + 1e-9) * step;
 
-  // Equity tiers for the robot: small accounts stay small, bigger accounts can step up.
-  // Hard ceiling is DEMO_BOT_LIMITS.maxLotSize (0.15 for now).
-  const tierCap = !opts.forRobot ? maxCap
-    : equity < 5_000 ? Math.min(0.05, maxCap)
-    : Math.min(DEMO_BOT_LIMITS.maxLotSize, maxCap);
-  const lotByRisk = floorStep(riskBudget / lossPerLot);
-  let lot = Math.min(floorStep(Math.max(lotByRisk, spec.minVolume)), tierCap);
+  // Robot is fixed at 0.02 for now. Five of these make one basket.
+  let lot = opts.forRobot ? 0.02 : Math.min(floorStep(Math.max(floorStep(riskBudget / lossPerLot), spec.minVolume)), maxCap);
   const minLotRisk = lossPerLot * spec.minVolume;
   const out = {
     symbol: m.symbol, side, entry,
@@ -553,29 +551,39 @@ export async function tick() {
           continue;
         }
 
-        const attemptNo = bumpAttempt(base, cand.candleTimeMs, now);
-        const r = await placeTickwireOrder({
-          base, side: cand.direction, volume: plan.volume,
-          stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
-          idempotencyKey: `bot-${base}-${cand.candleTimeMs}-${attemptNo}`,
-          source: "engine",
-          prefetched: plan.prefetched,
-        });
-
-        if (r.ok) {
+        // One basket only: if this pair already has orders, do not add re-entries.
+        if (openHere > 0) {
           bot.lastCandle[base] = cand.candleTimeMs;
-          delete bot.attempts[base];
-          bot.status[base] = `Opened ${cand.direction.toUpperCase()} ${plan.volume}`;
-          addLog({ kind: "trade", symbol: m.symbol, text: `${cand.direction.toUpperCase()} ${plan.volume} at ${r.result?.price ?? plan.entry} · SL ${plan.stopLoss} · TP ${plan.takeProfit}. ${cand.reason}.` });
-        } else if (r.state === "unknown") {
-          // Never re-send an order whose outcome is unknown with a new key.
-          bot.lastCandle[base] = cand.candleTimeMs;
-          bot.status[base] = "Checking broker fill…";
-          addLog({ kind: "error", symbol: m.symbol, text: r.message });
-        } else {
-          bot.status[base] = `Blocked · ${r.message.slice(0, 48)}`;
-          addLog({ kind: "skip", symbol: m.symbol, text: `${cand.direction.toUpperCase()} not placed: ${r.message}` });
+          bot.status[base] = `${openHere} open · basket managing`;
+          continue;
         }
+        const slots = Math.min(5, DEMO_BOT_LIMITS.maxPositions - openManaged);
+        if (slots < 1) { bot.status[base] = "Basket full"; continue; }
+        let filled = 0;
+        for (let i = 1; i <= slots; i++) {
+          const r = await placeTickwireOrder({
+            base, side: cand.direction, volume: "0.02",
+            stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
+            idempotencyKey: `bot-${base}-${cand.candleTimeMs}-b${i}`,
+            source: "engine",
+            prefetched: plan.prefetched,
+          });
+          if (r.ok) {
+            filled += 1;
+            addLog({ kind: "trade", symbol: m.symbol, text: `Basket ${i}/${slots} ${cand.direction.toUpperCase()} 0.02 at ${r.result?.price ?? plan.entry}. ${cand.reason}.` });
+          } else if (r.state === "unknown") {
+            bot.status[base] = "Checking broker fill…";
+            addLog({ kind: "error", symbol: m.symbol, text: r.message });
+            break;
+          } else {
+            addLog({ kind: "skip", symbol: m.symbol, text: `Basket leg ${i} not placed: ${r.message}` });
+            break;
+          }
+        }
+        bot.lastCandle[base] = cand.candleTimeMs;
+        delete bot.attempts[base];
+        if (filled) bot.status[base] = `Basket ${filled} × 0.02 ${cand.direction.toUpperCase()}`;
+        else bot.status[base] = "Basket not filled";
       } catch (e) {
         bot.status[base] = "Reconnecting feed…";
         addLog({ kind: "error", symbol: base, text: (e instanceof Error ? e.message : "error").slice(0, 160) });
