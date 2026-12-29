@@ -465,22 +465,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
 
         {/* Activity log with clear skip reasons */}
         
-        <section className="panel mt-3 rounded-3xl p-4">
-          <h2 className="font-display text-base font-semibold text-white">Indexes</h2>
-          <div className="mt-2 space-y-1.5">
-            {INDEXES.map((base) => {
-              const m = marketByBase.get(base);
-              const q = m?.quote || null;
-              return (
-                <div key={base} className="flex items-center justify-between rounded-xl border border-white/10 bg-black/40 px-3 py-2">
-                  <span className="font-mono-num text-[11px] font-bold text-white">{base}</span>
-                  <span className="font-mono-num text-[11px] text-[#8fb3a0]">{q ? `${q.bid} / ${q.ask}` : "Quote loading"}</span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
 <section className="panel mt-3 rounded-3xl p-4">
           <button type="button" onClick={() => setLogsOpen((o) => !o)} aria-expanded={logsOpen} className="flex min-h-[32px] w-full items-center justify-between text-left">
             <span className="font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#8fb3a0]">Bot activity ({logs.length})</span>
@@ -567,6 +551,22 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           </div>
         </section>
 
+
+        <section className="panel mt-3 rounded-3xl p-4">
+          <h2 className="font-display text-base font-semibold text-white">Indexes</h2>
+          <div className="mt-2 space-y-1.5">
+            {INDEXES.map((base) => {
+              const m = marketByBase.get(base);
+              const q = m?.quote || null;
+              return (
+                <div key={base} className="flex items-center justify-between rounded-xl border border-white/10 bg-black/40 px-3 py-2">
+                  <span className="font-mono-num text-[11px] font-bold text-white">{base}</span>
+                  <span className="font-mono-num text-[11px] text-[#8fb3a0]">{q ? `${q.bid} / ${q.ask}` : "Quote loading"}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
 
         {(actionErr || dataError) && (
           <div role="status" className="mt-3 flex items-start justify-between gap-3 rounded-2xl border border-[#00F48E]/25 bg-[#00F48E]/[0.08] px-3.5 py-3 text-xs leading-relaxed text-[#b9d9c7]">
