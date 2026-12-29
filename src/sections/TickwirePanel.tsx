@@ -11,7 +11,7 @@ const MODELS = [
   { id: "gemini", name: "Gemini", src: "/brand/gemini-sparkle.svg", role: "Fast market reads" },
 ] as const;
 
-const PAIRS = ["XAUUSD", "BTCUSD"] as const;
+const PAIRS = ["XAUUSD", "BTCUSD", "USDJPY", "US100", "US30", "US500", "EURUSD", "GBPUSD"] as const;
 const PREFS_KEY = "bzcoyn_desk_prefs_v1";
 
 type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean };
@@ -297,7 +297,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <span className="text-[#8fb3a0]">Trading pairs</span>
             {live && <span className="text-[10px] text-[#6fa88b]">Stop robot to change pairs</span>}
           </div>
-          <div className="mt-2 grid grid-cols-2 gap-2">
+          <div className="mt-2 grid max-h-[250px] grid-cols-2 gap-2 overflow-y-auto pr-1">
             {PAIRS.map((base) => {
               const on = pick.includes(base);
               return (
@@ -408,7 +408,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               {live ? "Analysing…" : "Stopped"}
             </span>
           </div>
-          <div className="mt-3 space-y-2.5">
+          <div className="mt-3 max-h-[340px] space-y-2.5 overflow-y-auto pr-1">
             {PAIRS.map((base) => {
               const m = marketByBase.get(base);
               const q = m?.quote || null;
