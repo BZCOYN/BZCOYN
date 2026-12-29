@@ -1,9 +1,17 @@
 # Strategies
 
-Eagle Way is the main strategy. Everything else is a confluence on top of it. A trade is taken only when Eagle Way has a zone and the score is 50 or more.
+Each file is one subject. Do not merge them.
 
-PDFs and videos stay on Google Drive. They are not stored in this repo.
+| File | What it is for |
+|---|---|
+| `EAGLE-WAY-ZONES.md` | The rectangle only. How a zone is found, respect, disrespect. |
+| `Eagle-Way-notes.md` | Eagle Way entry rules. |
+| `STACK.md` | How the other strategies vote on top of Eagle Way. |
+| `COMBINED.md` | The full scalp plan in one place. |
+| `ADMIN-CHART.md` | The admin-only live chart. |
+| `SITE-NOTES.md` | Deploy lag and old-UI flash. Notes only. |
+| `PROP-FIRM-PLAN.md` | Future prop-firm form. Not built. |
+
+PDFs and videos stay on Google Drive.
 
 Drive: https://drive.google.com/drive/folders/1TNrYQhAa93pXomwgf4LFcXpYKGH3nZEj
-
-See `STACK.md` for the votes and `Eagle-Way-notes.md` for the entry rules.
