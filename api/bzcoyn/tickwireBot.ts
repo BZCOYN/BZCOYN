@@ -647,23 +647,18 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
       //   R20 lock 40%
       //   R25 lock 55%
       //   R30 lock 70%
-      const lockFrac = net >= 30 ? 0.7 : net >= 20 ? 0.5 : net >= 12 ? 0.25 : net >= 8 ? 0 : net >= 5 ? -0.5 : 0;
+      // Simple trail. From R8 the stop is at break-even. Above that it follows price and locks profit.
+      const lockFrac = net >= 40 ? 0.6 : net >= 20 ? 0.4 : net >= 12 ? 0.2 : net >= 8 ? 0 : -0.4;
       const moneySl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
-      let atrSl = moneySl;
-      if (net >= 10) {
-        const atr = atrSeries(await getClosedCandles(sample.symbol, "1m", 40), 14).at(-1) ?? 0;
-        if (atr > 0) {
-          const trailDist = Math.max(atr, (price.ask - price.bid) * 2);
-          atrSl = isSell ? current + trailDist : current - trailDist;
-        }
-      }
-      // Safer of the two: for a buy the higher stop, for a sell the lower stop.
-      const rawSl = isSell ? Math.min(moneySl, atrSl) : Math.max(moneySl, atrSl);
-      const minDist = Math.max(spec.point * 5, (spec.stopsLevel || 0) * spec.point, (price.ask - price.bid) * 1.2);
-      const tightened = isSell ? Math.min(rawSl, current + minDist) : Math.max(rawSl, current - minDist);
+      const spread = Math.max(price.ask - price.bid, spec.point * 10);
+      const trailDist = Math.max(spread * 4, move * 0.25);
+      const followSl = isSell ? current + trailDist : current - trailDist;
+      const rawSl = isSell ? Math.min(moneySl, followSl) : Math.max(moneySl, followSl);
+      const minDist = Math.max(spec.point * 20, (spec.stopsLevel || 0) * spec.point, spread * 2);
+      const tightened = isSell ? Math.max(rawSl, current + minDist) : Math.min(rawSl, current - minDist);
       const newSl = Number(tightened.toFixed(spec.digits));
       const worstSl = legs.reduce((w, p) => isSell ? Math.max(w, p.stopLoss || 0) : Math.min(w, p.stopLoss || Infinity), isSell ? 0 : Infinity);
-      const better = isSell ? newSl < worstSl - spec.point : newSl > worstSl + spec.point;
+      const better = isSell ? newSl < worstSl - spec.point * 5 : newSl > worstSl + spec.point * 5;
       const avgTp = legs.reduce((s, p) => s + (p.takeProfit || 0), 0) / legs.length;
       let newTp: number | null = avgTp || null;
       let tpMoved = false;
@@ -674,9 +669,10 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
       }
       if (!better && !tpMoved) continue;
       trailTried.set(key, now);
-      await Promise.all(legs.map((p) => modifyTickwirePosition(p.id, better ? newSl : (p.stopLoss ?? newSl), newTp, `bot-basket-${p.id}-${Math.floor(now / 20_000)}`).catch(() => undefined)));
-      addLog({ kind: "trade", symbol: sample.symbol, text: `Trail ${isSell ? "SELL" : "BUY"} basket +${net.toFixed(2)}: lock ${Math.round(lockFrac * 100)}% on ${legs.length} orders${tpMoved ? ", TP pulled closer" : ""}.` });
-    } catch { /* next tick */ }
+      const results = await Promise.all(legs.map((p) => modifyTickwirePosition(p.id, better ? newSl : (p.stopLoss ?? newSl), newTp, `bot-basket-${p.id}-${Math.floor(now / 20_000)}`).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : "modify failed" }))));
+      const failed = results.find((r) => !r.ok);
+      addLog({ kind: failed ? "error" : "trade", symbol: sample.symbol, text: failed ? `Trail rejected: ${failed.message || "broker refused the stop"}` : `Trail ${isSell ? "SELL" : "BUY"} basket +${net.toFixed(2)}: stop moved to ${newSl} on ${legs.length} orders${tpMoved ? ", TP pulled closer" : ""}.` });
+    } catch (e) { addLog({ kind: "error", text: `Trail error: ${e instanceof Error ? e.message : "failed"}`.slice(0, 140) }); }
   }
 }
 
