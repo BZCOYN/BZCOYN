@@ -271,26 +271,38 @@ function findZones(candles: Candle[], atr: number): Zone[] {
  * Disrespect (close through a zone) = continuation.
  * Higher-timeframe bias filters which side is allowed.
  */
-export function eagleWay(exec: Candle[], htf: Candle[]): SetupCandidate | null {
-  if (exec.length < 12) return null;
-  const a = atrSeries(exec, 14).at(-1);
+export function eagleWay(m5: Candle[], htf: Candle[], m1: Candle[] = []): SetupCandidate | null {
+  if (m5.length < 12) return null;
+  const a = atrSeries(m5, 14).at(-1);
   if (!a || !Number.isFinite(a)) return null;
-  const last = exec[exec.length - 1];
-  const prev = exec[exec.length - 2];
   const bias = htfBias(htf);
-  const zones = [...findZones(htf, a * 4), ...findZones(exec, a)].filter((z) => z.touches >= 2);
+  // Zones from the higher timeframe first, then M5. Two touches minimum. Strongest first.
+  const zones = [...findZones(htf, a * 4), ...findZones(m5, a)].filter((z) => z.touches >= 2);
   if (!zones.length) return null;
-  const near = (price: number, z: Zone) => price >= z.low - 0.3 * a && price <= z.high + 0.3 * a;
+  // Confirmation is the last closed M1. A wick is not enough.
+  const conf = m1.length >= 3 ? m1 : m5;
+  const last = conf[conf.length - 1];
+  const prev = conf[conf.length - 2];
+  const near = (price: number, z: Zone) => price >= z.low - 0.25 * a && price <= z.high + 0.25 * a;
   const touched = zones.find((z) => near(prev.low, z) || near(prev.high, z) || near(last.low, z) || near(last.high, z));
   if (!touched) return null;
-  // Respect: price wicked into the zone and closed away from it.
+  // Respect: reached the zone and closed back away. Reversal, only with the higher timeframe.
   const respectBuy = last.close > touched.high && last.close > last.open && (bias === null || bias === "buy");
   const respectSell = last.close < touched.low && last.close < last.open && (bias === null || bias === "sell");
-  // Disrespect: closed through the zone in the direction of the move.
-  const breakBuy = prev.close <= touched.high && last.close > touched.high && last.close > last.open && (bias === null || bias === "buy");
-  const breakSell = prev.close >= touched.low && last.close < touched.low && last.close < last.open && (bias === null || bias === "sell");
-  if (respectBuy || breakBuy) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: 0, reason: respectBuy ? "Eagle Way respect BUY" : "Eagle Way break BUY", stop: touched.low };
-  if (respectSell || breakSell) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: 0, reason: respectSell ? "Eagle Way respect SELL" : "Eagle Way break SELL", stop: touched.high };
+  // Disrespect: closed through the zone and the next candle confirms. Continuation.
+  const brokeUp = prev.close > touched.high && last.close > touched.high && last.close > last.open;
+  const brokeDown = prev.close < touched.low && last.close < touched.low && last.close < last.open;
+  const breakBuy = brokeUp && (bias === null || bias === "buy");
+  const breakSell = brokeDown && (bias === null || bias === "sell");
+  const stopCap = 3 * a;
+  if (respectBuy || breakBuy) {
+    const stop = Math.max(touched.low - 0.1 * a, last.close - stopCap);
+    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: 0, reason: respectBuy ? "Eagle Way respect BUY" : "Eagle Way break BUY", stop };
+  }
+  if (respectSell || breakSell) {
+    const stop = Math.min(touched.high + 0.1 * a, last.close + stopCap);
+    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: 0, reason: respectSell ? "Eagle Way respect SELL" : "Eagle Way break SELL", stop };
+  }
   return null;
 }
 
@@ -411,7 +423,7 @@ export function strategyVote(c1: Candle[], c5: Candle[], htf: Candle[] = []): st
 /** Only Eagle Way. Every other strategy is paused. */
 export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
   const frame = htf.length ? htf : c5;
-  const entry = eagleWay(c5.length >= 12 ? c5 : c1, frame);
+  const entry = eagleWay(c5.length >= 12 ? c5 : c1, frame, c1);
   if (!entry) return null;
   return { ...entry, reason: `Eagle Way only · ${entry.reason}` };
 }
