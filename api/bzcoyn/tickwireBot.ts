@@ -484,15 +484,25 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
       const current = isSell ? price.bid : price.ask;
       const move = isSell ? entry - current : current - entry;
       if (move <= 0) continue;
-      // Basket profit ladder (account currency, all legs together):
-      //   R5  tighten (still a small risk)
+      // Hybrid trail: money ladder is the floor, ATR trail is the distance.
+      //   R5  tighten
       //   R10 break-even
-      //   R15 lock 20%
+      //   R15 lock 20%  or 1 ATR behind, whichever is safer
       //   R20 lock 40%
       //   R25 lock 55%
       //   R30 lock 70%
       const lockFrac = net >= 30 ? 0.7 : net >= 25 ? 0.55 : net >= 20 ? 0.4 : net >= 15 ? 0.2 : net >= 10 ? 0.05 : 0;
-      const rawSl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
+      const moneySl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
+      let atrSl = moneySl;
+      if (net >= 10) {
+        const atr = atrSeries(await getClosedCandles(sample.symbol, "1m", 40), 14).at(-1) ?? 0;
+        if (atr > 0) {
+          const trailDist = Math.max(atr, (price.ask - price.bid) * 2);
+          atrSl = isSell ? current + trailDist : current - trailDist;
+        }
+      }
+      // Safer of the two: for a buy the higher stop, for a sell the lower stop.
+      const rawSl = isSell ? Math.min(moneySl, atrSl) : Math.max(moneySl, atrSl);
       const minDist = Math.max(spec.point * 5, (spec.stopsLevel || 0) * spec.point, (price.ask - price.bid) * 1.2);
       const tightened = isSell ? Math.min(rawSl, current + minDist) : Math.max(rawSl, current - minDist);
       const newSl = Number(tightened.toFixed(spec.digits));
