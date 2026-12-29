@@ -1,35 +1,15 @@
 # Strategies
 
-Every strategy document is listed here. The robot does not read the PDF at trade time. The rules are coded in `api/bzcoyn/tickwireBot.ts`. The notes stay here so the next AI can see what was used and why.
+The robot is a scalper. It decides from live candles. It does not need an AI key. Every PDF is a vote in a score. The trade is taken only when the score is 50 or more. See `STACK.md`.
 
-## How they combine
+## In this folder
 
-One primary decides the trade. The rest are filters. They are never OR'd together. If they disagree, the robot waits.
+- `STACK.md` — how the votes add up.
+- `COMBINED.md` — the full plan.
+- `Eagle-Way-notes.md` — primary entry rules.
+- `PROP-FIRM-PLAN.md` — future prop-firm form. Not coded.
+- `sources/` — the smaller PDFs copied from Drive so the next AI can read them here.
 
-See `COMBINED.md` for the full stack. See `PROP-FIRM-PLAN.md` for the future prop-firm form. That file is a plan only.
+The large Chart Fanatics PDFs stay on Drive because they are 10–16 MB each and would break the deploy. They are reference only.
 
-## Sources (Drive folder)
-
-https://drive.google.com/drive/folders/1TNrYQhAa93pXomwgf4LFcXpYKGH3nZEj
-
-| File | Role |
-|---|---|
-| Eagle way by Bacardi Fx | Primary |
-| Break-and-Retest | Primary (same idea) |
-| FREE SD / supply demand | Primary (flip = retest) |
-| Understanding Liquidity | Filter (sweep) |
-| AMD / Fibo + AMD | Filter (enter on manipulation) |
-| SMART MONEY CONCEPT / Smart money entry types | Filter (premium/discount, order block) |
-| Market Structure / Market Structure (Basic) | Bias |
-| Momentum | Weak secondary |
-| Tradable Order Blocks / ICT advance / ICT Snipers | Supporting |
-| Vertex, WWA, Liquidity playbooks | Supporting |
-| Abraham Perez, Rajan Dhall, Ali Crooks, Marci Silfrain, Carles Cluti, Andrea Unger, Trader Kane, Trader Mayne | Reference only. Not coded as entries. |
-
-## Active code
-
-- `eagleWay` — zones, respect / disrespect, M5 confirmation
-- `htfBias` — higher-timeframe direction
-- `inValue` — buy discount, sell premium
-- `swept` — liquidity grab then close back
-- `chooseSignal` — Eagle Way first, secondary only if bias + value or sweep
+Drive folder: https://drive.google.com/drive/folders/1TNrYQhAa93pXomwgf4LFcXpYKGH3nZEj

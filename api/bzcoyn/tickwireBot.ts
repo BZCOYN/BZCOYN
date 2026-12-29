@@ -316,17 +316,58 @@ function swept(candles: Candle[], side: "buy" | "sell"): boolean {
   return last.high > high && last.close < high;
 }
 
+/**
+ * Confluence stack. Every PDF is a vote, not a separate entry button.
+ * Eagle Way / break-retest / supply-demand flip  40
+ * Higher-timeframe structure bias                 20
+ * Liquidity sweep (AMD manipulation)              15
+ * Premium / discount                              10
+ * Fair value gap in the same direction            10
+ * Impulse faster than the pullback (momentum)     10
+ * Against the higher-timeframe bias              -40
+ * A trade needs 50 or more. One idea alone is not enough.
+ */
 export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
   const frame = htf.length ? htf : c5;
   const bias = htfBias(frame);
   const eagle = eagleWay(c5.length >= 12 ? c5 : c1, frame);
-  // Primary: Eagle Way, only in the higher-timeframe direction.
-  if (eagle && (bias === null || eagle.direction === bias)) return eagle;
-  const agrees = (s: SetupCandidate | null) => s && (bias === null || s.direction === bias);
-  const struct = detectSetup(c1, c5) ?? detectSniper(c1, c5);
-  // Secondary: only if bias agrees AND price is in the right half of the range OR a sweep just happened.
-  if (agrees(struct) && struct && (inValue(frame, struct.direction) || swept(c1, struct.direction))) return struct;
-  return null;
+  const last = c1[c1.length - 1];
+  if (!last) return null;
+  let side: "buy" | "sell" | null = eagle?.direction ?? bias;
+  if (!side) return null;
+  let score = 0;
+  const reasons: string[] = [];
+  if (eagle && eagle.direction === side) { score += 40; reasons.push("Eagle Way zone"); }
+  if (bias === side) { score += 20; reasons.push("HTF structure"); }
+  else if (bias && bias !== side) { score -= 40; reasons.push("against HTF"); }
+  if (inValue(frame, side)) { score += 10; reasons.push(side === "buy" ? "discount" : "premium"); }
+  if (swept(c1, side)) { score += 15; reasons.push("liquidity sweep"); }
+  const fvg = detectFvgStructure(c1, side);
+  if (fvg && fvg.direction === side) { score += 10; reasons.push("FVG"); }
+  const impulse = momentumAgrees(c1, side);
+  if (impulse) { score += 10; reasons.push("momentum"); }
+  if (score < 50) return null;
+  return {
+    direction: side,
+    candleTimeMs: eagle?.candleTimeMs ?? last.timeMs,
+    atr: eagle?.atr ?? fvg?.atr ?? 0,
+    ema20: eagle?.ema20 ?? fvg?.ema20 ?? last.close,
+    stop: eagle?.stop ?? fvg?.stop,
+    reason: `${side.toUpperCase()} ${score}: ${reasons.join(", ")}`,
+  };
+}
+
+/** Impulse moved faster than the pullback back to the zone (Momentum PDF). */
+function momentumAgrees(c1: Candle[], side: "buy" | "sell"): boolean {
+  if (c1.length < 12) return false;
+  const recent = c1.slice(-12);
+  const mid = Math.floor(recent.length / 2);
+  const first = recent.slice(0, mid), second = recent.slice(mid);
+  const range = (xs: Candle[]) => Math.max(...xs.map((c) => c.high)) - Math.min(...xs.map((c) => c.low));
+  const a = range(first), b = range(second);
+  if (!(a > 0) || !(b > 0)) return false;
+  // First half is the impulse, second half is the pullback. Impulse should cover more ground.
+  return side === "buy" ? a >= b : a >= b;
 }
 
 function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
