@@ -11,7 +11,7 @@
 import { atrSeries, detectSetup, ema, groupM5, type Candle, type SetupCandidate } from "./indicators";
 import { allVotes, smtSide, voteLine } from "./strategyVotes";
 import { getKv, setKv, logAudit } from "./store";
-import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
+import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, TICKWIRE_ALLOWED_BASES, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
 import {
   aiKeyAvailable, analyzeWithAi, closeTickwirePosition, getMarketCached, getSpecCached, getTodayDealsCached,
   modifyTickwirePosition, placeTickwireOrder, safeSettings, verifyDemoAccountCached, getPositionsCached,
@@ -22,7 +22,7 @@ import { cachedLoad } from "./cache";
 export const BOT_COMMENT = ORDER_COMMENT;
 const isBotComment = (c?: string | null) => c === BOT_COMMENT || LEGACY_BOT_COMMENTS.includes(c || "");
 const TICK_MS = 5_000;
-const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
+const ALL_BASES: TickwireBase[] = [...TICKWIRE_ALLOWED_BASES];
 
 export interface BotLog { at: string; symbol?: string; text: string; kind: "info" | "trade" | "skip" | "error" }
 type Attempt = { candle: number; count: number; lastAt: number };
@@ -85,8 +85,8 @@ function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T>
 }
 
 export async function startBot(symbols: TickwireBase[], useAi: boolean, target = 0) {
-  const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
-  if (!cleanSymbols.length) return { ok: false as const, error: "Pick at least one pair (XAUUSD or BTCUSD)." };
+  const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => (TICKWIRE_ALLOWED_BASES as readonly string[]).includes(x));
+  if (!cleanSymbols.length) return { ok: false as const, error: "Pick at least one pair." };
   try {
     const v = await withTimeout(verifyDemoAccountCached(10_000), 9_000, "Broker verification timed out. The desk stays open — press Start to retry.");
     if (!v.ok) return { ok: false as const, error: `Cannot start: ${v.reasons.join(" ")}` };
@@ -330,14 +330,13 @@ function swept(candles: Candle[], side: "buy" | "sell"): boolean {
  */
 
 
-function monitorLine(vote: string): string {
+function stageFromVote(vote: string): string {
   const m = vote.match(/^(\d+) up, (\d+) down/);
-  if (!m) return "Watching";
-  const up = Number(m[1]), down = Number(m[2]);
-  if (up === down) return `Split · ${up} up, ${down} down`;
-  const side = up > down ? "BUY" : "SELL";
-  const lead = Math.max(up, down), other = Math.min(up, down);
-  return lead >= 8 ? `${side} setup forming · ${lead} ${side === "BUY" ? "up" : "down"}, ${other} ${side === "BUY" ? "down" : "up"}` : `Leaning ${side} · ${up} up, ${down} down`;
+  if (!m) return "Scanning";
+  const up = Number(m[1]), down = Number(m[2]), lead = Math.max(up, down);
+  if (up === down) return "Scanning";
+  if (lead >= 8) return up > down ? "Setup forming · buy" : "Setup forming · sell";
+  return "Searching";
 }
 
 let smtCache: { at: number; line: string } | null = null;
@@ -454,7 +453,7 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   const spreadPrice = Math.max(0, ask - bid);
   // Floor so a scalp is not stopped by the spread in the first seconds.
   // Gold needs at least 1.5. Bitcoin needs at least 40. Always at least 4x the spread.
-  const symbolFloor = base === "XAUUSD" ? 1.5 : base === "BTCUSD" ? 40 : spec.point * 50;
+  const symbolFloor = base === "XAUUSD" ? 1.5 : base === "BTCUSD" ? 40 : base.startsWith("US") ? 8 : spec.point * 50;
   const minDist = Math.max(spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, spreadPrice * 4, symbolFloor);
   const entry = side === "buy" ? ask : bid;
   const structural = opts.stop != null && Number.isFinite(opts.stop)
@@ -696,9 +695,9 @@ export async function tick() {
         const openManaged = positions.filter((p) => baseOfBrokerSymbol(p.symbol) !== null).length;
         const bigLotOpen = positions.some((p) => baseOfBrokerSymbol(p.symbol) !== null && Number(p.volume) >= 0.5);
         const maxOpenNow = bigLotOpen ? 1 : DEMO_BOT_LIMITS.maxPositions;
-        if (openManaged >= maxOpenNow) { bot.status[base] = `${openManaged} open · max ${maxOpenNow} · managing`; continue; }
+        if (openManaged >= maxOpenNow) { bot.status[base] = "In trade"; continue; }
         const openHere = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base).length;
-        if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = `${openHere} open · managing`; continue; }
+        if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = "In trade"; continue; }
 
         const [r1, r5raw, r15, r1h] = await Promise.all([
           getClosedCandles(m.symbol, "1m", 80),
@@ -714,12 +713,11 @@ export async function tick() {
         const cand = chooseSignal(c1, c5, htf);
         const vote = await withSmt(strategyVote(c1, c5, htf));
         if (!cand) {
-          const short = monitorLine(vote);
-          bot.status[base] = short;
+          bot.status[base] = stageFromVote(vote);
           if (bot.lastSkipNote[base] !== vote) { bot.lastSkipNote[base] = vote; addLog({ kind: "skip", symbol: m.symbol, text: vote }); }
           continue;
         }
-        bot.status[base] = `${cand.direction.toUpperCase()} entry ready`;
+        bot.status[base] = "Sniper entry";
         if (bot.lastCandle[base] === cand.candleTimeMs) {
           bot.status[base] = `${openHere > 0 ? `${openHere} open · ` : ""}Analysing ${m.symbol}`;
           continue;

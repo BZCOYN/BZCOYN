@@ -11,7 +11,7 @@
  */
 import crypto from "node:crypto";
 
-export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD"] as const;
+export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD", "US100", "US30", "US500"] as const;
 export type TickwireBase = (typeof TICKWIRE_ALLOWED_BASES)[number];
 
 export interface TwConfig {
@@ -29,7 +29,7 @@ export interface TwConfig {
 const env = (n: string) => (process.env[n] || "").trim();
 
 export function tickwireConfig(): TwConfig {
-  const wanted = (env("TICKWIRE_SYMBOLS") || "XAUUSD,BTCUSD").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const wanted = (env("TICKWIRE_SYMBOLS") || "XAUUSD,BTCUSD,US100,US30,US500").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
   const symbols = wanted.filter((s): s is TickwireBase => (TICKWIRE_ALLOWED_BASES as readonly string[]).includes(s));
   let path = env("TICKWIRE_WEBHOOK_PATH") || "/hooks/tickwire";
   if (!path.startsWith("/")) path = `/${path}`;
