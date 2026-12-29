@@ -59,4 +59,17 @@ export const LIFECYCLE_LABELS: Record<string, string> = {
   error: "The broker connection reported an error. Try bringing it online again.",
 };
 
-export const TICK_INTERVAL_MS = Math.max(3000, Number(process.env.ENGINE_TICK_MS || 5000) || 5000);
+export const TICK_INTERVAL_MS = Math.max(8000, Number(process.env.ENGINE_TICK_MS || 12000) || 12000);
+
+/** Crypto and synthetic indices trade through the weekend. Forex and metals follow the FX week. */
+const ALWAYS_OPEN = /BTC|ETH|CRYPTO|VOLATILITY|BOOM|CRASH|STEP|JUMP|RANGE|SYNTH|\bV(10|25|50|75|100)\b/i;
+
+export function isBrokerSessionOpen(symbol: string, now = new Date()): boolean {
+  if (ALWAYS_OPEN.test(symbol)) return true;
+  const day = now.getUTCDay();
+  const mins = now.getUTCHours() * 60 + now.getUTCMinutes();
+  if (day === 6) return false;
+  if (day === 0 && mins < 22 * 60) return false;
+  if (day === 5 && mins >= 22 * 60) return false;
+  return true;
+}

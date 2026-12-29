@@ -1,7 +1,7 @@
 {
-  "name": "BZCOYN — Busy Coin",
+  "name": "BZCOYN AI",
   "short_name": "BZCOYN",
-  "description": "BZCOYN MT5 scalping robot interface — real execution through fxapis.",
+  "description": "BZCOYN AI — MT5 scalping robot with real broker execution.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

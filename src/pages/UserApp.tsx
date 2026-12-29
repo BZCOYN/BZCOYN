@@ -13,7 +13,7 @@ type View = "intro" | "connect" | "starting" | "live";
 export default function UserApp() {
   const [view, setView] = useState<View>("connect");
   const [accountId, setAccountId] = useState<string | null>(null);
-  const [autoStart, setAutoStart] = useState(true);
+  const [autoStart, setAutoStart] = useState(false);
   const [isDemo, setIsDemo] = useState(false);
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const [models, setModels] = useState<LiveStateDTO["models"]>({ primary: null, reviewer: null });
@@ -25,8 +25,9 @@ export default function UserApp() {
         setModels(s.models);
         if (s.account && s.status !== "Disconnected") {
           setAccountId(s.account.id);
+          setAutoStart(false);
           const done = s.checklist.length === 5 && s.checklist.every((x) => x.state === "done");
-          setView(done ? "live" : "starting");
+          setView(done || s.status === "Connected" ? "live" : "starting");
         }
       })
       .catch(() => undefined)
@@ -82,7 +83,7 @@ export default function UserApp() {
           </div>
           <p className="label-tech mt-2 text-[#4b98ff]">Busy Coin · Scalping robot</p>
           <h1 className="font-display mt-3 text-5xl font-bold tracking-tight sm:text-7xl">
-            BZCOYN<span className="text-[#1E7BFF]">.</span>
+            BZCOYN <span className="text-[#1E7BFF]">AI</span>
           </h1>
           <p className="mt-4 max-w-md text-sm text-[#9aa4b2] sm:text-base">
             Your MT5 broker. Real positions and balance. AI direction with a hard code risk gate.

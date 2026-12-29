@@ -7,7 +7,7 @@
  */
 import type { SettingsDTO, Provider } from "../../contracts/bzcoyn";
 import { callModel, getOpenRouterKey, parseJsonFromText, providerKeyConfigured } from "./ai";
-import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS, ORDER_COMMENT, SPREAD_LIMIT_POINTS } from "./config";
+import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS, ORDER_COMMENT, SPREAD_LIMIT_POINTS, isBrokerSessionOpen } from "./config";
 import { evaluateRiskGate } from "./risk";
 import type { FxPosition, FxQuote, FxSymbolSpec } from "./fxapis";
 import { emergencyMemoryOverride, getKv, getModelRolesSafe, getSettings, logAudit, setKv } from "./store";
@@ -69,7 +69,10 @@ export async function resolveAllowed(base: string): Promise<string | null> {
 export function toFxQuote(p: TwPrice, spec: TwSpec | null, nowMs = Date.now()): FxQuote {
   const ageMs = Math.max(0, nowMs - Date.parse(p.time));
   const point = spec?.point || null;
-  return { symbol: p.symbol, status: "ok", bid: String(p.bid), ask: String(p.ask), spread: point ? Math.round((p.ask - p.bid) / point) : null, digits: spec?.digits ?? null, observedAt: p.time, ageMs: Number.isFinite(ageMs) ? ageMs : null, stale: !Number.isFinite(ageMs) || ageMs > 15_000, marketOpen: spec?.tradeMode ? spec.tradeMode !== "SYMBOL_TRADE_MODE_DISABLED" : null };
+  const fresh = Number.isFinite(ageMs) && ageMs <= 120_000;
+  const sessionOpen = isBrokerSessionOpen(p.symbol, new Date(nowMs));
+  const modeOpen = spec?.tradeMode ? spec.tradeMode !== "SYMBOL_TRADE_MODE_DISABLED" : true;
+  return { symbol: p.symbol, status: "ok", bid: String(p.bid), ask: String(p.ask), spread: point ? Math.round((p.ask - p.bid) / point) : null, digits: spec?.digits ?? null, observedAt: p.time, ageMs: Number.isFinite(ageMs) ? ageMs : null, stale: !fresh || ageMs > 15_000, marketOpen: sessionOpen && modeOpen && fresh };
 }
 export function toFxPosition(p: TwPosition): FxPosition {
   return { id: p.id, brokerPositionId: p.id, symbol: p.symbol, side: p.type === "POSITION_TYPE_SELL" ? "sell" : "buy", volume: String(p.volume), openPrice: String(p.openPrice), currentPrice: p.currentPrice == null ? null : String(p.currentPrice), stopLoss: p.stopLoss == null ? null : String(p.stopLoss), takeProfit: p.takeProfit == null ? null : String(p.takeProfit), swap: String(p.swap ?? 0), profit: String(p.profit ?? 0), openedAt: p.time, observedAt: new Date().toISOString() };

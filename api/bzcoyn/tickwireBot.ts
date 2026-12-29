@@ -14,7 +14,7 @@ import { atrSeries, detectSetup, ema, type Candle, type SetupCandidate } from ".
 import { getKv, setKv, logAudit } from "./store";
 import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, type TickwireBase, type TwCandle } from "./tickwire";
 import { aiKeyAvailable, analyzeWithAi, closeTickwirePosition, getMarket, modifyTickwirePosition, placeTickwireOrder, safeSettings, verifyDemoAccount } from "./tickwireTrading";
-import { DEMO_BOT_LIMITS, ORDER_COMMENT, LEGACY_BOT_COMMENTS } from "./config";
+import { DEMO_BOT_LIMITS, ORDER_COMMENT, LEGACY_BOT_COMMENTS, isBrokerSessionOpen } from "./config";
 
 export const BOT_COMMENT = ORDER_COMMENT;
 const isBotComment = (c?: string | null) => c === BOT_COMMENT || LEGACY_BOT_COMMENTS.includes(c || "");
@@ -164,7 +164,7 @@ export async function tick() {
     for (const p of positions) {
       const b = baseOfBrokerSymbol(p.symbol);
       const hasSl = p.stopLoss != null && p.stopLoss > 0, hasTp = p.takeProfit != null && p.takeProfit > 0;
-      if (!b || (hasSl && hasTp) || (protectTried.get(p.id) ?? 0) > now - 5 * 60_000) continue;
+      if (!b || !isBrokerSessionOpen(b) || (hasSl && hasTp) || (protectTried.get(p.id) ?? 0) > now - 5 * 60_000) continue;
       protectTried.set(p.id, now);
       try {
         const [price, spec] = await Promise.all([tw.price(id, p.symbol), tw.spec(id, p.symbol)]);
@@ -180,7 +180,8 @@ export async function tick() {
     }
     // Time exit for robot trades.
     for (const p of positions) {
-      if (!isBotComment(p.comment) || !baseOfBrokerSymbol(p.symbol)) continue;
+      const baseSym = baseOfBrokerSymbol(p.symbol);
+      if (!isBotComment(p.comment) || !baseSym || !isBrokerSessionOpen(baseSym)) continue;
       if (now - Date.parse(p.time) >= s.timeExitMinutes * 60_000) {
         const r = await closeTickwirePosition(p.id, `bot-exit-${p.id}`);
         addLog({ kind: r.ok ? "trade" : "error", symbol: p.symbol, text: r.ok ? `Closed after ${s.timeExitMinutes} min (profit ${p.profit}).` : `Time-exit close failed: ${r.message}` });
@@ -188,7 +189,9 @@ export async function tick() {
     }
     for (const base of bot.symbols) {
       try {
+        if (!isBrokerSessionOpen(base)) { bot.status[base] = "Market closed — paused, no extra scans"; continue; }
         const m = await getMarket(base); if (!m.symbol) { bot.status[base] = m.error || "Not available"; continue; }
+        if (m.quote?.marketOpen === false || m.quote?.stale) { bot.status[base] = "Market closed — paused, no extra scans"; continue; }
         const openHere = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base).length;
         if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = `${openHere} trades open on ${m.symbol} (max ${DEMO_BOT_LIMITS.maxPerSymbol}) — managing`; continue; }
         const inTrade = openHere > 0 ? ` (${openHere} open)` : "";
