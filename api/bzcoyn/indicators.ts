@@ -13,7 +13,7 @@ export interface SetupCandidate {
   ema20: number;
   candleTimeMs: number;
   reason: string;
-  /** Optional structural stop price (sniper entries put the SL just beyond the rejection wick). */
+  /** Structural stop just beyond the rejection wick. */
   stop?: number;
 }
 
@@ -92,45 +92,94 @@ export function pointSizeFromDigits(digits: number | null | undefined): number {
   return Math.pow(10, -(digits ?? 5));
 }
 
+interface Swing { index: number; price: number; kind: "high" | "low" }
+
+function swings(candles: Candle[], wing = 2): Swing[] {
+  const out: Swing[] = [];
+  for (let i = wing; i < candles.length - wing; i++) {
+    const c = candles[i];
+    let high = true;
+    let low = true;
+    for (let k = 1; k <= wing; k++) {
+      if (c.high <= candles[i - k].high || c.high <= candles[i + k].high) high = false;
+      if (c.low >= candles[i - k].low || c.low >= candles[i + k].low) low = false;
+    }
+    if (high) out.push({ index: i, price: c.high, kind: "high" });
+    else if (low) out.push({ index: i, price: c.low, kind: "low" });
+  }
+  return out;
+}
+
+function structureBias(candles: Candle[]): "buy" | "sell" | null {
+  const s = swings(candles, 2);
+  const highs = s.filter((x) => x.kind === "high").slice(-2);
+  const lows = s.filter((x) => x.kind === "low").slice(-2);
+  if (highs.length < 2 || lows.length < 2) return null;
+  if (highs[1].price > highs[0].price && lows[1].price > lows[0].price) return "buy";
+  if (highs[1].price < highs[0].price && lows[1].price < lows[0].price) return "sell";
+  return null;
+}
+
+function bullishEngulf(prev: Candle, bar: Candle): boolean {
+  return prev.close < prev.open && bar.close > bar.open && bar.close >= prev.open && bar.open <= prev.close;
+}
+function bearishEngulf(prev: Candle, bar: Candle): boolean {
+  return prev.close > prev.open && bar.close < bar.open && bar.close <= prev.open && bar.open >= prev.close;
+}
+
 /**
- * Placeholder test rule (not proven profitable):
- * - 5m trend: EMA50 above EMA200 (buy) or below EMA200 (sell)
- * - 1m pullback: closed 1m bar touches or closes near EMA20 and rejects in trend direction
+ * Closed-bar scalp. Higher timeframe must agree, then M1 needs a break-and-retest
+ * or a sweep that is rejected. No entry on a bare tick.
  */
 export function detectSetup(m1Closed: Candle[], m5Closed: Candle[]): SetupCandidate | null {
-  if (m1Closed.length < 35 || m5Closed.length < 205) return null;
-  const closes1 = m1Closed.map((c) => c.close);
-  const closes5 = m5Closed.map((c) => c.close);
-  const e20 = ema(closes1, 20);
-  const e50 = ema(closes5, 50);
-  const e200 = ema(closes5, 200);
+  if (m1Closed.length < 40 || m5Closed.length < 40) return null;
   const i1 = m1Closed.length - 1;
-  const i5 = m5Closed.length - 1;
-  const ema20 = e20[i1];
-  const a50 = e50[i5];
-  const a200 = e200[i5];
-  const atrNow = atrSeries(m1Closed, 14)[i1];
-  if (ema20 == null || a50 == null || a200 == null || atrNow == null || atrNow <= 0) return null;
   const bar = m1Closed[i1];
-  const tol = 0.25 * atrNow;
-  const nearEma = bar.low <= ema20 + tol && bar.high >= ema20 - tol;
-  if (a50 > a200 && nearEma && bar.close >= ema20 && bar.close > bar.open) {
-    return {
-      direction: "buy",
-      atr: atrNow,
-      ema20,
-      candleTimeMs: bar.timeMs,
-      reason: `M5 EMA50 (${a50.toFixed(5)}) > EMA200 (${a200.toFixed(5)}); M1 pullback held EMA20 (${ema20.toFixed(5)})`,
-    };
+  const prev = m1Closed[i1 - 1];
+  const atrNow = atrSeries(m1Closed, 14)[i1];
+  const ema20 = ema(m1Closed.map((c) => c.close), 20)[i1];
+  if (atrNow == null || atrNow <= 0 || ema20 == null) return null;
+  const bias = structureBias(m5Closed);
+  if (!bias) return null;
+  const recent = m1Closed.slice(-24, -1);
+  const swingHigh = Math.max(...recent.map((c) => c.high));
+  const swingLow = Math.min(...recent.map((c) => c.low));
+  const tol = 0.2 * atrNow;
+
+  if (bias === "buy") {
+    const broke = recent.some((c) => c.close > swingHigh - tol);
+    const retest = bar.low <= swingHigh + tol && bar.close > swingHigh && bar.close > bar.open;
+    const sweep = bar.low < swingLow && bar.close > swingLow && bar.close > bar.open;
+    const engulf = bullishEngulf(prev, bar);
+    if ((broke && retest) || sweep || engulf) {
+      const wick = Math.min(bar.low, prev.low);
+      return {
+        direction: "buy",
+        atr: atrNow,
+        ema20,
+        candleTimeMs: bar.timeMs,
+        stop: wick - 0.15 * atrNow,
+        reason: `M5 higher highs and higher lows. M1 ${sweep ? "liquidity sweep" : broke && retest ? "break and retest" : "bullish engulfing"} at ${bar.close.toFixed(5)}.`,
+      };
+    }
   }
-  if (a50 < a200 && nearEma && bar.close <= ema20 && bar.close < bar.open) {
-    return {
-      direction: "sell",
-      atr: atrNow,
-      ema20,
-      candleTimeMs: bar.timeMs,
-      reason: `M5 EMA50 (${a50.toFixed(5)}) < EMA200 (${a200.toFixed(5)}); M1 pullback rejected EMA20 (${ema20.toFixed(5)})`,
-    };
+
+  if (bias === "sell") {
+    const broke = recent.some((c) => c.close < swingLow + tol);
+    const retest = bar.high >= swingLow - tol && bar.close < swingLow && bar.close < bar.open;
+    const sweep = bar.high > swingHigh && bar.close < swingHigh && bar.close < bar.open;
+    const engulf = bearishEngulf(prev, bar);
+    if ((broke && retest) || sweep || engulf) {
+      const wick = Math.max(bar.high, prev.high);
+      return {
+        direction: "sell",
+        atr: atrNow,
+        ema20,
+        candleTimeMs: bar.timeMs,
+        stop: wick + 0.15 * atrNow,
+        reason: `M5 lower highs and lower lows. M1 ${sweep ? "liquidity sweep" : broke && retest ? "break and retest" : "bearish engulfing"} at ${bar.close.toFixed(5)}.`,
+      };
+    }
   }
   return null;
 }
@@ -158,8 +207,7 @@ export function groupM5(m1: Candle[]): Candle[] {
 
 /**
  * Deterministic historical simulation on real broker candles.
- * - Signal computed on closed bars only; entry at next bar open (no lookahead).
- * - Spread is deducted from entry/exit; stop-first if SL and TP touch in the same bar (conservative).
+ * Signal on closed bars only. Entry at the next bar open. Stop first if both hit.
  */
 export function runStrategyBacktest(
   m1: Candle[],
@@ -199,7 +247,7 @@ export function runStrategyBacktest(
         else if (bar.high >= open.tp) { exitRaw = open.tp; exitReason = "target"; }
         else if (minutes >= params.timeExitMinutes) { exitRaw = bar.open; exitReason = "time"; }
         if (exitRaw !== null) {
-          const exitEff = exitRaw; // selling closes at bid (raw)
+          const exitEff = exitRaw;
           const netPrice = exitEff - open.entryEffective;
           const commissionPoints = (params.commissionPerLot * params.lotSize) / (params.contractSize * pointSize);
           const netPoints = netPrice / pointSize - commissionPoints;
@@ -219,7 +267,7 @@ export function runStrategyBacktest(
         else if (bar.low <= open.tp) { exitRaw = open.tp; exitReason = "target"; }
         else if (minutes >= params.timeExitMinutes) { exitRaw = bar.open; exitReason = "time"; }
         if (exitRaw !== null) {
-          const exitEff = exitRaw + pointSpread; // buying back at ask (raw + spread)
+          const exitEff = exitRaw + pointSpread;
           const netPrice = open.entryEffective - exitEff;
           const commissionPoints = (params.commissionPerLot * params.lotSize) / (params.contractSize * pointSize);
           const netPoints = netPrice / pointSize - commissionPoints;
@@ -238,7 +286,6 @@ export function runStrategyBacktest(
       if (open) continue;
     }
 
-    // Closed 1m bars strictly before this bar
     const hist1 = sorted.slice(0, i);
     const closedM5 = m5All.filter((b) => b.timeMs + 300_000 <= bar.timeMs);
     const sig = detectSetup(hist1, closedM5);
@@ -249,14 +296,15 @@ export function runStrategyBacktest(
     const tpDist = slDist * params.tpStopMult;
     if (sig.direction === "buy") {
       const entryEff = entryRaw + pointSpread;
-      open = { side: "buy", entryTimeMs: bar.timeMs, entryRaw, entryEffective: entryEff, sl: entryRaw - slDist, tp: entryRaw + tpDist, spreadPrice: pointSpread };
+      open = { side: "buy", entryTimeMs: bar.timeMs, entryRaw, entryEffective: entryEff, sl: sig.stop ?? entryRaw - slDist, tp: entryRaw + tpDist, spreadPrice: pointSpread };
     } else {
-      open = { side: "sell", entryTimeMs: bar.timeMs, entryRaw, entryEffective: entryRaw, sl: entryRaw + slDist, tp: entryRaw - tpDist, spreadPrice: pointSpread };
+      open = { side: "sell", entryTimeMs: bar.timeMs, entryRaw, entryEffective: entryRaw, sl: sig.stop ?? entryRaw + slDist, tp: entryRaw - tpDist, spreadPrice: pointSpread };
     }
   }
 
   const sum = trades.reduce((a, t) => a + (t.netCurrency || 0), 0);
   const allHaveCurrency = trades.length > 0 && trades.every((t) => t.netCurrency !== null);
+  void currency;
   return {
     trades,
     estimatedNetCurrency: allHaveCurrency ? Number(sum.toFixed(2)) : null,
