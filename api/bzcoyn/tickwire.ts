@@ -97,7 +97,7 @@ export async function twCall<T>(path: string, opts: Opts = {}): Promise<T> {
     res = await fetch(`${c.baseUrl}${path}`, {
       method: opts.method || "GET", headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 12_000),
     });
   } catch (e) {
     const timeout = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
@@ -132,23 +132,23 @@ export const TW_SUCCESS_CODES = new Set([0, 10008, 10009, 10010, 10025]);
 const acct = (id: string) => `/users/current/accounts/${encodeURIComponent(id)}`;
 
 export const tw = {
-  account: (id: string) => twCall<TwAccount>(acct(id)),
-  info: (id: string) => twCall<TwAccountInfo>(`${acct(id)}/account-information`),
-  health: async (id: string): Promise<TwHealth> => {
-    try { return await twCall<TwHealth>(`${acct(id)}/health`); }
+  account: (id: string, timeoutMs = 8_000) => twCall<TwAccount>(acct(id), { timeoutMs }),
+  info: (id: string, timeoutMs = 8_000) => twCall<TwAccountInfo>(`${acct(id)}/account-information`, { timeoutMs }),
+  health: async (id: string, timeoutMs = 8_000): Promise<TwHealth> => {
+    try { return await twCall<TwHealth>(`${acct(id)}/health`, { timeoutMs }); }
     catch (e) { if (e instanceof TickwireError && e.status === 503) return { status: "down", connected: false, reasons: [e.code] }; throw e; }
   },
-  symbols: (id: string) => twCall<string[]>(`${acct(id)}/symbols`),
-  price: (id: string, symbol: string) => twCall<TwPrice>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/current-price`),
-  spec: (id: string, symbol: string) => twCall<TwSpec>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/specification`),
-  candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "1h", limit = 100) =>
-    twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`),
-  positions: (id: string) => twCall<TwPosition[]>(`${acct(id)}/positions?includeDeals=false`),
-  deals: (id: string, startIso: string, endIso: string) => twCall<TwDeal[]>(`${acct(id)}/history-deals/time/${encodeURIComponent(startIso)}/${encodeURIComponent(endIso)}`),
-  margin: (id: string, body: { type: "ORDER_TYPE_BUY" | "ORDER_TYPE_SELL"; symbol: string; volume: number; openPrice: number }) =>
-    twCall<{ margin?: number }>(`${acct(id)}/calculate-margin`, { method: "POST", body }),
-  trade: (id: string, body: Record<string, unknown>, idempotencyKey: string, reason: string) =>
-    twCall<TwTradeResult>(`${acct(id)}/trade`, { method: "POST", body, trading: true, idempotencyKey, reason, timeoutMs: 45_000 }),
+  symbols: (id: string, timeoutMs = 10_000) => twCall<string[]>(`${acct(id)}/symbols`, { timeoutMs }),
+  price: (id: string, symbol: string, timeoutMs = 7_000) => twCall<TwPrice>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/current-price`, { timeoutMs }),
+  spec: (id: string, symbol: string, timeoutMs = 8_000) => twCall<TwSpec>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/specification`, { timeoutMs }),
+  candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "1h", limit = 100, timeoutMs = 8_000) =>
+    twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`, { timeoutMs }),
+  positions: (id: string, timeoutMs = 7_000) => twCall<TwPosition[]>(`${acct(id)}/positions?includeDeals=false`, { timeoutMs }),
+  deals: (id: string, startIso: string, endIso: string, timeoutMs = 8_000) => twCall<TwDeal[]>(`${acct(id)}/history-deals/time/${encodeURIComponent(startIso)}/${encodeURIComponent(endIso)}`, { timeoutMs }),
+  margin: (id: string, body: { type: "ORDER_TYPE_BUY" | "ORDER_TYPE_SELL"; symbol: string; volume: number; openPrice: number }, timeoutMs = 6_000) =>
+    twCall<{ margin?: number }>(`${acct(id)}/calculate-margin`, { method: "POST", body, timeoutMs }),
+  trade: (id: string, body: Record<string, unknown>, idempotencyKey: string, reason: string, timeoutMs = 40_000) =>
+    twCall<TwTradeResult>(`${acct(id)}/trade`, { method: "POST", body, trading: true, idempotencyKey, reason, timeoutMs }),
 };
 
 /** Map an allowed base (XAUUSD) to the broker's exact name (any broker: XAUUSD.m on JustMarkets, XAUUSDm, XAUUSD.r …). */

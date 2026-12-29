@@ -1,0 +1,221 @@
+import { Hono } from "hono";
+import type { MiddlewareHandler } from "hono";
+import { z } from "zod";
+import {
+  checkRate, clientIp, clearDeskSession, deskSessionToken, isDeskAuthorized,
+  issueDeskSession, verifyDeskAccessCode,
+} from "../bzcoyn/auth";
+import { baseOfBrokerSymbol, tickwireConfig } from "../bzcoyn/tickwire";
+import {
+  closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
+} from "../bzcoyn/tickwireTrading";
+import { publicBot, startBot, stopBot, updateBotTarget } from "../bzcoyn/tickwireBot";
+import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
+import type { TickwireBase } from "../bzcoyn/tickwire";
+
+const route = new Hono();
+const failCounts = new Map<string, { n: number; first: number }>();
+
+route.get("/session", (c) => {
+  if (isDeskAuthorized(c)) {
+    const existing = deskSessionToken(c);
+    if (existing) return c.json({ authenticated: true, token: existing.token, expiresAt: new Date(existing.exp).toISOString() });
+    const issued = issueDeskSession(c);
+    return c.json({ authenticated: true, ...issued });
+  }
+  return c.json({ authenticated: false });
+});
+
+route.post("/unlock", async (c) => {
+  const key = clientIp(c), now = Date.now();
+  const rec = failCounts.get(key);
+  const active = rec && now - rec.first < 15 * 60_000 ? rec : null;
+  if (active && active.n >= 8) {
+    const retryAfterSec = Math.max(1, Math.ceil((15 * 60_000 - (now - active.first)) / 1000));
+    return c.json({ error: `Too many wrong attempts. Retry in ${Math.ceil(retryAfterSec / 60)} min.`, retryAfterSec, locked: true }, 429);
+  }
+  if (!process.env.ADMIN_ACCESS_CODE && !process.env.DESK_ACCESS_CODE) {
+    return c.json({ error: "Access code is not configured on the server.", code: "CODE_UNSET" }, 503);
+  }
+  const b = await c.req.json().catch(() => ({})) as { code?: string };
+  if (!b.code || !verifyDeskAccessCode(String(b.code))) {
+    const cur = failCounts.get(key);
+    if (cur && now - cur.first < 15 * 60_000) cur.n += 1;
+    else failCounts.set(key, { n: 1, first: now });
+    return c.json({ error: "Incorrect access code.", locked: false }, 401);
+  }
+  failCounts.delete(key);
+  const issued = issueDeskSession(c);
+  return c.json({ authenticated: true, ...issued });
+});
+
+route.post("/lock", (c) => {
+  clearDeskSession(c);
+  return c.json({ authenticated: false });
+});
+
+const guard: MiddlewareHandler = async (c, next) => {
+  if (!isDeskAuthorized(c)) return c.json({ error: "Access code required.", code: "DESK_LOCKED" }, 401);
+  if (!checkRate(`desk-api:${clientIp(c)}`, 240, 60_000).ok) return c.json({ error: "Too many requests, slowing down.", code: "RATE_LIMIT" }, 429);
+  return next();
+};
+route.use("/*", guard);
+
+type PositionRow = {
+  id: string; symbol: string; base: string; side: "buy" | "sell"; volume: number;
+  openPrice: number; currentPrice: number | null; profit: number; netProfit: number;
+  stopLoss: number | null; takeProfit: number | null; openedAt: string;
+};
+type MarketRow = {
+  base: "XAUUSD" | "BTCUSD"; symbol: string | null;
+  quote: { bid: string; ask: string; spread: number | null; digits: number | null; stale: boolean; marketOpen: boolean; ageMs: number | null } | null;
+};
+
+async function buildSnapshot() {
+  const [verR, posR, xauR, btcR, dealsR] = await Promise.allSettled([
+    verifyDemoAccountCached(10_000),
+    getPositionsCached(2_500),
+    getMarketCached("XAUUSD", 2_500),
+    getMarketCached("BTCUSD", 2_500),
+    getTodayDealsCached(20_000),
+  ]);
+  const ver = verR.status === "fulfilled" ? verR.value : null;
+  const info = ver?.info || null;
+  const positionsRaw = posR.status === "fulfilled" ? posR.value : [];
+  const managed = positionsRaw.filter((p) => baseOfBrokerSymbol(p.symbol) !== null);
+
+  const positions: PositionRow[] = managed.map((p) => {
+    const base = baseOfBrokerSymbol(p.symbol)!;
+    const profit = Number(p.profit) || 0;
+    const netProfit = profit + (Number(p.swap) || 0) + (Number(p.commission) || 0);
+    return {
+      id: String(p.id), symbol: p.symbol, base,
+      side: p.type.endsWith("SELL") ? "sell" : "buy",
+      volume: Number(p.volume), openPrice: Number(p.openPrice),
+      currentPrice: p.currentPrice == null ? null : Number(p.currentPrice),
+      profit, netProfit: Number(netProfit.toFixed(2)),
+      stopLoss: p.stopLoss == null ? null : Number(p.stopLoss),
+      takeProfit: p.takeProfit == null ? null : Number(p.takeProfit),
+      openedAt: p.time,
+    };
+  });
+
+  const mkMarket = (base: "XAUUSD" | "BTCUSD", r: PromiseSettledResult<Awaited<ReturnType<typeof getMarketCached>>>): MarketRow => {
+    const m = r.status === "fulfilled" ? r.value : null;
+    const q = m?.quote || null;
+    return {
+      base, symbol: m?.symbol || null,
+      quote: q ? { bid: q.bid ?? "", ask: q.ask ?? "", spread: q.spread ?? null, digits: q.digits ?? null, stale: Boolean(q.stale), marketOpen: q.marketOpen !== false, ageMs: q.ageMs ?? null } : null,
+    };
+  };
+  // Market scan ALWAYS contains both pairs, even while quotes are still warming up.
+  const market: MarketRow[] = [mkMarket("XAUUSD", xauR), mkMarket("BTCUSD", btcR)];
+
+  const floatingNet = positions.reduce((s, p) => s + p.netProfit, 0);
+
+  const deals = dealsR.status === "fulfilled" ? dealsR.value : null;
+  let realizedToday: number | null = null;
+  let closedToday: number | null = null;
+  let winRate: number | null = null;
+  if (deals) {
+    realizedToday = 0;
+    const byPos = new Map<string, number>();
+    const closedIds = new Set<string>();
+    for (const d of deals) {
+      if (d.type !== "DEAL_TYPE_BUY" && d.type !== "DEAL_TYPE_SELL") continue;
+      const net = (d.profit || 0) + (d.commission || 0) + (d.swap || 0);
+      realizedToday += net;
+      const key = String(d.positionId || d.id);
+      byPos.set(key, (byPos.get(key) || 0) + net);
+      if (d.entryType && d.entryType.includes("OUT")) closedIds.add(key);
+    }
+    // Fallback when broker omits entryType: count non-entry deals with non-zero position close groups.
+    if (closedIds.size === 0 && deals.length) {
+      for (const d of deals) {
+        if ((d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL") && d.entryType !== "DEAL_ENTRY_IN" && d.positionId) closedIds.add(String(d.positionId));
+      }
+    }
+    closedToday = closedIds.size;
+    if (closedIds.size > 0) {
+      let wins = 0;
+      for (const id of closedIds) if ((byPos.get(id) || 0) > 0) wins += 1;
+      winRate = Math.round((wins / closedIds.size) * 100);
+    }
+    realizedToday = Number(realizedToday.toFixed(2));
+  }
+
+  return {
+    computedAt: new Date().toISOString(),
+    broker: {
+      configured: Boolean(tickwireConfig().accountId),
+      connected: ver?.connected ?? null,
+      verified: Boolean(ver?.ok),
+      isDemo: ver?.isDemo ?? null,
+      login: info?.login != null ? String(info.login) : null,
+      server: info?.server || tickwireConfig().expectedServer || null,
+      brokerName: info?.broker || null,
+      problems: ver?.reasons || (ver ? [] : ["Broker status check delayed"]),
+    },
+    figures: info ? {
+      currency: info.currency, balance: info.balance, equity: info.equity,
+      margin: info.margin, freeMargin: info.freeMargin, leverage: info.leverage,
+    } : null,
+    stats: {
+      floatingProfit: Number(floatingNet.toFixed(2)),
+      realizedToday,
+      todayNetProfit: realizedToday != null ? Number((realizedToday + floatingNet).toFixed(2)) : null,
+      closedToday, winRate, openCount: positions.length,
+      dealsAvailable: deals !== null,
+    },
+    market,
+    positions,
+    bot: publicBot(),
+  };
+}
+
+route.get("/state", async (c) => {
+  try {
+    const snap = await cachedLoad("desk:snapshot", 2_500, buildSnapshot, { timeoutMs: 11_000, staleForMs: 120_000, swr: true });
+    return c.json(snap);
+  } catch (e) {
+    return c.json({ error: e instanceof Error ? e.message : "Desk data unavailable.", code: "STATE_UNAVAILABLE" }, 503);
+  }
+});
+
+route.post("/bot/start", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown };
+  const rawSymbols = Array.isArray(b.symbols) ? b.symbols : ["XAUUSD", "BTCUSD"];
+  const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
+  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0);
+  invalidateCache("desk:");
+  if (!r.ok) return c.json({ error: r.error, bot: publicBot() }, 422);
+  return c.json(publicBot());
+});
+
+route.post("/bot/stop", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { reason?: string };
+  await stopBot(typeof b.reason === "string" && b.reason.trim() ? b.reason.trim().slice(0, 140) : undefined);
+  invalidateCache("desk:");
+  return c.json(publicBot());
+});
+
+route.post("/bot/target", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { target?: number };
+  const target = Number(b.target);
+  if (!Number.isFinite(target) || target < 0) return c.json({ error: "Target must be a non-negative number." }, 400);
+  const out = await updateBotTarget(target);
+  invalidateCache("desk:");
+  return c.json(out);
+});
+
+const closeSchema = z.object({ positionId: z.string().min(1).max(64), idempotencyKey: z.string().min(8).max(80) });
+route.post("/positions/close", async (c) => {
+  const p = closeSchema.safeParse(await c.req.json().catch(() => null));
+  if (!p.success) return c.json({ error: "positionId and idempotencyKey required." }, 400);
+  const r = await closeTickwirePosition(p.data.positionId, p.data.idempotencyKey);
+  invalidateCache("tw:positions");
+  invalidateCache("desk:");
+  return c.json(r, r.ok ? 200 : 422);
+});
+
+export const deskRoutes = route;
