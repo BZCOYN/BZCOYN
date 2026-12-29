@@ -238,30 +238,83 @@ export function detectTrendSide(c1: Candle[], bias: "buy" | "sell" | null): Setu
   return null;
 }
 
-export function chooseSignal(c1: Candle[], c5: Candle[]): SetupCandidate | null {
-  const bias = htfBias(c5);
+
+/** Eagle Way zone: a price band touched at least twice (support/resistance rectangle). */
+type Zone = { low: number; high: number; touches: number };
+
+function findZones(candles: Candle[], atr: number): Zone[] {
+  if (candles.length < 10 || !atr || atr <= 0) return [];
+  const swings: number[] = [];
+  for (let i = 2; i < candles.length - 2; i++) {
+    const c = candles[i];
+    const isHigh = c.high > candles[i - 1].high && c.high > candles[i - 2].high && c.high > candles[i + 1].high && c.high > candles[i + 2].high;
+    const isLow = c.low < candles[i - 1].low && c.low < candles[i - 2].low && c.low < candles[i + 1].low && c.low < candles[i + 2].low;
+    if (isHigh) swings.push(c.high);
+    if (isLow) swings.push(c.low);
+  }
+  swings.sort((a, b) => a - b);
+  const zones: Zone[] = [];
+  const used = new Set<number>();
+  for (let i = 0; i < swings.length; i++) {
+    if (used.has(i)) continue;
+    const band = atr * 0.35;
+    const cluster = [swings[i]];
+    used.add(i);
+    for (let j = i + 1; j < swings.length; j++) {
+      if (swings[j] - swings[i] <= band) { cluster.push(swings[j]); used.add(j); }
+    }
+    if (cluster.length >= 2) zones.push({ low: Math.min(...cluster), high: Math.max(...cluster), touches: cluster.length });
+  }
+  return zones.sort((a, b) => b.touches - a.touches).slice(0, 6);
+}
+
+/**
+ * Eagle Way entry on the execution timeframe.
+ * Respect (bounce off a zone with a confirming close) = reversal.
+ * Disrespect (close through a zone) = continuation.
+ * Higher-timeframe bias filters which side is allowed.
+ */
+export function eagleWay(exec: Candle[], htf: Candle[]): SetupCandidate | null {
+  if (exec.length < 12) return null;
+  const a = atrSeries(exec, 14).at(-1);
+  if (!a || !Number.isFinite(a)) return null;
+  const last = exec[exec.length - 1];
+  const prev = exec[exec.length - 2];
+  const bias = htfBias(htf);
+  const zones = [...findZones(htf, a * 4), ...findZones(exec, a)].filter((z) => z.touches >= 2);
+  if (!zones.length) return null;
+  const near = (price: number, z: Zone) => price >= z.low - 0.3 * a && price <= z.high + 0.3 * a;
+  const touched = zones.find((z) => near(prev.low, z) || near(prev.high, z) || near(last.low, z) || near(last.high, z));
+  if (!touched) return null;
+  // Respect: price wicked into the zone and closed away from it.
+  const respectBuy = last.close > touched.high && last.close > last.open && (bias === null || bias === "buy");
+  const respectSell = last.close < touched.low && last.close < last.open && (bias === null || bias === "sell");
+  // Disrespect: closed through the zone in the direction of the move.
+  const breakBuy = prev.close <= touched.high && last.close > touched.high && last.close > last.open && (bias === null || bias === "buy");
+  const breakSell = prev.close >= touched.low && last.close < touched.low && last.close < last.open && (bias === null || bias === "sell");
+  if (respectBuy || breakBuy) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: 0, reason: respectBuy ? "Eagle Way respect BUY" : "Eagle Way break BUY", stop: touched.low };
+  if (respectSell || breakSell) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: 0, reason: respectSell ? "Eagle Way respect SELL" : "Eagle Way break SELL", stop: touched.high };
+  return null;
+}
+
+export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
+  const eagle = eagleWay(c5.length >= 12 ? c5 : c1, htf.length ? htf : c5);
+  if (eagle) return eagle;
+  const bias = htfBias(htf.length ? htf : c5);
   const agrees = (s: SetupCandidate | null) => s && (bias === null || s.direction === bias);
   const struct = detectSetup(c1, c5) ?? detectSniper(c1, c5);
   if (agrees(struct)) return struct;
-  const scalp = detectScalp(c1);
-  if (agrees(scalp)) return scalp;
-  const fvg = detectFvgStructure(c1, bias);
-  if (agrees(fvg)) return fvg;
-  const mom = detectMomentum(c1);
-  if (agrees(mom)) return mom;
-  const side = detectTrendSide(c1, bias);
-  if (agrees(side)) return side;
   return null;
 }
 
 function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
 
 /** Closed candles only, cached 20s so 5s ticks never re-download the same candle series. */
-export function getClosedCandles(symbol: string, tf: "1m" | "5m", limit: number): Promise<Candle[]> {
+export function getClosedCandles(symbol: string, tf: "1m" | "5m" | "15m" | "1h", limit: number): Promise<Candle[]> {
   const id = tickwireConfig().accountId;
   return cachedLoad(`tw:candles:${symbol}:${tf}`, 20_000, () => tw.candles(id, symbol, tf, limit, 7_000).then((rows) => rows.map(toC).sort((a, b) => a.timeMs - b.timeMs)), { timeoutMs: 8_000, staleForMs: 90_000 })
     .then((all) => {
-      const span = tf === "1m" ? 60_000 : 300_000, now = Date.now();
+      const span = tf === "1m" ? 60_000 : tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : 3_600_000, now = Date.now();
       const closed = all.filter((c) => Number.isFinite(c.timeMs) && c.timeMs + span <= now - 250);
       return closed.slice(-limit);
     });
@@ -423,7 +476,7 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
     if (trailTried.get(key) && now - (trailTried.get(key) || 0) < 30_000) continue;
     const isSell = key.endsWith("sell");
     const net = legs.reduce((s, p) => s + (Number(p.profit) || 0) + (Number(p.swap) || 0) + (Number(p.commission) || 0), 0);
-    if (net < 5) continue;
+    if (net < 8) continue;
     try {
       const sample = legs[0];
       const [spec, price] = await Promise.all([getSpecCached(sample.symbol), tw.price(id, sample.symbol, 4_000)]);
@@ -431,7 +484,8 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
       const current = isSell ? price.bid : price.ask;
       const move = isSell ? entry - current : current - entry;
       if (move <= 0) continue;
-      const lockFrac = net >= 25 ? 0.6 : net >= 20 ? 0.25 : net >= 10 ? 0.05 : 0;
+      // R8 near break-even, R15 lock 15%, R20 lock 40%, R25 lock 60%.
+      const lockFrac = net >= 25 ? 0.6 : net >= 20 ? 0.4 : net >= 15 ? 0.15 : 0.02;
       const rawSl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
       const minDist = Math.max(spec.point * 5, (spec.stopsLevel || 0) * spec.point, (price.ask - price.bid) * 1.2);
       const tightened = isSell ? Math.min(rawSl, current + minDist) : Math.max(rawSl, current - minDist);
@@ -514,16 +568,18 @@ export async function tick() {
         const openHere = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base).length;
         if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = `${openHere} open · managing`; continue; }
 
-        const [r1, r5raw] = await Promise.all([
+        const [r1, r5raw, r15, r1h] = await Promise.all([
           getClosedCandles(m.symbol, "1m", 80),
           getClosedCandles(m.symbol, "5m", 70).catch(() => [] as Candle[]),
+          getClosedCandles(m.symbol, "15m", 60).catch(() => [] as Candle[]),
+          getClosedCandles(m.symbol, "1h", 80).catch(() => [] as Candle[]),
         ]);
         const c1 = r1;
-        // Real M5 candles, with M1-grouped 5m bars as a fallback if 5m history endpoint lags.
         const c5 = r5raw.length >= 30 ? r5raw : groupM5(c1).slice(-50);
         candlesByBase.set(base, c1);
+        const htf = r1h.length >= 20 ? r1h : r15;
 
-        const cand = chooseSignal(c1, c5);
+        const cand = chooseSignal(c1, c5, htf);
         if (!cand) { bot.status[base] = `Watching ${m.symbol} structure`; continue; }
         if (bot.lastCandle[base] === cand.candleTimeMs) {
           bot.status[base] = `${openHere > 0 ? `${openHere} open · ` : ""}Analysing ${m.symbol}`;
