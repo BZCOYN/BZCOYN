@@ -66,6 +66,7 @@ export function publicBot() {
     running: bot.running,
     symbols: bot.symbols,
     useAi: bot.useAi,
+    grokReady: Boolean(process.env.XAI_API_KEY),
     startedAt: bot.startedAt,
     lastTickAt: bot.lastTickAt,
     status: bot.status,
@@ -411,8 +412,8 @@ async function aiAgrees(base: TickwireBase, dir: "buy" | "sell"): Promise<{ ok: 
   let a = aiCache.get(base);
   if (!a || Date.now() - a.at > 10 * 60_000) {
     const r = await Promise.race([
-      analyzeWithAi(base, { timeoutMs: 6_000 }),
-      new Promise<{ ok: false; error: string }>((resolve) => setTimeout(() => resolve({ ok: false, error: "AI slow" }), 7_000)),
+      analyzeWithAi(base, { timeoutMs: 18_000 }),
+      new Promise<{ ok: false; error: string }>((resolve) => setTimeout(() => resolve({ ok: false, error: "AI slow" }), 20_000)),
     ]).catch((e) => ({ ok: false as const, error: e instanceof Error ? e.message : "error" }));
     if (!r.ok) { aiFailUntil = Date.now() + 5 * 60_000; return { ok: true, note: "AI skipped (rules only)" }; }
     a = { at: Date.now(), bias: r.analysis.bias, confidence: r.analysis.confidence, model: r.underlyingModel || r.model };
@@ -638,10 +639,10 @@ export async function tick() {
         let aiModel: string | undefined;
         if (bot.useAi) {
           const a = await aiAgrees(base, cand.direction);
+          addLog({ kind: "skip", symbol: m.symbol, text: a.model ? `Grok ${a.model}: ${a.note}.` : `Grok not used: ${a.note}.` });
           if (!a.ok) {
             bot.attempts[base] = { candle: cand.candleTimeMs, count: 3, lastAt: now };
             bot.status[base] = `Skipped ${cand.direction} · ${a.note}`;
-            addLog({ kind: "skip", symbol: m.symbol, text: `Skipped ${cand.direction.toUpperCase()}: ${a.note}.` });
             continue;
           }
           aiModel = a.model;

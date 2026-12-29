@@ -229,11 +229,11 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         <section className="mt-4 grid grid-cols-3 gap-2.5" aria-label="Desk status">
           <div className="panel rounded-2xl p-3">
             <div className="flex items-center justify-between">
-              <p className="label-tech text-[9px]">AI agents</p>
+              <p className="label-tech text-[9px]">Grok</p>
               <Cpu className="h-3.5 w-3.5 text-[#00F48E]" />
             </div>
-            <p className="font-display mt-2 text-xl font-bold text-white">4</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">In your team</p>
+            <p className={`font-display mt-2 text-xl font-bold ${bot?.grokReady ? "text-[#00F48E]" : "text-white"}`}>{bot?.grokReady ? "On" : "Off"}</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">{bot?.grokReady ? "Key found" : "No key"}</p>
           </div>
           <div className="panel panel-green rounded-2xl p-3">
             <div className="flex items-center justify-between">
