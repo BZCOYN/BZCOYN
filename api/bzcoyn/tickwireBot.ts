@@ -365,23 +365,31 @@ async function withSmt(vote: string): Promise<string> {
  * stops and closed back inside, so the market has no reason to come back there.
  * Stop sits just beyond that swept wick, not far.
  */
-export function sniperEntry(c1: Candle[], _c5: Candle[], side: "buy" | "sell"): SetupCandidate | null {
+export function sniperEntry(c1: Candle[], c5: Candle[], side: "buy" | "sell"): SetupCandidate | null {
   if (c1.length < 16) return null;
   const a = atrSeries(c1, 14).at(-1);
   if (!a || !(a > 0)) return null;
   const last = c1[c1.length - 1];
-  const look = c1.slice(-14, -1);
+  const recent = c1.slice(-3);
+  const look = c1.slice(-10, -3);
+  if (look.length < 4) return null;
   const priorLow = Math.min(...look.map((c) => c.low));
   const priorHigh = Math.max(...look.map((c) => c.high));
   const buf = Math.max(a * 0.05, (last.high - last.low) * 0.05);
-  // Buy only after sell-side liquidity is filled and price closed back above it.
-  if (side === "buy" && last.low < priorLow && last.close > priorLow && last.close > last.open) {
-    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: last.low - buf, reason: "Sniper · sell-side liquidity filled" };
+  // A sweep in the last three candles counts. The liquidity is already filled.
+  const sweptLow = recent.some((c) => c.low < priorLow && c.close > priorLow);
+  const sweptHigh = recent.some((c) => c.high > priorHigh && c.close < priorHigh);
+  if (side === "buy" && sweptLow && last.close > last.open) {
+    const wick = Math.min(...recent.map((c) => c.low));
+    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: wick - buf, reason: "Sniper · sell-side liquidity filled" };
   }
-  // Sell only after buy-side liquidity is filled and price closed back below it.
-  if (side === "sell" && last.high > priorHigh && last.close < priorHigh && last.close < last.open) {
-    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: last.high + buf, reason: "Sniper · buy-side liquidity filled" };
+  if (side === "sell" && sweptHigh && last.close < last.open) {
+    const wick = Math.max(...recent.map((c) => c.high));
+    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: wick + buf, reason: "Sniper · buy-side liquidity filled" };
   }
+  // Eagle Way zone in the same direction is also an entry. It is the main strategy.
+  const eagle = eagleWay(c5.length >= 12 ? c5 : c1, c5.length >= 12 ? c5 : c1);
+  if (eagle && eagle.direction === side) return { ...eagle, reason: `Sniper · ${eagle.reason}` };
   return null;
 }
 
@@ -406,8 +414,8 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
   const bias = htfBias(frame);
   // Trend is a gate, not a tie-break. It must agree or be unknown. A tie in weight waits.
   let side: "buy" | "sell" | null = null;
-  if (upW > downW && upW >= 8 && (bias === null || bias === "buy")) side = "buy";
-  else if (downW > upW && downW >= 8 && (bias === null || bias === "sell")) side = "sell";
+  if (upW > downW && upW >= 5 && (bias === null || bias === "buy")) side = "buy";
+  else if (downW > upW && downW >= 5 && (bias === null || bias === "sell")) side = "sell";
   if (!side) return null;
   const entry = sniperEntry(c1, c5, side);
   if (!entry) return null;
@@ -737,7 +745,8 @@ export async function tick() {
         const vote = await withSmt(strategyVote(c1, c5, htf));
         if (!cand) {
           bot.status[base] = stageFromVote(vote);
-          if (bot.lastSkipNote[base] !== vote) { bot.lastSkipNote[base] = vote; addLog({ kind: "skip", symbol: m.symbol, text: vote }); }
+          const waiting = /\((1[0-9]|[5-9])\)/.test(vote) ? `${vote} · side ready, waiting for the sweep` : vote;
+          if (bot.lastSkipNote[base] !== waiting) { bot.lastSkipNote[base] = waiting; addLog({ kind: "skip", symbol: m.symbol, text: waiting }); }
           continue;
         }
         bot.status[base] = cand.direction === "buy" ? "Buying" : "Selling";
