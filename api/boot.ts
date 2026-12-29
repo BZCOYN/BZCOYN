@@ -13,6 +13,7 @@ import { brokerRoutes } from "./routes/broker";
 import { adminRoutes } from "./routes/admin";
 import { tickwireRoutes } from "./routes/tickwire";
 import { deskRoutes } from "./routes/desk";
+import { authRoutes } from "./routes/auth";
 import { tickwireConfig } from "./bzcoyn/tickwire";
 import { handleTickwireWebhook } from "./bzcoyn/tickwireTrading";
 import { startBackgroundLoop } from "./bzcoyn/engine";
@@ -90,6 +91,7 @@ app.route("/api/broker", brokerRoutes);
 app.route("/api/admin", adminRoutes);
 app.use("/api/desk/*", csrfGuard);
 app.route("/api/desk", deskRoutes);
+app.route("/api/auth", authRoutes);
 app.use("/api/tickwire/*", csrfGuard);
 app.route("/api/tickwire", tickwireRoutes);
 

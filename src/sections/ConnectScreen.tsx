@@ -18,11 +18,32 @@ export default function ConnectScreen({
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<"code" | "login" | "signup">("code");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [note, setNote] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (window.matchMedia("(min-width: 640px)").matches) inputRef.current?.focus();
   }, []);
+
+
+  async function account(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setError(null); setNote(null);
+    try {
+      const r = await apiFetch<{ ok: boolean; message?: string }>(mode === "signup" ? "/api/auth/signup" : "/api/auth/login", {
+        method: "POST", body: JSON.stringify({ email, password }), timeoutMs: 12_000,
+      });
+      if (mode === "signup") { setNote(r.message || "Account created. You can log in now."); setMode("login"); }
+      else setNote("Logged in. Enter your access code to open the desk.");
+      setPassword("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not reach the account service.");
+    } finally { setBusy(false); }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -65,7 +86,18 @@ export default function ConnectScreen({
           Your demo MT5 account is linked. Enter your access code once to open the bot desk.
         </p>
 
-        <form onSubmit={submit} className="panel panel-green mt-7 rounded-3xl p-5" noValidate>
+
+        <div className="mt-6 grid grid-cols-3 gap-2">
+          {(["code", "login", "signup"] as const).map((m) => (
+            <button key={m} type="button" onClick={() => { setMode(m); setError(null); setNote(null); }}
+              className={`min-h-[40px] rounded-xl text-xs font-semibold ${mode === m ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>
+              {m === "code" ? "Access code" : m === "login" ? "Log in" : "Sign up"}
+            </button>
+          ))}
+        </div>
+        {note && <p className="mt-3 text-xs text-[#00F48E]">{note}</p>}
+
+        <form onSubmit={mode === "code" ? submit : account} className="panel panel-green mt-4 rounded-3xl p-5" noValidate>
           <div className="flex items-center justify-between">
             <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#00F48E]/25 bg-[#00F48E]/10 text-[#00F48E]">
               <Lock className="h-5 w-5" />
@@ -75,12 +107,25 @@ export default function ConnectScreen({
             </span>
           </div>
 
-          <h2 className="font-display mt-5 text-xl font-semibold text-white">Enter access code</h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-[#8fb3a0]">
+
+          {mode !== "code" && (
+            <>
+              <h2 className="font-display mt-5 text-xl font-semibold text-white">{mode === "signup" ? "Create account" : "Log in"}</h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-[#8fb3a0]">Email and password. Sign up is free. The desk still needs your access code after you log in.</p>
+              <label className="mt-4 block text-[11px] text-[#8fb3a0]">Email
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required className="mt-1 w-full rounded-xl border border-white/10 bg-black/50 px-3 py-3 text-sm text-white" />
+              </label>
+              <label className="mt-3 block text-[11px] text-[#8fb3a0]">Password
+                <input type={show ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={6} className="mt-1 w-full rounded-xl border border-white/10 bg-black/50 px-3 py-3 text-sm text-white" />
+              </label>
+            </>
+          )}
+          {mode === "code" && <h2 className="font-display mt-5 text-xl font-semibold text-white">Enter access code</h2>}
+          {mode === "code" && <p className="mt-1.5 text-xs leading-relaxed text-[#8fb3a0]">
             This device stays unlocked for 90 days and returns straight to your desk. Leaving the app never restarts the bot.
           </p>
 
-          <label className="mt-5 block">
+          {mode === "code" && <label className="mt-5 block">
             <span className="label-tech mb-2 block">Access code</span>
             <div className="relative">
               <input
@@ -106,7 +151,7 @@ export default function ConnectScreen({
                 {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
-          </label>
+          </label>}
 
           {error && (
             <div id="unlock-error" role="alert" className="mt-3 rounded-xl border border-[#ff4d5e]/40 bg-[#ff4d5e]/10 p-3 text-xs leading-relaxed text-[#ffb4bc]">
@@ -116,10 +161,10 @@ export default function ConnectScreen({
 
           <button
             type="submit"
-            disabled={busy || !code.trim()}
+            disabled={busy || (mode === "code" ? !code.trim() : !email.trim() || password.length < 6)}
             className="btn-primary mt-5 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl px-5 text-[15px]"
           >
-            {busy ? <><span className="spinner" /> Checking access…</> : <>Open bot desk <ArrowRight className="h-4 w-4" /></>}
+            {busy ? <><span className="spinner" /> Working…</> : mode === "signup" ? <>Create account <ArrowRight className="h-4 w-4" /></> : mode === "login" ? <>Log in <ArrowRight className="h-4 w-4" /></> : <>Open bot desk <ArrowRight className="h-4 w-4" /></>}
           </button>
 
           {checkingSession && (
