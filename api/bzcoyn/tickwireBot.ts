@@ -388,7 +388,9 @@ export function sniperEntry(c1: Candle[], _c5: Candle[], side: "buy" | "sell"): 
 /** Vote line for the activity log. Counts every PDF strategy. */
 export function strategyVote(c1: Candle[], c5: Candle[], htf: Candle[] = []): string {
   const votes = allVotes(c1, c5, htf.length ? htf : c5);
-  return votes.length ? voteLine(votes) : "No strategy has a read yet";
+  const last = c1[c1.length - 1];
+  const stamp = last ? new Date(last.timeMs).toISOString().slice(11, 16) : "";
+  return votes.length ? voteLine(votes, stamp) : "No candle from the broker yet";
 }
 
 /** All PDF strategies vote. Majority that agrees with the trend picks the side. First sniper in that side takes the trade. */

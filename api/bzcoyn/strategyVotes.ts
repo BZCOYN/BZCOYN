@@ -59,44 +59,137 @@ function retrace(c: Candle[], min: number, max: number): Side | null {
   return null;
 }
 
-/** One vote per PDF. Null means that strategy has no read on this candle. */
+/** One vote per PDF. Each one reads the closed candles on its own rule. Null means no read. */
 export function allVotes(c1: Candle[], c5: Candle[], htf: Candle[]): Vote[] {
   const exec = c5.length >= 12 ? c5 : c1;
   const frame = htf.length >= 16 ? htf : exec;
   const out: Vote[] = [];
   const add = (name: string, side: Side | null, weight = 1) => { out.push({ name, side, weight }); };
+  const last1 = c1[c1.length - 1], lastE = exec[exec.length - 1];
+  const a = (() => {
+    if (c1.length < 15) return 0;
+    const trs = c1.slice(-14).map((c, i, arr) => i === 0 ? c.high - c.low : Math.max(c.high - c.low, Math.abs(c.high - arr[i - 1].close), Math.abs(c.low - arr[i - 1].close)));
+    return trs.reduce((s, v) => s + v, 0) / trs.length;
+  })();
 
-  const trend = structure(frame);
-  const sweep = swept(c1);
-  const brk = broke(exec);
-  add("Eagle Way", trend, 3);
-  add("Break and Retest", brk, 2);
-  add("Supply Demand flip", brk);
+  // Eagle Way: a horizontal zone from two or more swings, then a close that respects or breaks it.
+  const zones = (() => {
+    const swings: number[] = [];
+    const src = exec;
+    for (let i = 2; i < src.length - 2; i++) {
+      const x = src[i];
+      if (x.high > src[i - 1].high && x.high > src[i + 1].high) swings.push(x.high);
+      if (x.low < src[i - 1].low && x.low < src[i + 1].low) swings.push(x.low);
+    }
+    swings.sort((x, y) => x - y);
+    const band = Math.max(a * 0.35, 1e-9);
+    const found: { low: number; high: number }[] = [];
+    const used = new Set<number>();
+    for (let i = 0; i < swings.length; i++) {
+      if (used.has(i)) continue;
+      const cluster = [swings[i]];
+      used.add(i);
+      for (let j = i + 1; j < swings.length; j++) {
+        if (swings[j] - swings[i] <= band) { cluster.push(swings[j]); used.add(j); }
+      }
+      if (cluster.length >= 2) found.push({ low: Math.min(...cluster), high: Math.max(...cluster) });
+    }
+    return found;
+  })();
+  const zone = zones.find((z) => lastE.low <= z.high && lastE.high >= z.low) || null;
+  const eagle: Side | null = zone
+    ? (lastE.close > zone.high && lastE.close > lastE.open ? "buy" : lastE.close < zone.low && lastE.close < lastE.open ? "sell" : null)
+    : null;
+
+  // Break and retest: previous candle closed through a swing, this candle came back and held.
+  const prior = exec.slice(-12, -2);
+  const hi = prior.length ? Math.max(...prior.map((c) => c.high)) : 0;
+  const lo = prior.length ? Math.min(...prior.map((c) => c.low)) : 0;
+  const prev = exec[exec.length - 2];
+  const retest: Side | null = prev && prev.close > hi && lastE.low <= hi && lastE.close > hi ? "buy"
+    : prev && prev.close < lo && lastE.high >= lo && lastE.close < lo ? "sell" : null;
+
+  // Supply/demand flip: the broken level is now holding on the other side.
+  const flip: Side | null = retest;
+
+  // Liquidity: this candle ran a prior high or low and closed back inside.
+  const look = c1.slice(-14, -1);
+  const sweep: Side | null = look.length && last1.low < Math.min(...look.map((c) => c.low)) && last1.close > Math.min(...look.map((c) => c.low)) ? "buy"
+    : look.length && last1.high > Math.max(...look.map((c) => c.high)) && last1.close < Math.max(...look.map((c) => c.high)) ? "sell" : null;
+
+  // AMD: a sweep followed by a close in the opposite direction of the wick.
+  const amd: Side | null = sweep && ((sweep === "buy" && last1.close > last1.open) || (sweep === "sell" && last1.close < last1.open)) ? sweep : null;
+
+  // Premium / discount: where price sits in the higher-timeframe range.
+  const r = range(frame.slice(-30));
+  const value: Side | null = lastE.close < r.mid ? "buy" : lastE.close > r.mid ? "sell" : null;
+
+  // Structure on the higher frame and on the execution frame, kept separate.
+  const htfSide = structure(frame);
+  const execSide = structure(exec);
+  const m1Side = structure(c1);
+
+  // Momentum: the last 6 candles covered more ground than the 6 before them, in one direction.
+  const impulse = (() => {
+    if (c1.length < 14) return null;
+    const older = c1.slice(-12, -6), newer = c1.slice(-6);
+    const span = (xs: Candle[]) => Math.max(...xs.map((c) => c.high)) - Math.min(...xs.map((c) => c.low));
+    if (span(newer) <= span(older)) return null;
+    return newer[newer.length - 1].close >= newer[0].open ? "buy" as Side : "sell" as Side;
+  })();
+
+  // Order block: the last opposite candle before a strong close.
+  const ob: Side | null = c1.length >= 4 && last1.close > c1[c1.length - 4].high && c1[c1.length - 2].close < c1[c1.length - 2].open ? "buy"
+    : c1.length >= 4 && last1.close < c1[c1.length - 4].low && c1[c1.length - 2].close > c1[c1.length - 2].open ? "sell" : null;
+
+  // FVG: a three-candle gap that price has not filled.
+  const fvg: Side | null = c1.length >= 3 && c1[c1.length - 3].high < last1.low ? "buy"
+    : c1.length >= 3 && c1[c1.length - 3].low > last1.high ? "sell" : null;
+
+  // Break of structure: close beyond the last swing.
+  const bos: Side | null = broke(exec);
+
+  // OTE and fib: price sitting in the retrace band of the higher-timeframe leg.
+  const fib = retrace(frame, 0.5, 0.62);
+  const ote = retrace(frame, 0.62, 0.79);
+
+  // Measured move: the last leg is about the same size as the one before it.
+  const measured: Side | null = (() => {
+    if (exec.length < 12) return null;
+    const a1 = exec.slice(-12, -6), a2 = exec.slice(-6);
+    const s1 = a1[a1.length - 1].close - a1[0].open, s2 = a2[a2.length - 1].close - a2[0].open;
+    if (Math.sign(s1) !== Math.sign(s2) || Math.abs(s1) < 1e-9) return null;
+    return Math.abs(s2) >= Math.abs(s1) * 0.8 && Math.abs(s2) <= Math.abs(s1) * 1.2 ? (s2 > 0 ? "buy" : "sell") : null;
+  })();
+
+  add("Eagle Way", eagle, 3);
+  add("Break and Retest", retest, 2);
+  add("Supply Demand flip", flip, 1);
   add("Understanding Liquidity", sweep, 2);
-  add("AMD", sweep, 2);
-  add("SMC premium discount", inDiscount(frame) ? "buy" : inPremium(frame) ? "sell" : null, 2);
-  add("Market Structure", structure(frame), 2);
-  add("Market Structure Basic", structure(exec));
-  add("Momentum", structure(c1));
-  add("Order Blocks", sweep);
-  add("Smart Money Concept", trend && (inDiscount(frame) || inPremium(frame)) ? trend : null);
-  add("Smart money entry types", sweep || brk);
-  add("ICT structure", structure(frame), 2);
-  add("ICT Snipers", sweep);
-  add("Liquidity Trader Zed", sweep);
-  add("Marco Trades liquidity", swept(c5.length ? c5 : c1));
-  add("Fibo AMD", retrace(frame, 0.5, 0.62));
-  add("Alchemist MSNR", brk);
-  add("Trendline break", brk);
-  add("Candle range", broke(c1));
-  add("Measured move", structure(exec));
-  add("OTE Trader Mayne", retrace(frame, 0.62, 0.79));
-  add("SMT divergence", null);
-  add("Nasdaq ICT order flow", structure(frame));
-  add("Nasdaq open failure", null);
-  add("Vertex playbook", trend);
-  add("WWA", structure(c1));
-  add("Vertex story", structure(exec));
+  add("AMD", amd, 2);
+  add("SMC premium discount", value, 2);
+  add("Market Structure", htfSide, 2);
+  add("Market Structure Basic", execSide, 1);
+  add("Momentum", impulse, 1);
+  add("Order Blocks", ob, 1);
+  add("Smart Money Concept", htfSide && value === htfSide ? htfSide : null, 1);
+  add("Smart money entry types", ob || fvg || retest, 1);
+  add("ICT structure", bos, 2);
+  add("ICT Snipers", sweep && m1Side === sweep ? sweep : null, 1);
+  add("Liquidity Trader Zed", sweep, 1);
+  add("Marco Trades liquidity", swept(exec), 1);
+  add("Fibo AMD", fib, 1);
+  add("Alchemist MSNR", retest, 1);
+  add("Trendline break", bos, 1);
+  add("Candle range", broke(c1), 1);
+  add("Measured move", measured, 1);
+  add("OTE Trader Mayne", ote, 1);
+  add("SMT divergence", null, 1);
+  add("Nasdaq ICT order flow", htfSide && execSide === htfSide ? htfSide : null, 1);
+  add("Nasdaq open failure", null, 1);
+  add("Vertex playbook", htfSide && value === htfSide ? htfSide : null, 1);
+  add("WWA", impulse, 1);
+  add("Vertex story", execSide, 1);
 
   return out;
 }
@@ -113,10 +206,11 @@ export function weightOf(votes: Vote[], side: Side): number {
   return votes.filter((v) => v.side === side).reduce((n, v) => n + v.weight, 0);
 }
 
-export function voteLine(votes: Vote[]): string {
+export function voteLine(votes: Vote[], candleAt?: string): string {
   const up = votes.filter((v) => v.side === "buy");
   const down = votes.filter((v) => v.side === "sell");
   const quiet = votes.filter((v) => v.side === null);
-  const label = (v: Vote) => `${v.name} ${v.side === "buy" ? "up" : v.side === "sell" ? "down" : "no read"}${v.weight > 1 ? ` x${v.weight}` : ""}`;
-  return `${up.length} up (${weightOf(votes, "buy")}), ${down.length} down (${weightOf(votes, "sell")}), ${quiet.length} no read of ${votes.length} · ${votes.map(label).join(", ")}`;
+  const label = (v: Vote) => `${v.name} ${v.side === "buy" ? "up" : v.side === "sell" ? "down" : "no read"}`;
+  const stamp = candleAt ? `candle ${candleAt} · ` : "";
+  return `${stamp}${up.length} up (${weightOf(votes, "buy")}), ${down.length} down (${weightOf(votes, "sell")}), ${quiet.length} no read of ${votes.length} · ${votes.map(label).join(", ")}`;
 }
