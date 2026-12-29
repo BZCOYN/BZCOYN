@@ -621,10 +621,17 @@ export async function tick() {
         const htf = r1h.length >= 20 ? r1h : r15;
 
         const cand = chooseSignal(c1, c5, htf);
+        // Always read the market so the log shows a live scan, even when no trade is ready.
+        let scan = `Scanning ${base}`;
+        if (bot.useAi) {
+          const a = await aiAgrees(base, cand?.direction || "buy");
+          scan = a.model ? `Scanning ${base} · Grok ${a.model} · ${a.note}` : `Scanning ${base} · Grok not used · ${a.note}`;
+        } else {
+          scan = `Scanning ${base} · robot only`;
+        }
         if (!cand) {
-          const note = `${base} ready · waiting for a liquidity sweep that closes back inside a zone.`;
-          bot.status[base] = "Ready";
-          if (bot.lastSkipNote[base] !== note) { bot.lastSkipNote[base] = note; addLog({ kind: "skip", symbol: m.symbol, text: note }); }
+          bot.status[base] = "Scanning";
+          if (bot.lastSkipNote[base] !== scan) { bot.lastSkipNote[base] = scan; addLog({ kind: "skip", symbol: m.symbol, text: scan }); }
           continue;
         }
         if (bot.lastCandle[base] === cand.candleTimeMs) {
