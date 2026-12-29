@@ -482,10 +482,9 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               ))}
             </ul>
           )}
-        </section>
-
-        {/* Market scan: gold and bitcoin. Indexes sit under bot activity. */}
-        <section className="panel panel-green mt-3 rounded-3xl p-4">
+        
+          {/* Market scan: gold and bitcoin. Indexes sit under bot activity. */}
+          <section className="panel panel-green mt-3 rounded-3xl p-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display flex items-center gap-2 text-base font-semibold text-white">
               <Activity className="h-4 w-4 text-[#00F48E]" /> Market scan
@@ -531,7 +530,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
 
 
 
-        <section className="panel mt-3 rounded-3xl p-4">
+          <section className="panel mt-3 rounded-3xl p-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-base font-semibold text-white">Monitor</h2>
             <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{live ? "Live" : "Idle"}</span>
@@ -552,7 +551,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         </section>
 
 
-        <section className="panel mt-3 rounded-3xl p-4">
+          <section className="panel mt-3 rounded-3xl p-4">
           <h2 className="font-display text-base font-semibold text-white">Indexes</h2>
           <div className="mt-2 space-y-1.5">
             {INDEXES.map((base) => {
@@ -566,6 +565,9 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               );
             })}
           </div>
+        </section>
+
+
         </section>
 
         {(actionErr || dataError) && (
