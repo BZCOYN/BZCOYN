@@ -216,7 +216,7 @@ export function detectFvgStructure(c1: Candle[], bias: "buy" | "sell" | null): S
     }
     if (bearGap >= 0.15 * a && (bias === null || bias === "sell") && last.close < right.high) {
       const stop = Math.max(left.low, c1[k - 1].high) + 0.15 * a;
-      return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: e9, stop, reason: "Bearish FVG imbalance continuation SELL" };
+      return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop, reason: "Bearish FVG on M5/M15 SELL" };
     }
   }
   return null;
