@@ -1,24 +1,35 @@
 # Strategies
 
-Every strategy document you send is stored here. The robot does not read the PDF at trade time. The rules are coded into `api/bzcoyn/tickwireBot.ts` after the PDF is reviewed. The PDF stays here so the rules can be checked later.
+Every strategy document is listed here. The robot does not read the PDF at trade time. The rules are coded in `api/bzcoyn/tickwireBot.ts`. The notes stay here so the next AI can see what was used and why.
 
 ## How they combine
 
-More strategies make the robot better only when they are stacked as filters, not as competing entry buttons.
+One primary decides the trade. The rest are filters. They are never OR'd together. If they disagree, the robot waits.
 
-- One primary strategy decides the trade. Right now that is Eagle Way.
-- Extra strategies act as confirmations. A trade is taken only when the primary agrees and the extra filters do not veto.
-- They are never OR'd together. That is what made the robot open random buys and sells.
-- If two strategies disagree on direction, the robot waits. No trade.
+See `COMBINED.md` for the full stack. See `PROP-FIRM-PLAN.md` for the future prop-firm form. That file is a plan only.
 
-When you send a new PDF it is added here, its rules are written into a short note, and only the parts that improve the primary logic are coded in.
+## Sources (Drive folder)
 
-## Active
+https://drive.google.com/drive/folders/1TNrYQhAa93pXomwgf4LFcXpYKGH3nZEj
 
-| Strategy | Role | Source |
-|---|---|---|
-| Eagle Way (Bacardi Fx) | Primary entry | `Eagle-Way-notes.md` |
+| File | Role |
+|---|---|
+| Eagle way by Bacardi Fx | Primary |
+| Break-and-Retest | Primary (same idea) |
+| FREE SD / supply demand | Primary (flip = retest) |
+| Understanding Liquidity | Filter (sweep) |
+| AMD / Fibo + AMD | Filter (enter on manipulation) |
+| SMART MONEY CONCEPT / Smart money entry types | Filter (premium/discount, order block) |
+| Market Structure / Market Structure (Basic) | Bias |
+| Momentum | Weak secondary |
+| Tradable Order Blocks / ICT advance / ICT Snipers | Supporting |
+| Vertex, WWA, Liquidity playbooks | Supporting |
+| Abraham Perez, Rajan Dhall, Ali Crooks, Marci Silfrain, Carles Cluti, Andrea Unger, Trader Kane, Trader Mayne | Reference only. Not coded as entries. |
 
-## Pending
+## Active code
 
-None yet. Drop the next PDF and it goes in this folder.
+- `eagleWay` — zones, respect / disrespect, M5 confirmation
+- `htfBias` — higher-timeframe direction
+- `inValue` — buy discount, sell premium
+- `swept` — liquidity grab then close back
+- `chooseSignal` — Eagle Way first, secondary only if bias + value or sweep

@@ -297,13 +297,35 @@ export function eagleWay(exec: Candle[], htf: Candle[]): SetupCandidate | null {
   return null;
 }
 
+/** Buy only in the lower half of the recent range, sell only in the upper half (SMC premium/discount). */
+function inValue(candles: Candle[], side: "buy" | "sell"): boolean {
+  if (candles.length < 20) return true;
+  const recent = candles.slice(-40);
+  const hi = Math.max(...recent.map((c) => c.high)), lo = Math.min(...recent.map((c) => c.low));
+  if (!(hi > lo)) return true;
+  const eq = (hi + lo) / 2, last = recent[recent.length - 1].close;
+  return side === "buy" ? last <= eq : last >= eq;
+}
+
+/** Liquidity sweep: price ran the recent high/low then closed back inside (AMD manipulation / stop hunt). */
+function swept(candles: Candle[], side: "buy" | "sell"): boolean {
+  if (candles.length < 16) return false;
+  const look = candles.slice(-16, -1), last = candles[candles.length - 1];
+  if (side === "buy") { const low = Math.min(...look.map((c) => c.low)); return last.low < low && last.close > low; }
+  const high = Math.max(...look.map((c) => c.high));
+  return last.high > high && last.close < high;
+}
+
 export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
-  const eagle = eagleWay(c5.length >= 12 ? c5 : c1, htf.length ? htf : c5);
-  if (eagle) return eagle;
-  const bias = htfBias(htf.length ? htf : c5);
+  const frame = htf.length ? htf : c5;
+  const bias = htfBias(frame);
+  const eagle = eagleWay(c5.length >= 12 ? c5 : c1, frame);
+  // Primary: Eagle Way, only in the higher-timeframe direction.
+  if (eagle && (bias === null || eagle.direction === bias)) return eagle;
   const agrees = (s: SetupCandidate | null) => s && (bias === null || s.direction === bias);
   const struct = detectSetup(c1, c5) ?? detectSniper(c1, c5);
-  if (agrees(struct)) return struct;
+  // Secondary: only if bias agrees AND price is in the right half of the range OR a sweep just happened.
+  if (agrees(struct) && struct && (inValue(frame, struct.direction) || swept(c1, struct.direction))) return struct;
   return null;
 }
 
