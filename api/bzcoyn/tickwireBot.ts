@@ -476,7 +476,7 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
     if (trailTried.get(key) && now - (trailTried.get(key) || 0) < 30_000) continue;
     const isSell = key.endsWith("sell");
     const net = legs.reduce((s, p) => s + (Number(p.profit) || 0) + (Number(p.swap) || 0) + (Number(p.commission) || 0), 0);
-    if (net < 8) continue;
+    if (net < 5) continue;
     try {
       const sample = legs[0];
       const [spec, price] = await Promise.all([getSpecCached(sample.symbol), tw.price(id, sample.symbol, 4_000)]);
@@ -484,22 +484,32 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
       const current = isSell ? price.bid : price.ask;
       const move = isSell ? entry - current : current - entry;
       if (move <= 0) continue;
-      // R8 near break-even, R15 lock 15%, R20 lock 40%, R25 lock 60%.
-      const lockFrac = net >= 25 ? 0.6 : net >= 20 ? 0.4 : net >= 15 ? 0.15 : 0.02;
+      // Basket profit ladder (account currency, all legs together):
+      //   R5  tighten (still a small risk)
+      //   R10 break-even
+      //   R15 lock 20%
+      //   R20 lock 40%
+      //   R25 lock 55%
+      //   R30 lock 70%
+      const lockFrac = net >= 30 ? 0.7 : net >= 25 ? 0.55 : net >= 20 ? 0.4 : net >= 15 ? 0.2 : net >= 10 ? 0.05 : 0;
       const rawSl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
       const minDist = Math.max(spec.point * 5, (spec.stopsLevel || 0) * spec.point, (price.ask - price.bid) * 1.2);
       const tightened = isSell ? Math.min(rawSl, current + minDist) : Math.max(rawSl, current - minDist);
       const newSl = Number(tightened.toFixed(spec.digits));
+      const worstSl = legs.reduce((w, p) => isSell ? Math.max(w, p.stopLoss || 0) : Math.min(w, p.stopLoss || Infinity), isSell ? 0 : Infinity);
+      const better = isSell ? newSl < worstSl - spec.point : newSl > worstSl + spec.point;
       const avgTp = legs.reduce((s, p) => s + (p.takeProfit || 0), 0) / legs.length;
       let newTp: number | null = avgTp || null;
-      if (net >= 15 && avgTp) {
-        const closer = isSell ? Math.max(avgTp, current - move * 0.35) : Math.min(avgTp, current + move * 0.35);
-        const tpOk = isSell ? closer < current : closer > current;
-        if (tpOk) newTp = Number(closer.toFixed(spec.digits));
+      let tpMoved = false;
+      if (net >= 12 && avgTp) {
+        const closer = isSell ? Math.max(avgTp, current - move * 0.4) : Math.min(avgTp, current + move * 0.4);
+        const tpOk = isSell ? closer < current && closer > avgTp : closer > current && closer < avgTp;
+        if (tpOk) { newTp = Number(closer.toFixed(spec.digits)); tpMoved = true; }
       }
+      if (!better && !tpMoved) continue;
       trailTried.set(key, now);
-      await Promise.all(legs.map((p) => modifyTickwirePosition(p.id, newSl, newTp, `bot-basket-${p.id}-${Math.floor(now / 30_000)}`).catch(() => undefined)));
-      addLog({ kind: "trade", symbol: sample.symbol, text: `Basket ${isSell ? "SELL" : "BUY"}: SL and TP moved together on ${legs.length} orders (lock ~${Math.round(lockFrac * 100)}% of +${net.toFixed(2)}).` });
+      await Promise.all(legs.map((p) => modifyTickwirePosition(p.id, better ? newSl : (p.stopLoss ?? newSl), newTp, `bot-basket-${p.id}-${Math.floor(now / 20_000)}`).catch(() => undefined)));
+      addLog({ kind: "trade", symbol: sample.symbol, text: `Trail ${isSell ? "SELL" : "BUY"} basket +${net.toFixed(2)}: lock ${Math.round(lockFrac * 100)}% on ${legs.length} orders${tpMoved ? ", TP pulled closer" : ""}.` });
     } catch { /* next tick */ }
   }
 }
