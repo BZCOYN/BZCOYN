@@ -19,7 +19,7 @@ function AdminChart() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="font-display text-lg font-semibold">Live market</p>
-          <p className="mt-1 text-xs text-[#9aa4b2]">Admin only. The desk does not show this. The robot still decides from the broker candle numbers, not from this picture.</p>
+          <p className="mt-1 text-xs text-[#9aa4b2]">Admin only. Not shown on the desk.</p>
         </div>
         <div className="flex gap-1.5">
           {(["XAUUSD", "BTCUSD"] as const).map((b) => <button key={b} type="button" onClick={() => setBase(b)} className={`rounded-xl px-3 py-2 text-xs font-semibold ${base === b ? "btn-primary" : "btn-ghost"}`}>{b}</button>)}
