@@ -13,6 +13,17 @@ export class ApiClientError extends Error {
 }
 
 const DEVICE_KEY = "bzcoyn_device";
+const DESK_TOKEN_KEY = "bzcoyn_desk_token";
+
+export function getDeskToken(): string | null {
+  try { const t = localStorage.getItem(DESK_TOKEN_KEY); return t && t.length > 20 ? t : null; } catch { return null; }
+}
+export function setDeskToken(token: string | null) {
+  try {
+    if (token) localStorage.setItem(DESK_TOKEN_KEY, token);
+    else localStorage.removeItem(DESK_TOKEN_KEY);
+  } catch { /* private mode */ }
+}
 
 export function deviceId(): string {
   try {
@@ -26,17 +37,41 @@ export function deviceId(): string {
   }
 }
 
-export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers || {});
+export type ApiFetchInit = RequestInit & { timeoutMs?: number };
+
+export async function apiFetch<T = unknown>(path: string, init: ApiFetchInit = {}): Promise<T> {
+  const { timeoutMs = 15_000, ...rest } = init;
+  const headers = new Headers(rest.headers || {});
   headers.set("Accept", "application/json");
   headers.set("x-bzcoyn-device", deviceId());
-  if (init.method && init.method.toUpperCase() !== "GET") {
+  const deskToken = getDeskToken();
+  if (deskToken && !headers.has("x-bzcoyn-desk-token")) headers.set("x-bzcoyn-desk-token", deskToken);
+  const method = (rest.method || "GET").toUpperCase();
+  if (method !== "GET") {
     headers.set("x-bzcoyn-request", "1");
-    if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    if (rest.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   }
-  const res = await fetch(path, { ...init, headers, credentials: "include" });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const callerSignal = rest.signal;
+  const onCallerAbort = () => ctrl.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) ctrl.abort();
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(path, { ...rest, method: rest.method, headers, credentials: "include", signal: ctrl.signal });
+    text = await res.text();
+  } catch (e) {
+    if (callerSignal?.aborted) throw e;
+    throw new ApiClientError("Request timed out — still connected, retrying automatically.", 0, "CLIENT_TIMEOUT");
+  } finally {
+    clearTimeout(timer);
+    if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+  }
   let body: Record<string, unknown> = {};
-  const text = await res.text();
   try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
   if (!res.ok) {
     throw new ApiClientError(
@@ -68,5 +103,5 @@ export function pnlColor(v: string | number | null | undefined): string {
   if (v === null || v === undefined) return "text-white";
   const n = Number(v);
   if (!Number.isFinite(n) || n === 0) return "text-white";
-  return n > 0 ? "text-[#4f9dff]" : "text-[#ff5d6d]";
+  return n > 0 ? "text-[#00F48E]" : "text-[#ff5d6d]";
 }

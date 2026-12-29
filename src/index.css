@@ -1,22 +1,133 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-:root { --bg:#000; --blue:#1E7BFF; --blue-hover:#3D8FFF; --panel:#07090d; --panel-2:#0b1018; --line:rgba(255,255,255,.09); --line-blue:rgba(30,123,255,.38); --muted:#9aa4b2; --red:#ff4d5e; --radius:.75rem; --font-display:"Space Grotesk",sans-serif; --font-sans:"Inter",-apple-system,BlinkMacSystemFont,sans-serif; --font-mono:"JetBrains Mono",ui-monospace,monospace; }
-*{box-sizing:border-box} html,body{background:#000;color:#fff;font-family:var(--font-sans);min-height:100dvh} body{margin:0;overflow-x:hidden;-webkit-tap-highlight-color:transparent} button,input,select,textarea{font:inherit} button{cursor:pointer} button:disabled{cursor:not-allowed} :focus-visible{outline:2px solid #1E7BFF;outline-offset:2px}
-.font-display{font-family:var(--font-display)} .font-mono-num{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
-.shell-grid{background:#000}
-.shell-grid > .mx-auto{max-width:430px}
-@layer components {
-.panel{background:linear-gradient(180deg,rgba(14,19,28,.94),rgba(5,7,11,.97));border:1px solid rgba(255,255,255,.09);box-shadow:0 24px 70px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.06)}
-.panel-blue{border-color:rgba(30,123,255,.32);box-shadow:0 0 0 1px rgba(30,123,255,.08),0 24px 80px rgba(30,123,255,.1),inset 0 1px 0 rgba(120,180,255,.14)} .glow-text{text-shadow:0 0 36px rgba(30,123,255,.32)}
-.btn-primary{background:#1E7BFF;color:#fff;font-weight:600;box-shadow:0 8px 28px rgba(30,123,255,.32),inset 0 1px 0 rgba(255,255,255,.24);transition:background-color .16s,box-shadow .16s} .btn-primary:hover:not(:disabled){background:#3D8FFF} .btn-primary:disabled{opacity:.45;box-shadow:none}
-.btn-ghost{background:rgba(255,255,255,.035);color:#fff;border:1px solid rgba(255,255,255,.13)} .btn-ghost:hover:not(:disabled){background:rgba(255,255,255,.08)} .btn-ghost:disabled{opacity:.38}
-.btn-danger{background:rgba(255,77,94,.09);color:#ff8b96;border:1px solid rgba(255,77,94,.35)} .btn-danger:hover:not(:disabled){background:rgba(255,77,94,.2);color:#fff} .btn-danger:disabled{opacity:.38}
-.input-dark{width:100%;background:rgba(0,0,0,.72);border:1px solid rgba(255,255,255,.13);color:#fff;border-radius:12px;min-height:48px;padding:12px 14px;font-size:16px} .input-dark:focus{outline:none;border-color:#1E7BFF;box-shadow:0 0 0 3px rgba(30,123,255,.2)} .input-dark:disabled{opacity:.5} .input-dark::placeholder{color:#667080}
-.label-tech{font-size:11px;letter-spacing:.13em;text-transform:uppercase;color:#9aa4b2;font-weight:500}
+
+:root {
+  --radius: 0.75rem;
+  --bg: #000000;
+  --green: #00F48E;
+  --green-solid: #00E676;
+  --green-deep: #00B862;
+  --green-line: rgba(0, 244, 142, 0.22);
+  --green-line-strong: rgba(0, 244, 142, 0.42);
+  --green-soft: rgba(0, 244, 142, 0.09);
+  --panel: #040d07;
+  --panel-2: #07140c;
+  --muted: #8fb3a0;
+  --red: #ff4d5e;
+  --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-@keyframes pulse-blue{0%,100%{opacity:.45;box-shadow:0 0 0 0 rgba(30,123,255,0)}50%{opacity:1;box-shadow:0 0 12px rgba(30,123,255,.55)}} .dot-live{animation:pulse-blue 2.2s ease-in-out infinite}
-.model-chip{animation:pulse-blue 2.4s ease-in-out infinite}
-@keyframes spin-slow{to{transform:rotate(360deg)}} .spinner{width:16px;height:16px;border:2px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;display:inline-block;animation:spin-slow .8s linear infinite}
-@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
-@media(max-width:640px){.connect-card .input-dark{min-height:45px!important;padding-top:10px!important;padding-bottom:10px!important}.connect-card form{gap:10px!important}.connect-card .label-tech{margin-bottom:4px!important}.connect-card label.border{padding:9px 10px!important}}
+
+* { box-sizing: border-box; }
+html, body {
+  background: #000;
+  color: #f2fff8;
+  font-family: var(--font-sans);
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+}
+body {
+  margin: 0;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background:
+    radial-gradient(560px 320px at 50% -60px, rgba(0, 244, 142, 0.13), transparent 70%),
+    linear-gradient(rgba(0, 244, 142, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 244, 142, 0.025) 1px, transparent 1px);
+  background-size: auto, 32px 32px, 32px 32px;
+}
+
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+
+.font-display { font-family: var(--font-display); }
+.font-mono-num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.shell-grid { background: transparent; }
+
+@layer components {
+  .panel {
+    background: linear-gradient(180deg, rgba(7, 21, 12, 0.98), rgba(2, 9, 5, 0.98));
+    border: 1px solid rgba(0, 244, 142, 0.15);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(0, 244, 142, 0.05);
+  }
+  /* Kept as an alias so legacy admin panels inherit the green theme too. */
+  .panel-blue, .panel-green {
+    border-color: var(--green-line);
+    box-shadow: 0 0 0 1px rgba(0, 244, 142, 0.05), 0 18px 48px rgba(0, 244, 142, 0.06), inset 0 1px 0 rgba(0, 244, 142, 0.1);
+  }
+  .glow-text { text-shadow: 0 0 24px rgba(0, 244, 142, 0.4); }
+  .btn-primary {
+    background: linear-gradient(180deg, #00f78f, #00d873);
+    color: #00180b;
+    font-weight: 700;
+    box-shadow: 0 8px 26px rgba(0, 244, 142, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+    transition: background-color 0.16s, transform 0.16s, box-shadow 0.16s;
+  }
+  .btn-primary:hover:not(:disabled) { background: #2effa3; box-shadow: 0 10px 32px rgba(0, 244, 142, 0.32); }
+  .btn-primary:active:not(:disabled) { transform: scale(0.99); }
+  .btn-primary:disabled { opacity: 0.45; box-shadow: none; }
+  .btn-ghost {
+    background: rgba(0, 244, 142, 0.05);
+    color: #eafff3;
+    border: 1px solid rgba(0, 244, 142, 0.18);
+  }
+  .btn-ghost:hover:not(:disabled) { background: rgba(0, 244, 142, 0.11); border-color: rgba(0, 244, 142, 0.35); }
+  .btn-ghost:disabled { opacity: 0.42; }
+  .btn-danger {
+    background: rgba(255, 77, 94, 0.09);
+    color: #ff8b96;
+    border: 1px solid rgba(255, 77, 94, 0.32);
+  }
+  .btn-danger:hover:not(:disabled) { background: rgba(255, 77, 94, 0.18); color: #fff; }
+  .btn-danger:disabled { opacity: 0.42; }
+  .input-dark {
+    width: 100%;
+    background: rgba(0, 8, 4, 0.88);
+    border: 1px solid rgba(0, 244, 142, 0.2);
+    color: #f2fff8;
+    border-radius: 12px;
+    min-height: 48px;
+    padding: 12px 14px;
+    font-size: 16px;
+    transition: border-color 0.16s, box-shadow 0.16s;
+  }
+  .input-dark:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px rgba(0, 244, 142, 0.14); }
+  .input-dark:disabled { opacity: 0.55; }
+  .input-dark::placeholder { color: #5d806e; }
+  .label-tech { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+}
+
+@keyframes pulse-green {
+  0%, 100% { opacity: 0.55; box-shadow: 0 0 0 0 rgba(0, 244, 142, 0); }
+  50% { opacity: 1; box-shadow: 0 0 12px rgba(0, 244, 142, 0.55); }
+}
+.dot-live { animation: pulse-green 2.2s ease-in-out infinite; }
+@keyframes chip-glow {
+  0%, 100% { border-color: rgba(0, 244, 142, 0.25); box-shadow: 0 0 0 rgba(0, 244, 142, 0); }
+  50% { border-color: rgba(0, 244, 142, 0.6); box-shadow: 0 0 16px rgba(0, 244, 142, 0.14); }
+}
+.model-chip-live { animation: chip-glow 2.6s ease-in-out infinite; }
+@keyframes spin-slow { to { transform: rotate(360deg); } }
+.spinner {
+  width: 16px; height: 16px;
+  border: 2px solid rgba(0, 24, 11, 0.3);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  display: inline-block;
+  animation: spin-slow 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *:before, *:after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+}

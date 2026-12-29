@@ -1,154 +1,192 @@
-import { useCallback, useEffect, useState } from "react";
-import { ArrowRight } from "lucide-react";
-import type { LiveStateDTO } from "@contracts/bzcoyn";
-import { apiFetch } from "@/lib/api";
-import CoinScene from "@/components/CoinScene";
-import { BrandLogo, ModelLogos } from "@/components/BrandBits";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiFetch, ApiClientError, getDeskToken, setDeskToken } from "@/lib/api";
+import type { DeskBot, DeskSnapshot } from "@/lib/deskTypes";
 import ConnectScreen from "@/sections/ConnectScreen";
-import StartingScreen from "@/sections/StartingScreen";
-import LiveDashboard from "@/sections/LiveDashboard";
+import TickwirePanel from "@/sections/TickwirePanel";
 
-type View = "intro" | "connect" | "starting" | "live";
-const ACCOUNT_KEY = "bzcoyn_account";
+const SNAPSHOT_KEY = "bzcoyn_desk_snapshot_v1";
+const SCROLL_KEY = "bzcoyn_desk_scroll_y";
 
-function savedAccount(): string | null {
-  try { return localStorage.getItem(ACCOUNT_KEY); } catch { return null; }
-}
-function saveAccount(id: string | null) {
+function readCachedSnapshot(): DeskSnapshot | null {
   try {
-    if (id) localStorage.setItem(ACCOUNT_KEY, id);
-    else localStorage.removeItem(ACCOUNT_KEY);
-  } catch { /* private mode */ }
+    const raw = localStorage.getItem(SNAPSHOT_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw) as DeskSnapshot;
+    if (s && s.bot && Array.isArray(s.market) && Array.isArray(s.positions)) return s;
+  } catch { /* ignore */ }
+  return null;
 }
 
 export default function UserApp() {
-  const [view, setView] = useState<View>("connect");
-  const [accountId, setAccountId] = useState<string | null>(savedAccount);
-  const [autoStart, setAutoStart] = useState(false);
-  const [isDemo, setIsDemo] = useState(false);
-  const [notice, setNotice] = useState<string | undefined>(undefined);
-  const [models, setModels] = useState<LiveStateDTO["models"]>({ primary: null, reviewer: null });
-  const [restoring, setRestoring] = useState(true);
+  // Optimistic desk mount when a desk token already exists: leaving the app and coming back
+  // shows the exact desk immediately instead of flashing a login/connect screen.
+  const [unlocked, setUnlocked] = useState<boolean>(() => Boolean(getDeskToken()));
+  const [snapshot, setSnapshot] = useState<DeskSnapshot | null>(() => (getDeskToken() ? readCachedSnapshot() : null));
+  const [fresh, setFresh] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+
+  const unlockedRef = useRef(unlocked);
+  const snapshotRef = useRef(snapshot);
+  const loadRef = useRef<() => Promise<void>>(async () => {});
+
+  const lockDevice = useCallback(() => {
+    setDeskToken(null);
+    try {
+      localStorage.removeItem(SNAPSHOT_KEY);
+      localStorage.removeItem(SCROLL_KEY);
+    } catch { /* ignore */ }
+    setSnapshot(null);
+    setFresh(false);
+    unlockedRef.current = false;
+    setUnlocked(false);
+  }, []);
+
+  // Restore scroll position once per desk mount (where you left off).
+  useEffect(() => {
+    if (!unlocked) return;
+    let saved = 0;
+    try { saved = Number(localStorage.getItem(SCROLL_KEY)) || 0; } catch { saved = 0; }
+    if (saved > 0) {
+      const t1 = window.setTimeout(() => window.scrollTo(0, saved), 60);
+      const t2 = window.setTimeout(() => window.scrollTo(0, saved), 350);
+      return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
+    }
+  }, [unlocked]);
 
   useEffect(() => {
-    apiFetch<LiveStateDTO>("/api/broker/session")
-      .then((s) => {
-        setModels(s.models);
-        if (s.account && s.status !== "Disconnected") {
-          setAccountId(s.account.id);
-          saveAccount(s.account.id);
-          setAutoStart(false);
-          setIsDemo(false);
-          setView("live");
-        } else {
-          saveAccount(null);
-          setAccountId(null);
-          setView("connect");
+    if (!unlocked) return;
+    let raf = 0;
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        try { localStorage.setItem(SCROLL_KEY, String(Math.round(window.scrollY))); } catch { /* ignore */ }
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => { window.removeEventListener("scroll", onScroll); if (raf) cancelAnimationFrame(raf); };
+  }, [unlocked]);
+
+  // Bootstrap session from cookie or stored localStorage token (cookie <-> localStorage recovery).
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ authenticated: boolean; token?: string }>("/api/desk/session", { timeoutMs: 6_000 })
+      .then((r) => {
+        if (cancelled) return;
+        if (r.authenticated && r.token) {
+          setDeskToken(r.token);
+          unlockedRef.current = true;
+          setUnlocked(true);
+        } else if (r.authenticated === false) {
+          // Server explicitly rejected the session (not a timeout): lock cleanly.
+          lockDevice();
         }
       })
       .catch(() => {
-        if (savedAccount()) setView("live");
+        // Offline or slow server: keep desk open when we hold a token; never bounce to login.
+        if (!cancelled && getDeskToken() && !unlockedRef.current) {
+          unlockedRef.current = true;
+          setUnlocked(true);
+        }
       })
-      .finally(() => setRestoring(false));
+      .finally(() => { if (!cancelled) setCheckingSession(false); });
+    return () => { cancelled = true; };
+  }, [lockDevice]);
+
+  // Single-flight, visibility-aware polling. Never overlaps, never resets the desk on error.
+  useEffect(() => {
+    if (!unlocked) return;
+    let stopped = false;
+    let inFlight = false;
+    let timer: number | undefined;
+
+    const schedule = (delay?: number) => {
+      window.clearTimeout(timer);
+      const running = snapshotRef.current?.bot.running;
+      timer = window.setTimeout(run, delay ?? (running ? 3_500 : 7_000));
+    };
+
+    const run = async () => {
+      if (stopped || inFlight || document.hidden) return;
+      inFlight = true;
+      if (!stopped) setSyncing(true);
+      try {
+        const s = await apiFetch<DeskSnapshot>("/api/desk/state", { timeoutMs: 11_000 });
+        if (!stopped) {
+          setSnapshot(s);
+          snapshotRef.current = s;
+          setFresh(true);
+          setDataError(null);
+          try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(s)); } catch { /* quota */ }
+        }
+      } catch (e) {
+        if (!stopped) {
+          if (e instanceof ApiClientError && e.status === 401) { lockDevice(); return; }
+          setDataError(e instanceof Error ? e.message : "Connection delayed");
+        }
+      } finally {
+        inFlight = false;
+        if (!stopped) {
+          setSyncing(false);
+          schedule();
+        }
+      }
+    };
+
+    loadRef.current = () => new Promise<void>((resolve) => {
+      const attempt = () => {
+        if (stopped) { resolve(); return; }
+        if (inFlight) { window.setTimeout(attempt, 120); return; }
+        void run().finally(resolve);
+      };
+      attempt();
+    });
+
+    const onVis = () => { if (!document.hidden) void run(); };
+    document.addEventListener("visibilitychange", onVis);
+    void run();
+
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+      loadRef.current = async () => {};
+    };
+  }, [unlocked, lockDevice]);
+
+  const handleUnlocked = useCallback(() => {
+    setFresh(false);
+    setDataError(null);
+    unlockedRef.current = true;
+    setUnlocked(true);
   }, []);
 
-  const handleConnected = useCallback((id: string, auto: boolean) => {
-    setAccountId(id);
-    saveAccount(id);
-    setAutoStart(auto);
-    setNotice(undefined);
-    setIsDemo(false);
-    setView("starting");
+  const handleBotChange = useCallback((bot: DeskBot) => {
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, bot };
+      snapshotRef.current = next;
+      return next;
+    });
   }, []);
 
-  const handleStartingDone = useCallback((msg?: string) => {
-    setNotice(msg);
-    setView("live");
+  const handleRefresh = useCallback(async () => {
+    await loadRef.current();
   }, []);
 
-  const handleBackFromStarting = useCallback(() => {
-    setView("connect");
-  }, []);
-
-  if (restoring) {
-    return (
-      <div className="flex min-h-100dvh items-center justify-center bg-black px-6 text-center">
-        <div>
-          <BrandLogo showTag />
-          <p className="mt-4 text-sm text-[#9aa4b2]">Restoring your desk…</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (view === "starting" && accountId) {
-    return <StartingScreen accountId={accountId} autoStart={autoStart} onDone={handleStartingDone} onBack={handleBackFromStarting} />;
-  }
-
-  if (view === "live") {
-    return (
-      <LiveDashboard
-        isDemoView={isDemo}
-        initialAccountId={accountId}
-        initialNotice={notice}
-        onExitDemo={() => { setIsDemo(false); setView("connect"); }}
-        onBackToConnect={() => {
-          setIsDemo(false);
-          setAccountId(null);
-          saveAccount(null);
-          setView("connect");
-          apiFetch<LiveStateDTO>("/api/broker/session").then((s) => setModels(s.models)).catch(() => undefined);
-        }}
-      />
-    );
-  }
-
-  if (view === "intro") {
-    return (
-      <div className="shell-grid relative flex min-h-100dvh flex-col overflow-hidden px-4 py-6 sm:px-8">
-        <header className="relative z-10 flex items-center justify-between">
-          <BrandLogo showTag />
-          <span className="font-mono-num text-[11px] text-[#8c96a5]">MT5 · Real broker execution</span>
-        </header>
-        <main className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center text-center">
-          <div className="h-64 w-full max-w-sm sm:h-80 lg:h-96 lg:max-w-lg">
-            <CoinScene className="h-full w-full" />
-          </div>
-          <p className="label-tech mt-2 text-[#4b98ff]">Busy Coin · Scalping robot</p>
-          <h1 className="font-display mt-3 text-5xl font-bold tracking-tight sm:text-7xl">
-            BZCOYN <span className="text-[#1E7BFF]">AI</span>
-          </h1>
-          <p className="mt-4 max-w-md text-sm text-[#9aa4b2] sm:text-base">
-            Your MT5 broker. Real positions and balance. AI direction with a hard code risk gate.
-          </p>
-          <div className="mt-8 flex w-full max-w-sm flex-col items-center gap-3">
-            <button type="button" onClick={() => setView("connect")} className="btn-primary flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl px-6 text-base">
-              Connect broker <ArrowRight className="h-4 w-4" />
-            </button>
-            <button
-              type="button" onClick={() => { setIsDemo(true); setView("live"); }}
-              className="min-h-11 text-xs font-medium text-[#8c96a5] underline decoration-white/20 underline-offset-4 hover:text-white"
-            >
-              Skip to look around (demo view · no orders)
-            </button>
-          </div>
-          <div className="mt-8"><ModelLogos models={models} /></div>
-        </main>
-        <footer className="relative z-10 text-center text-[11px] text-[#667080]">
-          Trading involves risk. Status comes only from your broker.
-        </footer>
-      </div>
-    );
-  }
+  if (!unlocked) return <ConnectScreen onUnlocked={handleUnlocked} checkingSession={checkingSession} />;
 
   return (
-    <div className="shell-grid relative min-h-100dvh">
-      <ConnectScreen
-        models={models}
-        onConnected={handleConnected}
-        onSkipDemo={() => { setIsDemo(true); setView("live"); }}
-        onBack={() => setView("intro")}
-      />
-    </div>
+    <TickwirePanel
+      snapshot={snapshot}
+      fresh={fresh}
+      syncing={syncing}
+      dataError={dataError}
+      onRefresh={handleRefresh}
+      onBotChange={handleBotChange}
+      onLocked={lockDevice}
+    />
   );
 }
