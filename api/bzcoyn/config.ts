@@ -17,12 +17,12 @@ export const DEFAULT_SETTINGS = {
  * spread cap, market-open check, idempotency) and live-money trading stays impossible.
  */
 export const DEMO_BOT_LIMITS = {
-  maxPerSymbol: 4,
-  maxPositions: 8,
+  maxPerSymbol: 5,
+  maxPositions: 5,
   minLotMaxRiskPct: 20,     // allow broker minimum lot when its SL risk is <= 20% of equity
   riskPerTradePct: 3,       // target SL risk budget per new robot entry (% of equity)
   maxBasketRiskPct: 40,     // aggregate open stop-loss risk cap (% of equity)
-  dailyLossPct: 35,         // daily equity loss circuit breaker for the robot
+  dailyLossPct: 100,        // disabled — robot only stops on target, stop click, or blown account
   maxDailyTrades: 400,      // high enough for active scalping; still bounded
   maxLotSize: 1.0,          // absolute lot ceiling inside the risk gate
   maxMarginUsagePct: 50,

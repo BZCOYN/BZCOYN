@@ -127,7 +127,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       } else {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: pick, useAi, target: Number(target) || 0 }),
+          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0 }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -299,16 +299,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             })}
           </div>
 
-          <label className="mt-3 flex min-h-[36px] cursor-pointer items-center justify-between rounded-xl border border-[#00F48E]/[0.12] bg-black/40 px-3 py-1.5">
-            <span className="text-[11px] text-[#a8cbb8]">AI filter <span className="text-[#6fa88b]">(optional · rules still trade)</span></span>
-            <input
-              type="checkbox"
-              checked={useAi}
-              disabled={live}
-              onChange={(e) => setOverrides((o) => ({ ...o, useAi: e.target.checked }))}
-              className="h-4 w-4 accent-[#00F48E]"
-            />
-          </label>
+
 
           <button
             type="button"
@@ -450,7 +441,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </div>
           )}
 
-          <div className="mt-2 space-y-1.5">
+          <div className="mt-2 max-h-[220px] space-y-1.5 overflow-y-auto pr-1">
             {positions.map((p: DeskPosition) => {
               const sell = p.side === "sell";
               const pnlCls = p.netProfit > 0 ? "text-[#00F48E]" : p.netProfit < 0 ? "text-[#ff5d6d]" : "text-white";
@@ -495,7 +486,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           {shownLogs.length === 0 ? (
             <p className="mt-2 text-xs text-[#6fa88b]">Press Start to see live engine decisions and skip reasons here.</p>
           ) : (
-            <ul className="mt-2.5 space-y-1.5">
+            <ul className="mt-2.5 max-h-[260px] space-y-1.5 overflow-y-auto pr-1">
               {shownLogs.map((l, i) => (
                 <li key={`${l.at}-${i}`} className="flex gap-2.5 rounded-lg bg-black/40 px-2.5 py-2 text-[11px] leading-snug">
                   <span className="font-mono-num shrink-0 text-[10px] text-[#5d806e]">{new Date(l.at).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>

@@ -92,7 +92,7 @@ export async function startBot(symbols: TickwireBase[], useAi: boolean, target =
     const wasRunning = bot.running;
     if (!wasRunning || !bot.baselineEquity) bot.baselineEquity = v.info?.equity ?? null;
     bot.symbols = cleanSymbols;
-    bot.useAi = useAi;
+    bot.useAi = true; // AI filter always on
     bot.running = true;
     bot.startedAt = bot.startedAt && wasRunning ? bot.startedAt : new Date().toISOString();
     bot.target = Number.isFinite(Number(target)) && Number(target) > 0 ? Number(target) : 0;
@@ -458,7 +458,10 @@ export async function tick() {
       if (floating >= bot.target || (todayNet !== null && todayNet >= bot.target)) {
         bot.targetHit = true;
         const hitVal = Math.max(floating, todayNet ?? -Infinity);
-        await stopBot(`Daily target hit: +${hitVal.toFixed(2)} reached (target ${bot.target}). Robot stopped — set a new target and press Start to trade again.`);
+        for (const pos of managedPositions) {
+          await closeTickwirePosition(pos.id, `target-hit-${pos.id}-${Math.floor(now / 60_000)}`).catch(() => undefined);
+        }
+        await stopBot(`Target hit: +${hitVal.toFixed(2)} reached (target ${bot.target}). All open trades closed. Set a new target and press Start to trade again.`);
         return;
       }
     }
@@ -482,6 +485,8 @@ export async function tick() {
         if (m.quote?.marketOpen === false) { bot.status[base] = "Market closed"; continue; }
         if (!m.quote || m.quote.stale) { bot.status[base] = "Paused · stale quote"; continue; }
 
+        const openManaged = positions.filter((p) => baseOfBrokerSymbol(p.symbol) !== null).length;
+        if (openManaged >= DEMO_BOT_LIMITS.maxPositions) { bot.status[base] = `${openManaged} open · max 5 · managing`; continue; }
         const openHere = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base).length;
         if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = `${openHere} open · managing`; continue; }
 
