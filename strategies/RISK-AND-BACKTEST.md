@@ -1,23 +1,17 @@
-# Why it was not trading
+# Risk and backtest — Eagle Way scalper
 
-The vote was real. The entry was not. A trade needed a weight of 8 and a sweep of a 14-bar extreme on the last candle. That combination almost never prints, so the log kept updating and no order was sent.
+Authoritative code: `api/bzcoyn/eagleScalp.ts` and `api/bzcoyn/tickwireTrading.ts`.
 
-## What sends an order now
+## Position sizing and hard caps
+- One order per signal candle (`ew-<base>-<candleTimeMs>` idempotency key), sent sequentially — never five parallel legs.
+- Lot = risk-budget size (`1%` of equity SL risk) rounded down to broker step, hard-capped at `0.01` (`DEMO_BOT_LIMITS.maxLotSize`). Broker minimum lot is allowed only if its SL risk ≤ `1.5%` of equity.
+- Max 1 position per symbol, max 2 open positions total, max 16 new trades/day.
+- Mandatory SL and TP on every order. SL sits beyond the rectangle (never inside it); TP = 1.5R capped before the next opposing rectangle (≥1.2R room required).
+- Spread cap, stale-quote block, market-open check, chase guard (>0.8 ATR move from signal close skips), and high-impact news blackout (30m before – 15m after; fail-safe block if calendar unavailable).
+- Daily loss stop 3% latches OFF until next Johannesburg midnight (survives refresh and server restart). Daily profit target closes bot positions and stops.
 
-- One side leads by more than 1 and has a weight of 4 or more.
-- The higher-timeframe trend agrees or is unknown.
-- Then any of these: a sweep in the last three candles, an Eagle Way zone, or the last candle closing in the voted direction.
+## Position management
+Bot-comment positions only (manual trades are never modified or closed): missing SL/TP repair, break-even at +0.75R, ATR trail above +1R that never loosens SL, stalled time exit and 40-minute hard max hold.
 
-## Risk rules that still apply
-
-These did not change. They are what stops a bad fill, not what stops every fill.
-
-- Lot is 0.02. Five orders at the same price, same stop, same target.
-- Stop sits beyond the sweep wick or the recent swing, at least 1.5 on gold and 40 on bitcoin, and at least 4 times the spread.
-- Max 5 open orders.
-- Daily target closes everything and stops the robot.
-- A stale quote or a closed market sends nothing.
-
-## Backtest note
-
-A full backtest needs the broker candle history. The live log is the check: if it says Buying or Selling, the order is being sent. If it says side ready and then nothing, the plan was rejected and the reason is in that line.
+## Backtest
+Desk backtest (`POST /api/desk/backtest`) uses `runEagleScalpBacktest` on **real closed broker candles** with spread costs and SL-first bar ordering, never marketing/simulated numbers. Unit tests in `tests/eagle-scalp.test.ts` verify respect/disrespect/retest geometry, wick-only rejection, bias filtering, next-zone room cap, risk sizing, trailing invariants, daily lock persistence and deterministic simulation.

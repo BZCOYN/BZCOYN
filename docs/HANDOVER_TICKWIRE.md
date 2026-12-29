@@ -67,9 +67,18 @@ Status/health, quotes, 1m candles, rejections (no SL, EURUSD, lot > cap, SL wron
 - The spinning 3D coin was removed from the connect/robot page.
 
 ## Update: sniper entries, BTC spread, order comment (Dec 2026)
+
 - Robot signal order: `detectSniper` (M1 pullback to EMA21 + engulfing/rejection wick, M5 EMA20 trend filter, structural SL beyond the pullback wick + 0.15 ATR, capped at 2 ATR) → fallback `detectSetup` (M5 EMA50/200 trend + M1 EMA20 pullback). `detectScalp` (momentum) is kept in code but no longer used.
 - `planTrade(..., { stop })` uses the structural stop when given; TP = stop distance × `tpStopMult`.
 - Protection loop: any XAUUSD/BTCUSD position missing SL **or** TP gets the missing one(s); existing values are kept.
 - Spread limits: `SPREAD_LIMIT_POINTS` in `api/bzcoyn/config.ts` (BTCUSD 2500 points); gold uses the global `maxSpreadPoints` (35).
 - Order comment: `ORDER_COMMENT = "BZCOYN 1.0"`; old robot trades with `bzcoyn-bot` are still recognised for time exits.
 - UI: open positions list scrolls (max-h-72).
+
+
+## Update: pure Eagle Way scalper + clean 3D desk (29 Dec 2026)
+- Replaced the previous `tickwireBot` execution core (which placed 5 × 0.05 = 0.25 lots in parallel per signal, forced `bot.useAi = true` LLM veto, disabled robot daily loss/trade limits via `DEMO_BOT_LIMITS` and `bot_restrictions`, modified SL/TP on non-bot manual positions, and referenced nonexistent `TwPosition.openTime` causing `tsc -b` failure) with `eagleScalp.ts` + a rewritten sequential scalper. All 49 unit tests and `tsc -b` pass; production build (`dist/boot.js`, `dist/public`) verified standalone without `node_modules` or MySQL.
+- Added USDJPY (`EAGLE_ROBOT_BASES = XAUUSD, BTCUSD, USDJPY`); removed indices from auto-trading and desk pair buttons. Fixed index floor check `startsWith("US")` that would have treated USDJPY like US100 (8.0 JPY floor) — explicit per-base floor map now.
+- Fixed Tickwire `TwCandle.spread` unit bug in the robot: broker candle spread is integer points and is now multiplied by `spec.point` into price units (previously used raw, which would distort ATR/stop comparisons if 20 points were read as 20 dollars).
+- Candle history fetch concurrency capped at 3 in `tw.candles` (Tickwire 429s above 5 concurrent per account); added timeframes `15m, 30m, 4h, 1d` (`TwTimeframe`) to support D1/H4/H1/M15/M5/M1 analysis.
+- Legacy fxapis `engine.ts` modules are untouched for `/admin`, but home desk only calls Tickwire routes. Robot starts stopped on fresh install and never auto-starts on browser refresh.
