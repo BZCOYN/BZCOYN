@@ -9,7 +9,7 @@
  * - Optional AI is a filter only and never blocks the loop for long. Non-blocking KV keeps Start fast.
  */
 import { atrSeries, detectSetup, ema, groupM5, type Candle, type SetupCandidate } from "./indicators";
-import { allVotes, voteLine } from "./strategyVotes";
+import { allVotes, smtSide, voteLine } from "./strategyVotes";
 import { getKv, setKv, logAudit } from "./store";
 import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
 import {
@@ -328,6 +328,40 @@ function swept(candles: Candle[], side: "buy" | "sell"): boolean {
  * Against the higher-timeframe bias              -40
  * A trade needs 50 or more. One idea alone is not enough.
  */
+
+
+function monitorLine(vote: string): string {
+  const m = vote.match(/^(\d+) up, (\d+) down/);
+  if (!m) return "Watching";
+  const up = Number(m[1]), down = Number(m[2]);
+  if (up === down) return `Split · ${up} up, ${down} down`;
+  const side = up > down ? "BUY" : "SELL";
+  const lead = Math.max(up, down), other = Math.min(up, down);
+  return lead >= 8 ? `${side} setup forming · ${lead} ${side === "BUY" ? "up" : "down"}, ${other} ${side === "BUY" ? "down" : "up"}` : `Leaning ${side} · ${up} up, ${down} down`;
+}
+
+let smtCache: { at: number; line: string } | null = null;
+async function withSmt(vote: string): Promise<string> {
+  const now = Date.now();
+  if (smtCache && now - smtCache.at < 60_000) return smtCache.line ? `${vote} · SMT ${smtCache.line}` : vote;
+  try {
+    const id = tickwireConfig().accountId;
+    const names = await tw.symbols(id, 6_000);
+    const find = (base: string) => names.find((s) => s.toUpperCase().startsWith(base)) || null;
+    const aName = find("US100") || find("NAS100"), bName = find("US30") || find("US500");
+    if (!aName || !bName) { smtCache = { at: now, line: "" }; return vote; }
+    const [a, b] = await Promise.all([
+      tw.candles(id, aName, "15m", 40, 6_000),
+      tw.candles(id, bName, "15m", 40, 6_000),
+    ]);
+    const side = smtSide(a.map(toC), b.map(toC));
+    smtCache = { at: now, line: side || "" };
+    return side ? `${vote} · SMT ${side}` : vote;
+  } catch {
+    smtCache = { at: now, line: "" };
+    return vote;
+  }
+}
 
 /** Vote line for the activity log. Counts every PDF strategy. */
 export function strategyVote(c1: Candle[], c5: Candle[], htf: Candle[] = []): string {
@@ -678,12 +712,14 @@ export async function tick() {
         const htf = r1h.length >= 20 ? r1h : r15;
 
         const cand = chooseSignal(c1, c5, htf);
+        const vote = await withSmt(strategyVote(c1, c5, htf));
         if (!cand) {
-          const vote = strategyVote(c1, c5, htf);
-          bot.status[base] = vote;
+          const short = monitorLine(vote);
+          bot.status[base] = short;
           if (bot.lastSkipNote[base] !== vote) { bot.lastSkipNote[base] = vote; addLog({ kind: "skip", symbol: m.symbol, text: vote }); }
           continue;
         }
+        bot.status[base] = `${cand.direction.toUpperCase()} entry ready`;
         if (bot.lastCandle[base] === cand.candleTimeMs) {
           bot.status[base] = `${openHere > 0 ? `${openHere} open · ` : ""}Analysing ${m.symbol}`;
           continue;

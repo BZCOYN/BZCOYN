@@ -107,6 +107,14 @@ export function allVotes(c1: Candle[], c5: Candle[], htf: Candle[]): Vote[] {
   return out;
 }
 
+/** SMT: two correlated indexes disagree. The one that fails to make the new high/low is the side. */
+export function smtSide(a: Candle[], b: Candle[]): Side | null {
+  if (a.length < 16 || b.length < 16) return null;
+  const sa = structure(a), sb = structure(b);
+  if (sa && sb && sa !== sb) return sa === "buy" ? "sell" : "buy";
+  return null;
+}
+
 export function voteLine(votes: Vote[]): string {
   const up = votes.filter((v) => v.side === "buy").length;
   const down = votes.filter((v) => v.side === "sell").length;

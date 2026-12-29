@@ -445,6 +445,36 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         </section>
 
 
+
+        <section className="panel mt-3 rounded-3xl p-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-base font-semibold text-white">Monitor</h2>
+            <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{live ? "Live" : "Idle"}</span>
+          </div>
+          <div className="mt-2 space-y-1.5">
+            {PAIRS.map((base) => {
+              const line = bot?.status?.[base] || (live ? "Watching" : "Stopped");
+              const sell = /sell|down/i.test(line);
+              const buy = /buy|up/i.test(line) && !sell;
+              return (
+                <div key={base} className="flex items-start justify-between gap-2 rounded-xl border border-white/10 bg-black/40 px-3 py-2">
+                  <span className="font-mono-num text-[11px] font-bold text-white">{base}</span>
+                  <span className={`text-right text-[11px] leading-snug ${sell ? "text-[#ff5d6d]" : buy ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{line}</span>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-2 max-h-36 space-y-1 overflow-y-auto pr-1">
+            {logs.filter((l) => l.kind === "skip" || l.kind === "info").slice(0, 12).map((l, i) => (
+              <p key={`${l.at}-${i}`} className="rounded-lg bg-black/40 px-2.5 py-1.5 text-[11px] leading-snug text-[#8fb3a0]">
+                <span className="font-mono-num text-[#6fa88b]">{new Date(l.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} </span>
+                {l.symbol ? `${l.symbol} · ` : ""}{l.text}
+              </p>
+            ))}
+            {!logs.filter((l) => l.kind === "skip" || l.kind === "info").length && <p className="px-1 py-2 text-[11px] text-[#6fa88b]">Waiting for the first read.</p>}
+          </div>
+        </section>
+
         {/* Live trades */}
         <section className="panel mt-3 rounded-3xl p-4">
           <div className="flex items-center justify-between">
@@ -459,7 +489,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                   ? "Robot is live and looking for entries. Filled positions appear here straight from MT5."
                   : "No open trades. Press Start robot — analysis begins immediately."}
               </p>
-              {live && lastSkip && <p className="mt-2 rounded-lg bg-black/50 px-2.5 py-2 text-left text-[11px] leading-relaxed text-[#8fb3a0]">Latest note: {lastSkip.text}</p>}
             </div>
           )}
 
