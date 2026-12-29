@@ -1,290 +1,504 @@
-/**
- * BZCOYN ⇄ Tickwire demo execution. Every order passes the SAME code risk gate
- * (`evaluateRiskGate`) the fxapis path uses, plus Tickwire-specific hard stops:
- * demo-only (terminal-reported ACCOUNT_TRADE_MODE_DEMO), expected login/server,
- * XAUUSD/BTCUSD only, mandatory stop loss, emergency stop. There is no switch
- * that enables live-money trading through Tickwire.
- *
- * Robot orders (source === "engine") use DEMO_BOT_LIMITS and do not inherit the
- * stored 0.01 lot cap, 40-trade daily limit, or 25% daily-loss stop.
- */
-import type { SettingsDTO, Provider } from "../../contracts/bzcoyn";
-import { callModel, getOpenRouterKey, parseJsonFromText, providerKeyConfigured } from "./ai";
-import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS, ORDER_COMMENT, SPREAD_LIMIT_POINTS, isBrokerSessionOpen } from "./config";
-import { evaluateRiskGate } from "./risk";
-import type { FxPosition, FxQuote, FxSymbolSpec } from "./fxapis";
-import { emergencyMemoryOverride, getKv, getModelRolesSafe, getSettings, logAudit, setKv } from "./store";
-import { johannesburgDayStartIso, RegimeSchema } from "./policy";
+import crypto from "node:crypto";
+import type { Context } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { config } from "../lib/env";
+import { getSettings, setKv, getKv, logAudit } from "../bzcoyn/store";
+import { getSessionUser } from "../bzcoyn/auth";
+import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
+import { computeFloatingProfit, getTickwireBotState } from "../bzcoyn/tickwireBot";
+import { computeMetrics, currentDealStats, memoryTradeStats, recordMemoryDeal, recordMemoryTradeClose } from "../bzcoyn/metrics";
 import {
-  tw, tickwireConfig, tickwireConfigured, TickwireError, resolveBrokerSymbol, baseOfBrokerSymbol, TW_SUCCESS_CODES,
-  keyKind, tickwireVarPresence, EventDeduper, verifyTickwireSignature,
-  type TwAccountInfo, type TwPosition, type TwPrice, type TwSpec, type TwHealth, type TickwireBase,
+  AI_MODELS,
+  tw,
+  twConfigured,
+  type TwAccount,
+  type TwOrderResult,
+  type TwPosition,
+  type TwSymbolInfo,
+  type TwTick,
+  type TwCandle,
 } from "./tickwire";
+import { evaluateRiskGate, type AccountInfo, type FxQuote, type SymbolSpec } from "./risk";
+import { DEMO_BOT_LIMITS } from "./config";
+import type { SettingsMap } from "../db/schema";
+import { parseSymbolList } from "./symbols";
+
+const WEBHOOK_COOKIE = "bzcoyn_tw_hook";
+const WEBHOOK_TTL_SEC = 60 * 15;
+
+export function webhookCookieValue(): string | null {
+  const secret = process.env.TICKWIRE_WEBHOOK_SECRET || config.sessionSecret;
+  if (!secret) return null;
+  return crypto.createHmac("sha256", secret).update("bzcoyn-tickwire-webhook-v1").digest("hex");
+}
+
+export function verifyWebhookSignature(rawBody: string, signature: string | undefined): boolean {
+  const secret = process.env.TICKWIRE_WEBHOOK_SECRET;
+  if (!secret || !signature) return false;
+  const expected = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+  const a = Buffer.from(expected);
+  const b = Buffer.from(signature.replace(/^sha256=/, ""));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function setWebhookCookie(c: Context) {
+  const val = webhookCookieValue();
+  if (!val) return;
+  setCookie(c, WEBHOOK_COOKIE, val, { httpOnly: true, sameSite: "Lax", secure: config.isProd, path: "/", maxAge: WEBHOOK_TTL_SEC });
+}
+
+export function clearWebhookCookie(c: Context) {
+  deleteCookie(c, WEBHOOK_COOKIE, { path: "/" });
+}
+
+const botInflight = new Map<string, Promise<unknown>>();
+const recentOrders = new Map<string, { key: string; at: number; result: TwOrderResult }>();
+const seenWebhookEvents = new Map<string, number>();
+const twMonitor = { lastTickAt: 0, lastAccountAt: 0, ticks: 0, errors: 0, lastError: "" };
+
+export function markTickwireActivity(kind: "tick" | "account" | "error", err?: string) {
+  if (kind === "tick") { twMonitor.lastTickAt = Date.now(); twMonitor.ticks++; }
+  if (kind === "account") twMonitor.lastAccountAt = Date.now();
+  if (kind === "error") { twMonitor.errors++; twMonitor.lastError = err || "error"; }
+}
 
 export interface DemoVerification {
-  ok: boolean; reasons: string[];
-  isDemo: boolean | null; loginMatches: boolean | null; serverMatches: boolean | null;
-  connected: boolean | null; tradeAllowed: boolean | null; investorMode: boolean | null;
-  info: TwAccountInfo | null; health: TwHealth | null; state: string | null; connectionStatus: string | null;
+  ok: boolean;
+  reason?: string;
+  login?: number;
+  server?: string;
+  tradeMode?: string;
+  currency?: string;
+  leverage?: number;
+  marginFree?: number;
+  equity?: number;
+  balance?: number;
+  company?: string;
+  name?: string;
+  account?: TwAccount;
+  verifiedAt: number;
 }
 
-/** Verify the configured Tickwire account is the expected DEMO account and is connected. */
 export async function verifyDemoAccount(): Promise<DemoVerification> {
-  const c = tickwireConfig(); const reasons: string[] = [];
-  const out: DemoVerification = { ok: false, reasons, isDemo: null, loginMatches: null, serverMatches: null, connected: null, tradeAllowed: null, investorMode: null, info: null, health: null, state: null, connectionStatus: null };
-  if (!tickwireConfigured()) { reasons.push("TICKWIRE_API_KEY and TICKWIRE_ACCOUNT_ID must be set."); return out; }
-  if (!c.expectedLogin) reasons.push("TICKWIRE_EXPECTED_LOGIN is not set.");
-  if (!c.expectedServer) reasons.push("TICKWIRE_EXPECTED_SERVER is not set.");
-  const acc = await tw.account(c.accountId);
-  out.state = acc.state; out.connectionStatus = acc.connectionStatus;
-  out.health = await tw.health(c.accountId);
-  out.connected = out.health.connected === true && acc.connectionStatus === "CONNECTED";
-  if (!out.connected) reasons.push(`Tickwire terminal is not connected (state ${acc.state}, ${acc.connectionStatus}, health ${out.health.status}).`);
-  try { out.info = await tw.info(c.accountId); } catch (e) { reasons.push(`Account information unavailable: ${e instanceof Error ? e.message : "error"}`); }
-  const info = out.info;
-  if (info) {
-    out.isDemo = info.type === "ACCOUNT_TRADE_MODE_DEMO";
-    if (!out.isDemo) reasons.push(`Account is not a demo account (terminal reports ${info.type || "unknown"}). BZCOYN never trades live money through Tickwire.`);
-    out.loginMatches = c.expectedLogin ? String(info.login) === c.expectedLogin : null;
-    if (out.loginMatches === false) reasons.push("Account login does not match TICKWIRE_EXPECTED_LOGIN.");
-    const server = info.server || acc.server || "";
-    out.serverMatches = c.expectedServer ? server.toLowerCase() === c.expectedServer.toLowerCase() : null;
-    if (out.serverMatches === false) reasons.push("Account server does not match TICKWIRE_EXPECTED_SERVER.");
-    out.tradeAllowed = info.tradeAllowed; out.investorMode = info.investorMode ?? null;
-    if (!info.tradeAllowed) reasons.push("Broker reports trading is not allowed on this login.");
-    if (info.investorMode) reasons.push("Connected with the investor (read-only) password; trading is impossible.");
+  if (!twConfigured()) return { ok: false, reason: "Tickwire is not configured on this server", verifiedAt: Date.now() };
+  const expectedLogin = Number(process.env.TICKWIRE_MT5_LOGIN || 0) || undefined;
+  const expectedServer = (process.env.TICKWIRE_MT5_SERVER || "").trim();
+  const t0 = Date.now();
+  const [accR, healthR, infoR] = await Promise.allSettled([
+    tw.account(6_500) as Promise<TwAccount>,
+    tw.health(6_500) as Promise<Record<string, unknown>>,
+    expectedLogin || expectedServer
+      ? (tw.info(6_500) as Promise<{ login?: number; server?: string }>)
+      : Promise.resolve(null),
+  ]);
+  if (accR.status === "rejected") {
+    return { ok: false, reason: `Tickwire account read failed: ${String(accR.reason?.message || accR.reason)}`, verifiedAt: Date.now() };
   }
-  out.ok = reasons.length === 0;
-  return out;
+  const account = accR.value;
+  const login = Number(account.login || infoR.status === "fulfilled" ? (infoR.value?.login || account.login) : account.login) || undefined;
+  const server = String(account.server || (infoR.status === "fulfilled" ? infoR.value?.server : "") || "");
+  const tradeMode = String(account.tradeMode || account.trade_mode || "");
+  const base: DemoVerification = {
+    ok: false,
+    login,
+    server,
+    tradeMode,
+    currency: account.currency,
+    leverage: account.leverage,
+    marginFree: account.marginFree ?? account.margin_free,
+    equity: account.equity,
+    balance: account.balance,
+    company: account.company,
+    name: account.name,
+    account,
+    verifiedAt: Date.now(),
+  };
+  if (tradeMode && tradeMode !== "ACCOUNT_TRADE_MODE_DEMO") {
+    return { ...base, reason: `Refusing non-demo MT5 account (${tradeMode}). Only demo accounts can trade.` };
+  }
+  if (expectedLogin && Number(login) !== expectedLogin) {
+    return { ...base, reason: `Connected MT5 login ${login} does not match configured demo #${expectedLogin}` };
+  }
+  if (expectedServer && server && server.toLowerCase() !== expectedServer.toLowerCase()) {
+    return { ...base, reason: `Connected MT5 server ${server} does not match configured ${expectedServer}` };
+  }
+  const health = healthR.status === "fulfilled" ? healthR.value : null;
+  if (health && health.connected === false) {
+    return { ...base, reason: "MT5 terminal is disconnected from the broker" };
+  }
+  if (account.connected === false) {
+    return { ...base, reason: "MT5 account is disconnected" };
+  }
+  const tradeAllowed = account.tradeAllowed ?? account.trade_allowed;
+  if (tradeAllowed === false) {
+    return { ...base, reason: "Trading is not allowed on this MT5 account (check algo trading / investor password)" };
+  }
+  if (account.investorMode === true) {
+    return { ...base, reason: "MT5 account is in investor (read-only) mode" };
+  }
+  void t0;
+  return { ...base, ok: true };
 }
 
-const symbolCache = { at: 0, list: [] as string[] };
-async function brokerSymbols(): Promise<string[]> {
-  if (Date.now() - symbolCache.at < 10 * 60_000 && symbolCache.list.length) return symbolCache.list;
-  symbolCache.list = await tw.symbols(tickwireConfig().accountId); symbolCache.at = Date.now(); return symbolCache.list;
-}
-export async function resolveAllowed(base: string): Promise<string | null> {
-  const c = tickwireConfig(); const b = base.toUpperCase();
-  if (!(c.symbols as string[]).includes(b)) return null;
-  return resolveBrokerSymbol(b, await brokerSymbols());
-}
-
-export function toFxQuote(p: TwPrice, spec: TwSpec | null, nowMs = Date.now()): FxQuote {
-  const ageMs = Math.max(0, nowMs - Date.parse(p.time));
-  const point = spec?.point || null;
-  const fresh = Number.isFinite(ageMs) && ageMs <= 120_000;
-  const sessionOpen = isBrokerSessionOpen(p.symbol, new Date(nowMs));
-  const modeOpen = spec?.tradeMode ? spec.tradeMode !== "SYMBOL_TRADE_MODE_DISABLED" : true;
-  return { symbol: p.symbol, status: "ok", bid: String(p.bid), ask: String(p.ask), spread: point ? Math.round((p.ask - p.bid) / point) : null, digits: spec?.digits ?? null, observedAt: p.time, ageMs: Number.isFinite(ageMs) ? ageMs : null, stale: !fresh || ageMs > 15_000, marketOpen: sessionOpen && modeOpen && fresh };
-}
-export function toFxPosition(p: TwPosition): FxPosition {
-  return { id: p.id, brokerPositionId: p.id, symbol: p.symbol, side: p.type === "POSITION_TYPE_SELL" ? "sell" : "buy", volume: String(p.volume), openPrice: String(p.openPrice), currentPrice: p.currentPrice == null ? null : String(p.currentPrice), stopLoss: p.stopLoss == null ? null : String(p.stopLoss), takeProfit: p.takeProfit == null ? null : String(p.takeProfit), swap: String(p.swap ?? 0), profit: String(p.profit ?? 0), openedAt: p.time, observedAt: new Date().toISOString() };
-}
-
-export async function safeSettings(): Promise<SettingsDTO> {
-  try { return await getSettings(); }
-  catch { return { ...DEFAULT_SETTINGS, symbols: [...DEFAULT_SETTINGS.symbols], liveTradingEnabled: false, emergencyStop: emergencyMemoryOverride, updatedAt: new Date().toISOString() } as SettingsDTO; }
-}
-
-export async function getMarket(base: TickwireBase) {
-  const id = tickwireConfig().accountId; const symbol = await resolveAllowed(base);
-  if (!symbol) return { base, symbol: null, quote: null, error: `${base} is not available on this broker account.` };
-  const [price, spec] = await Promise.all([tw.price(id, symbol), tw.spec(id, symbol).catch(() => null)]);
-  return { base, symbol, quote: toFxQuote(price, spec), spec };
-}
-
-export async function getManagedPositions() {
-  const all = await tw.positions(tickwireConfig().accountId);
-  return all.filter((p) => baseOfBrokerSymbol(p.symbol) !== null);
-}
-
-export interface TwOrderOutcome { ok: boolean; state: "filled" | "rejected" | "not_sent" | "unknown"; code?: string; message: string; reasons?: string[]; result?: { orderId: string | null; positionId: string | null; price: number | null; stringCode: string; numericCode: number; outcome: string | null; replayed: boolean } }
-
-const recentOrders = new Map<string, TwOrderOutcome>();
-/** Manual demo market order with mandatory SL (TP optional), through the BZCOYN risk gate. */
-export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"; volume: string; stopLoss: string; takeProfit?: string; idempotencyKey: string; source?: "manual" | "engine" }): Promise<TwOrderOutcome> {
-  const c = tickwireConfig(); const id = c.accountId;
-  const prev = recentOrders.get(p.idempotencyKey) || await getKv<TwOrderOutcome>(`tw_order:${p.idempotencyKey}`).catch(() => null);
-  if (prev) return { ...prev, message: `${prev.message} (existing idempotent order, not re-sent)` };
-  const v = await verifyDemoAccount();
-  if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
-  const symbol = await resolveAllowed(p.base);
-  if (!symbol) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "Only XAUUSD and BTCUSD (as listed in TICKWIRE_SYMBOLS) can be traded." };
-  const base = await safeSettings();
-  // Robot orders ignore the stored lot / daily-trade / daily-loss caps.
-  const s0 = p.source === "engine"
-    ? {
-        ...base,
-        lotSize: String(DEMO_BOT_LIMITS.maxLotSize),
-        maxLotSize: String(DEMO_BOT_LIMITS.maxLotSize),
-        maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol,
-        maxPositions: DEMO_BOT_LIMITS.maxPositions,
-        maxDailyTrades: DEMO_BOT_LIMITS.maxDailyTrades,
-        maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct),
-        dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct),
-        maxMarginUsagePct: "80",
-        minFreeMarginPct: "10",
-      }
-    : base;
-  // Symbol-specific spread limit (BTCUSD points are far larger than gold's).
-  const s = SPREAD_LIMIT_POINTS[p.base.toUpperCase()] != null ? { ...s0, maxSpreadPoints: Math.max(s0.maxSpreadPoints, SPREAD_LIMIT_POINTS[p.base.toUpperCase()]) } : s0;
-  const [price, spec, positionsRaw] = await Promise.all([tw.price(id, symbol), tw.spec(id, symbol), tw.positions(id)]);
-  const quote = toFxQuote(price, spec), positions = positionsRaw.map(toFxPosition), info = v.info!;
-  const vol = Number(p.volume), sl = Number(p.stopLoss), entry = p.side === "buy" ? price.ask : price.bid;
-  // Today's realized P&L and new-trade count (Johannesburg day, same as the existing daily lock).
-  let todayNew = 0, todayRealized = 0, dealsOk = true;
-  try {
-    const deals = await tw.deals(id, johannesburgDayStartIso(), new Date(Date.now() + 60_000).toISOString());
-    for (const d of deals) {
-      if (d.entryType === "DEAL_ENTRY_IN" && (d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL")) todayNew += 1;
-      if (d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL") todayRealized += (d.profit || 0) + (d.commission || 0) + (d.swap || 0);
-    }
-  } catch { dealsOk = false; }
-  // Worst-case loss in account currency from the broker's own tick value.
-  const tickValue = price.lossTickValue ?? null;
-  const worst = tickValue && spec.tickSize ? (Math.abs(entry - sl) / spec.tickSize) * tickValue * vol : null;
-  const basket = positionsRaw.reduce((sum, q) => { if (q.stopLoss == null || !tickValue || baseOfBrokerSymbol(q.symbol) !== baseOfBrokerSymbol(symbol)) return sum; return sum + (Math.abs((q.currentPrice ?? q.openPrice) - q.stopLoss) / spec.tickSize) * tickValue * q.volume; }, 0);
-  let marginNeed: number | null = null;
-  try { marginNeed = (await tw.margin(id, { type: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, openPrice: entry })).margin ?? null; } catch { marginNeed = null; }
-  const fxSpec: FxSymbolSpec = { name: symbol, description: "", digits: spec.digits, contractSize: spec.contractSize, volumeMin: spec.minVolume, volumeMax: spec.maxVolume, volumeStep: spec.volumeStep, tradable: true, currencyBase: "", currencyProfit: "" };
-  const risk = evaluateRiskGate({
-    settings: s, environment: "demo", engineSource: p.source || "manual", engineRunning: true, aiReady: true, emergencyStop: s.emergencyStop || emergencyMemoryOverride,
-    dailyHalted: false, todayNewTrades: todayNew, startEquity: info.equity - todayRealized, currentEquity: info.equity,
-    openPositions: positions, quote, symbolSpec: fxSpec, symbol, side: p.side, volume: p.volume, stopLoss: p.stopLoss, takeProfit: p.takeProfit,
-    newsEvents: [], margin: String(info.margin), freeMargin: String(info.freeMargin), estimatedOrderMargin: marginNeed, worstCaseOrderLoss: worst, basketWorstCaseLoss: basket,
+export function verifyDemoAccountCached(ttlMs = 10_000): Promise<DemoVerification> {
+  return cachedLoad("tw:verify", ttlMs, verifyDemoAccount, {
+    timeoutMs: 9_000,
+    staleForMs: 0,
+    cacheIf: (v) => v.ok,
   });
-  // Robot does not fail-safe on missing deal history or margin math — those were freezing it.
-  if (p.source !== "engine") {
-    if (!dealsOk) risk.reasons.push("Today's deal history could not be read; the daily trade and loss caps cannot be checked (fail-safe).");
-    if (marginNeed == null) risk.reasons.push("Tickwire could not calculate the margin for this order (fail-safe).");
-    if (worst == null) risk.reasons.push("Stop-loss risk could not be calculated from the broker tick value (fail-safe).");
+}
+
+export function getSpecCached(symbol: string): Promise<TwSymbolInfo> {
+  return cachedLoad(`tw:spec:${symbol}`, 5 * 60_000, () => tw.symbol(symbol, 7_000) as Promise<TwSymbolInfo>, { timeoutMs: 8_500 });
+}
+
+export function getPositionsCached(ttlMs = 2_500): Promise<TwPosition[]> {
+  return cachedLoad("tw:positions", ttlMs, () => tw.positions(7_000) as Promise<TwPosition[]>, { timeoutMs: 8_000, staleForMs: 30_000 });
+}
+
+export function getTodayDealsCached(ttlMs = 15_000) {
+  return cachedLoad("tw:deals:today", ttlMs, () => tw.dealsToday(8_000), { timeoutMs: 9_500, staleForMs: 60_000 });
+}
+
+export async function getMarket(symbol: string) {
+  const s = symbol.toUpperCase();
+  const [tick, info] = await Promise.all([
+    tw.tick(s, 7_000) as Promise<TwTick>,
+    getSpecCached(s),
+  ]);
+  const bid = Number(tick.bid || 0);
+  const ask = Number(tick.ask || 0);
+  const digits = Number(info.digits ?? tick.digits ?? (s.startsWith("BTC") ? 2 : 3));
+  const point = Number(info.point || Math.pow(10, -digits));
+  const rawPrice = Number(tick.time || 0) * 1000;
+  return {
+    symbol: s,
+    bid,
+    ask,
+    last: Number(tick.last || (bid + ask) / 2),
+    spread: Math.max(0, Number(((ask - bid) / Math.max(point, 1e-9)).toFixed(1))),
+    digits,
+    point,
+    tickValue: Number(info.tickValue || info.tradeTickValue || 0),
+    contractSize: Number(info.contractSize || 100),
+    time: Number(tick.time || 0),
+    ageMs: rawPrice > 0 ? Math.max(0, Date.now() - rawPrice) : 0,
+    rawPrice,
+  };
+}
+
+export function getMarketCached(symbol: string) {
+  const s = symbol.toUpperCase();
+  return cachedLoad(`tw:market:${s}`, 2_500, () => getMarket(s), {
+    timeoutMs: 8_500,
+    staleForMs: 45_000,
+  });
+}
+
+export function toFxQuote(m: Awaited<ReturnType<typeof getMarket>>): FxQuote {
+  return {
+    symbol: m.symbol,
+    bid: m.bid,
+    ask: m.ask,
+    digits: m.digits,
+    point: m.point,
+    tickValue: m.tickValue,
+    contractSize: m.contractSize,
+    time: m.time,
+    ageMs: m.rawPrice > 0 ? Math.max(0, Date.now() - m.rawPrice) : m.ageMs,
+    stale: m.bid <= 0 || m.ask <= 0 || (m.rawPrice > 0 && m.ageMs > 20_000),
+  };
+}
+
+export async function placeTickwireOrder(input: {
+  symbol: string;
+  side: "buy" | "sell";
+  volume: number;
+  stopLoss: number;
+  takeProfit: number;
+  clientId?: string;
+  source?: "manual" | "engine" | "ai";
+  prefetched?: {
+    s0?: SettingsMap;
+    verify?: DemoVerification;
+    market?: Awaited<ReturnType<typeof getMarket>>;
+    positions?: TwPosition[];
+    spec?: SymbolSpec;
+    deals?: { profit: number; time?: string | number }[] | null;
+    info?: AccountInfo | null;
+  };
+}) {
+  const sym = input.symbol.toUpperCase();
+  const s0 = input.prefetched?.s0 || (await getSettings());
+  const verify = input.prefetched?.verify || (await verifyDemoAccountCached(12_000));
+  if (!verify.ok) throw new Error(verify.reason || "Demo MT5 account not verified");
+
+  const robot = input.source === "engine";
+  const settings: SettingsMap = robot
+    ? { ...s0, lotSize: String(DEMO_BOT_LIMITS.maxLotSize), maxLotSize: String(DEMO_BOT_LIMITS.maxLotSize) }
+    : s0;
+  const [market, positions, specRaw, deals, info] = await Promise.all([
+    input.prefetched?.market ? Promise.resolve(input.prefetched.market) : getMarketCached(sym),
+    input.prefetched?.positions ? Promise.resolve(input.prefetched.positions) : getPositionsCached(),
+    input.prefetched?.spec
+      ? Promise.resolve(input.prefetched.spec)
+      : getSpecCached(sym).then((s) => ({
+          symbol: sym,
+          digits: Number(s.digits || 3),
+          point: Number(s.point || 0.001),
+          contractSize: Number(s.contractSize || 100),
+          tickValue: Number(s.tickValue || s.tradeTickValue || 0),
+          tickSize: Number(s.tickSize || s.tradeTickSize || s.point || 0.001),
+          volumeMin: Number(s.volumeMin || 0.01),
+          volumeMax: Number(s.volumeMax || 100),
+          volumeStep: Number(s.volumeStep || 0.01),
+          stopsLevel: Number(s.stopsLevel || 0),
+          freezeLevel: Number(s.freezeLevel || 0),
+          tradeMode: s.tradeMode,
+        } as SymbolSpec)),
+    input.prefetched?.deals !== undefined
+      ? Promise.resolve(input.prefetched.deals)
+      : getTodayDealsCached(15_000)
+          .then((d) => d as { profit: number; time?: string | number }[])
+          .catch(() => null),
+    input.prefetched?.info !== undefined
+      ? Promise.resolve(input.prefetched.info)
+      : Promise.resolve(verify.account ? {
+          login: verify.login,
+          server: verify.server,
+          balance: Number(verify.account.balance || 0),
+          equity: Number(verify.account.equity || 0),
+          margin: Number(verify.account.margin || 0),
+          marginFree: Number(verify.account.marginFree ?? verify.account.margin_free ?? 0),
+          leverage: Number(verify.account.leverage || 100),
+          currency: verify.account.currency || "USD",
+          tradeMode: verify.tradeMode || "ACCOUNT_TRADE_MODE_DEMO",
+        } as AccountInfo : null),
+  ]);
+
+  const quote = toFxQuote(market);
+  const volume = Number(input.volume);
+  if (!Number.isFinite(volume) || volume <= 0) throw new Error("Volume must be positive");
+  if (!Number.isFinite(input.stopLoss) || !Number.isFinite(input.takeProfit) || input.stopLoss <= 0 || input.takeProfit <= 0) {
+    throw new Error("Stop loss and take profit are required on every order");
   }
-  if (spec.volumeStep && Math.abs(vol / spec.volumeStep - Math.round(vol / spec.volumeStep)) > 1e-6) risk.reasons.push(`Volume must be a multiple of ${spec.volumeStep}.`);
-  const reasons = [...new Set(risk.reasons)];
-  if (reasons.length) return { ok: false, state: "not_sent", code: "RISK_BLOCKED", message: reasons.join(" "), reasons };
-  const body: Record<string, unknown> = { actionType: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, stopLoss: Number(sl.toFixed(spec.digits)), comment: ORDER_COMMENT };
-  if (p.takeProfit) body.takeProfit = Number(Number(p.takeProfit).toFixed(spec.digits));
-  let out: TwOrderOutcome;
+
+  const entry = input.side === "buy" ? quote.ask : quote.bid;
+  let marginRequired = 0;
   try {
-    const r = await tw.trade(id, body, p.idempotencyKey, p.source === "engine" ? "BZCOYN robot demo order" : "BZCOYN manual demo order");
-    const okCode = TW_SUCCESS_CODES.has(r.numericCode) && r.outcome !== "rejected" && r.outcome !== "unknown";
-    out = { ok: okCode, state: r.outcome === "unknown" ? "unknown" : okCode ? "filled" : "rejected", code: r.stringCode, message: r.outcome === "unknown" ? "Order outcome unknown — check positions before retrying; do not resend with a new key." : r.message,
-      result: { orderId: r.orderId ?? null, positionId: r.positionId ?? null, price: r.price ?? null, stringCode: r.stringCode, numericCode: r.numericCode, outcome: r.outcome ?? null, replayed: Boolean(r.replayed) } };
-  } catch (e) {
-    const te = e instanceof TickwireError ? e : null;
-    out = { ok: false, state: te && te.status >= 500 ? "unknown" : "rejected", code: te?.code || "ERROR", message: te ? te.message : "Unexpected order error — check positions before retrying." };
+    const m = await tw.calculateMargin(sym, input.side === "buy" ? 0 : 1, volume, entry, 5_000) as { margin?: number };
+    marginRequired = Number(m.margin || 0);
+  } catch {
+    marginRequired = (volume * specRaw.contractSize * entry) / Math.max(info?.leverage || 100, 1);
   }
-  recentOrders.set(p.idempotencyKey, out); if (recentOrders.size > 500) recentOrders.delete(recentOrders.keys().next().value as string);
-  await setKv(`tw_order:${p.idempotencyKey}`, out).catch(() => undefined);
-  await logAudit("session", "tickwire_order", `${p.side} ${p.volume} ${symbol} SL ${p.stopLoss} TP ${p.takeProfit || "-"} → ${out.state} ${out.code || ""}`);
-  return out;
+
+  let closedTodayProfit = 0;
+  let todayTrades = 0;
+  if (deals) {
+    for (const d of deals) {
+      closedTodayProfit += Number(d.profit || 0);
+      todayTrades++;
+    }
+  } else if (robot) {
+    const mem = memoryTradeStats();
+    closedTodayProfit = mem.todayClosedProfit;
+    todayTrades = mem.todayTrades;
+  }
+
+  const botState = robot ? await getTickwireBotState().catch(() => null) : null;
+  const gate = evaluateRiskGate({
+    settings,
+    account: info || {
+      balance: Number(verify.balance || 0),
+      equity: Number(verify.equity || 0),
+      margin: 0,
+      marginFree: Number(verify.marginFree || 0),
+      leverage: Number(verify.leverage || 100),
+      currency: verify.currency || "USD",
+      tradeMode: "ACCOUNT_TRADE_MODE_DEMO",
+    },
+    symbol: specRaw,
+    quote,
+    positions: positions.map((p) => ({
+      symbol: String(p.symbol).toUpperCase(),
+      volume: Number(p.volume || 0),
+      profit: computeFloatingProfit(p, quote.bid, quote.ask, specRaw),
+    })),
+    closedTodayProfit: closedTodayProfit + (robot ? 0 : 0),
+    todayTrades,
+    volume,
+    marginRequired,
+    side: input.side,
+    entryPrice: entry,
+    stopLoss: input.stopLoss,
+    takeProfit: input.takeProfit,
+    robotActive: robot ? Boolean(botState?.running) : undefined,
+    dailyTargetReached: robot ? Boolean(botState?.targetHit) : undefined,
+  });
+  if (!gate.ok) throw new Error(gate.reasons.join("; "));
+
+  // Extra guardrails for the robot outside normal market hours or when quote is stale
+  if (quote.stale) throw new Error("Quote is stale — refusing to open blind");
+  const slDist = Math.abs(entry - input.stopLoss);
+  const tpDist = Math.abs(input.takeProfit - entry);
+  if (slDist < specRaw.stopsLevel * specRaw.point || tpDist < specRaw.stopsLevel * specRaw.point) {
+    throw new Error(`SL/TP closer than broker minimum distance (${specRaw.stopsLevel} points)`);
+  }
+
+  const clientKey = (input.clientId || crypto.randomUUID()).slice(0, 80);
+  const existing = recentOrders.get(clientKey);
+  if (existing && Date.now() - existing.at < 60_000) return { ...existing.result, deduplicated: true };
+
+  const order = {
+    symbol: sym,
+    type: input.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL",
+    volume,
+    price: Number(entry.toFixed(specRaw.digits)),
+    sl: Number(input.stopLoss.toFixed(specRaw.digits)),
+    tp: Number(input.takeProfit.toFixed(specRaw.digits)),
+    deviation: 30,
+    comment: input.source === "engine" ? "BZCOYN-HF" : "BZCOYN",
+  };
+
+  const result = (await tw.trade(order, clientKey)) as TwOrderResult;
+  const ok = result.retcode === 10009 || result.retcode === 10008 || result.ok === true;
+  if (ok) {
+    recentOrders.set(clientKey, { key: clientKey, at: Date.now(), result });
+    void setKv(`tw:order:${clientKey}`, { at: Date.now(), symbol: sym, volume, result });
+    invalidateCache("tw:positions");
+    invalidateCache("tw:deals");
+    void logAudit("tw_order_placed", { symbol: sym, volume, source: input.source || "manual", retcode: result.retcode });
+  }
+  return result;
 }
 
-async function positionAction(positionId: string, body: Record<string, unknown>, key: string, reason: string): Promise<TwOrderOutcome> {
-  const c = tickwireConfig(); const v = await verifyDemoAccount();
-  if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
-  const pos = (await tw.positions(c.accountId)).find((p) => p.id === positionId);
-  if (!pos) return { ok: false, state: "not_sent", code: "POSITION_NOT_FOUND", message: "Position not found on the Tickwire account." };
-  if (!baseOfBrokerSymbol(pos.symbol)) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "BZCOYN only manages XAUUSD and BTCUSD positions." };
-  try {
-    const r = await tw.trade(c.accountId, { ...body, positionId }, key, reason);
-    const ok = TW_SUCCESS_CODES.has(r.numericCode) && r.outcome !== "rejected" && r.outcome !== "unknown";
-    await logAudit("session", "tickwire_position", `${String(body.actionType)} ${positionId} → ${r.stringCode}`);
-    return { ok, state: r.outcome === "unknown" ? "unknown" : ok ? "filled" : "rejected", code: r.stringCode, message: r.message, result: { orderId: r.orderId ?? null, positionId: r.positionId ?? null, price: r.price ?? null, stringCode: r.stringCode, numericCode: r.numericCode, outcome: r.outcome ?? null, replayed: Boolean(r.replayed) } };
-  } catch (e) { const te = e instanceof TickwireError ? e : null; return { ok: false, state: te && te.status >= 500 ? "unknown" : "rejected", code: te?.code || "ERROR", message: te ? te.message : "Unexpected error." }; }
-}
-/** Closing always reduces risk, so only demo verification and symbol checks apply. */
-export function closeTickwirePosition(positionId: string, key: string) { return positionAction(positionId, { actionType: "POSITION_CLOSE_ID" }, key, "BZCOYN close"); }
-/** SL can be moved but never removed. */
-export function modifyTickwirePosition(positionId: string, stopLoss: number, takeProfit: number | null, key: string) {
-  if (!Number.isFinite(stopLoss) || stopLoss <= 0) return Promise.resolve<TwOrderOutcome>({ ok: false, state: "not_sent", code: "SL_REQUIRED", message: "A stop loss is mandatory." });
-  return positionAction(positionId, { actionType: "POSITION_MODIFY", stopLoss, ...(takeProfit ? { takeProfit } : {}) }, key, "BZCOYN modify SL/TP");
+export async function positionAction(action: "close" | "modify", positionId: string | number, sl?: number, tp?: number) {
+  const verify = await verifyDemoAccountCached(15_000);
+  if (!verify.ok) throw new Error(verify.reason || "Demo account not verified");
+  if (action === "close") {
+    const positions = await getPositionsCached(2_000).catch(() => null);
+    const before = positions?.find((p) => String(p.ticket || p.id) === String(positionId));
+    const res = (await tw.closePosition(positionId)) as TwOrderResult;
+    invalidateCache("tw:positions");
+    invalidateCache("tw:deals");
+    invalidateCache("desk:");
+    if (before && (res.retcode === 10009 || res.retcode === 10008 || res.ok === true)) {
+      recordMemoryTradeClose(before, Number(res.price || before.priceCurrent || 0));
+      recordMemoryDeal(Math.abs(Number(before.profit || 0)));
+    }
+    return res;
+  }
+  const body: Record<string, unknown> = { position: Number(positionId) };
+  const pos = await getPositionsCached(2_000)
+    .then((list) => list.find((p) => String(p.ticket || p.id) === String(positionId)))
+    .catch(() => null);
+  // Never remove an existing SL on modify
+  if (sl && sl > 0) body.sl = sl;
+  else if (pos && Number(pos.sl) > 0) body.sl = Number(pos.sl);
+  if (tp && tp > 0) body.tp = tp;
+  else if (pos && Number(pos.tp) > 0) body.tp = Number(pos.tp);
+  const res = (await tw.modifyPosition(positionId, { sl: body.sl, tp: body.tp })) as TwOrderResult;
+  invalidateCache("tw:positions");
+  invalidateCache("desk:");
+  return res;
 }
 
-// ---- Status monitoring ----
-export const twMonitor = { lastEventAt: null as string | null, lastHealthEvent: null as unknown, recent: [] as { id: string; type: string; at: string }[], duplicates: 0, rejected: 0 };
-
-/** Public-safe status: booleans and states only, no balances, login numbers or keys. */
 export async function publicTickwireStatus() {
-  const c = tickwireConfig();
-  const base = { variables: tickwireVarPresence(), apiKeyKind: keyKind(c.apiKey), tradingKeyKind: keyKind(c.tradingKey), symbolsAllowed: c.symbols, webhookPath: c.webhookPath, webhookSecretSet: Boolean(c.webhookSecret), webhookLastEventAt: twMonitor.lastEventAt, liveTrading: "disabled (demo only)" as const };
-  const ai = await aiModelsPublic().catch(() => null);
-  if (!tickwireConfigured()) return { ...base, ai, api: { ok: false, error: "TICKWIRE_API_KEY and TICKWIRE_ACCOUNT_ID must be set." } };
+  const s = await getSettings();
+  const verify = await verifyDemoAccountCached(15_000).catch(() => null);
+  const bot = await getTickwireBotState().catch(() => null);
+  return {
+    configured: twConfigured(),
+    verified: Boolean(verify?.ok),
+    reason: verify?.reason,
+    login: verify?.login,
+    server: verify?.server,
+    tradeMode: verify?.tradeMode,
+    equity: verify?.equity,
+    balance: verify?.balance,
+    currency: verify?.currency,
+    account: verify?.account,
+    bot: bot ? { running: bot.running, note: bot.note } : null,
+    settings: { allowedSymbols: parseSymbolList(s.allowedSymbols), lotSize: s.lotSize, maxPositions: s.maxPositions },
+    monitor: twMonitor,
+  };
+}
+
+export async function handleTickwireWebhook(c: Context) {
+  const raw = await c.req.text();
+  const sig = c.req.header("x-tickwire-signature") || c.req.header("x-signature");
+  if (!verifyWebhookSignature(raw, sig)) return c.json({ error: "Invalid signature" }, 401);
+  let body: Record<string, unknown>;
+  try { body = JSON.parse(raw); } catch { return c.json({ error: "Invalid JSON" }, 400); }
+  const eventId = String(body.eventId || body.id || body.event_id || "");
+  if (eventId) {
+    const prev = seenWebhookEvents.get(eventId);
+    if (prev && Date.now() - prev < 10 * 60_000) return c.json({ ok: true, deduplicated: true });
+    seenWebhookEvents.set(eventId, Date.now());
+    if (seenWebhookEvents.size > 2000) {
+      const cutoff = Date.now() - 10 * 60_000;
+      for (const [k, t] of seenWebhookEvents) if (t < cutoff) seenWebhookEvents.delete(k);
+    }
+  }
+  const type = String(body.type || body.event || "");
+  if (type.includes("tick") || type.includes("quote")) markTickwireActivity("tick");
+  else if (type.includes("deal") || type.includes("order") || type.includes("position") || type.includes("account")) {
+    markTickwireActivity("account");
+    invalidateCache("tw:positions");
+    invalidateCache("tw:deals");
+    invalidateCache("desk:");
+  }
+  void body;
+  return c.json({ ok: true });
+}
+
+export function aiModelsPublic() {
+  return AI_MODELS;
+}
+
+export function extraAiModels() {
+  return [] as { id: string; label: string; provider: string }[];
+}
+
+export function aiKeyAvailable() {
+  return Boolean(process.env.OPENROUTER_API_KEY);
+}
+
+export async function analyzeWithAi(input: {
+  model: string;
+  symbol: string;
+  candles?: TwCandle[];
+  prompt?: string;
+}) {
+  const key = process.env.OPENROUTER_API_KEY;
+  if (!key) return { ok: false, text: "AI filter is not configured on this server (OPENROUTER_API_KEY missing)." };
+  const model = AI_MODELS.some((m) => m.id === input.model) ? input.model : AI_MODELS[0].id;
+  const market = await getMarketCached(input.symbol).catch(() => null);
+  const prompt = [
+    `You are a concise XAUUSD/BTCUSD desk analyst. Symbol: ${input.symbol.toUpperCase()}.`,
+    market ? `Bid ${market.bid} Ask ${market.ask} Spread ${market.spread} points.` : "",
+    input.candles?.length ? `Recent M5 closes: ${input.candles.slice(-15).map((c) => c.close).join(", ")}` : "",
+    input.prompt || "Give bias (BUY, SELL, or WAIT) and one short reason in under 60 words.",
+  ].filter(Boolean).join("\n");
   try {
-    const v = await verifyDemoAccount();
-    const symbols = await brokerSymbols().catch(() => [] as string[]);
-    return { ...base, ai, api: { ok: true }, account: { state: v.state, connectionStatus: v.connectionStatus, health: v.health?.status ?? null, connected: v.connected, isDemo: v.isDemo, loginMatches: v.loginMatches, serverMatches: v.serverMatches, tradeAllowed: v.tradeAllowed, verified: v.ok, problems: v.reasons }, brokerSymbols: Object.fromEntries(c.symbols.map((b) => [b, resolveBrokerSymbol(b, symbols)])) };
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], max_tokens: 220 }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const j = await res.json() as { choices?: { message?: { content?: string } }[]; error?: { message?: string } };
+    if (!res.ok) return { ok: false, text: j.error?.message || "AI request failed" };
+    return { ok: true, model, text: j.choices?.[0]?.message?.content || "" };
   } catch (e) {
-    const te = e instanceof TickwireError ? e : null;
-    return { ...base, ai, api: { ok: false, status: te?.status ?? null, code: te?.code ?? "ERROR", error: te?.message ?? "Unexpected error", requestId: te?.requestId ?? null } };
+    return { ok: false, text: e instanceof Error ? e.message : "AI timeout" };
   }
 }
 
-// ---- Webhook receiver ----
-const deduper = new EventDeduper();
-export async function handleTickwireWebhook(raw: string, h: (n: string) => string | undefined): Promise<{ status: number; body: Record<string, unknown> }> {
-  const c = tickwireConfig();
-  if (!c.webhookSecret) return { status: 503, body: { error: "webhook secret not configured" } };
-  const check = verifyTickwireSignature(c.webhookSecret, { timestamp: h("x-tickwire-timestamp"), signature: h("x-tickwire-signature"), signatures: h("x-tickwire-signatures") }, raw);
-  if (!check.ok) { twMonitor.rejected += 1; return { status: 401, body: { error: "invalid signature", reason: check.reason } }; }
-  let evt: { id?: string; type?: string; created_at?: string; data?: Record<string, unknown> };
-  try { evt = JSON.parse(raw); } catch { return { status: 400, body: { error: "invalid JSON" } }; }
-  const eventId = h("x-tickwire-event-id") || h("webhook-id") || evt.id || "";
-  const type = h("x-tickwire-event") || evt.type || "unknown";
-  if (!eventId) return { status: 400, body: { error: "missing event id" } };
-  if (deduper.has(eventId)) { twMonitor.duplicates += 1; return { status: 200, body: { ok: true, duplicate: true } }; }
-  const persisted = await getKv<{ at: string }>(`tw_evt:${eventId}`).catch(() => null);
-  if (persisted) { deduper.add(eventId); twMonitor.duplicates += 1; return { status: 200, body: { ok: true, duplicate: true } }; }
-  deduper.add(eventId);
-  await setKv(`tw_evt:${eventId}`, { at: new Date().toISOString() }).catch(() => undefined);
-  twMonitor.lastEventAt = new Date().toISOString();
-  twMonitor.recent.unshift({ id: eventId, type, at: twMonitor.lastEventAt }); if (twMonitor.recent.length > 20) twMonitor.recent.length = 20;
-  return { status: 200, body: { ok: true } };
-}
-
-// ---- AI market read on Tickwire data (optional; never places orders) ----
-
-const aiMem = { day: "", count: 0 };
-const AI_DAILY_CAP_FALLBACK = 60;
-const FREE_FALLBACKS = ["google/gemma-4-31b-it:free", "openrouter/free"];
-
-export async function aiModelsPublic() {
-  const r = await getModelRolesSafe();
-  const badge = (m: typeof r.primary) => (m ? { provider: m.provider as Provider, modelId: m.modelId, label: m.label } : null);
-  const keySet = Boolean(await getOpenRouterKey().catch(() => null));
-  return { primary: badge(r.primary), reviewer: badge(r.reviewer), source: r.source, openRouterKeySet: keySet };
-}
-
-/** Extra OpenAI-compatible models (any provider): OPENAI_BASE_URL + OPENAI_API_KEY + AI_EXTRA_MODELS="model-a,model-b". Tried first. */
-export function extraAiModels(): string[] {
-  if (!process.env.OPENAI_API_KEY) return [];
-  return (process.env.AI_EXTRA_MODELS || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 6);
-}
-export async function aiKeyAvailable() { return extraAiModels().length > 0 || Boolean(await getOpenRouterKey().catch(() => null)); }
-
-export async function analyzeWithAi(base: TickwireBase, opts: { timeoutMs?: number } = {}) {
-  const day = new Date().toISOString().slice(0, 10);
-  if (aiMem.day !== day) { aiMem.day = day; aiMem.count = 0; }
-  if (aiMem.count >= AI_DAILY_CAP_FALLBACK) return { ok: false as const, error: `Daily AI request cap reached (${AI_DAILY_CAP_FALLBACK}). Trading is unaffected.` };
-  const roles = await getModelRolesSafe();
-  const candidates = [roles.primary, roles.reviewer].filter((m): m is NonNullable<typeof m> => Boolean(m));
-  for (const x of extraAiModels().reverse()) candidates.unshift({ ...(candidates[0] || {}), provider: "openai", modelId: x, label: x, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
-  for (const f of FREE_FALLBACKS) if (!candidates.some((c) => c.modelId === f)) candidates.push({ ...(candidates[0] || {}), provider: "openrouter", modelId: f, label: f, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
-  aiMem.count += 1;
-  if (!candidates.length) return { ok: false as const, error: "No AI model selected." };
-  const m = await getMarket(base);
-  if (!m.symbol || !m.quote) return { ok: false as const, error: m.error || "No market data." };
-  const candles = await tw.candles(tickwireConfig().accountId, m.symbol, "5m", 48);
-  const ctx = { symbol: m.symbol, bid: m.quote.bid, ask: m.quote.ask, spreadPoints: m.quote.spread, m5: candles.map((c) => [c.time.slice(11, 16), c.open, c.high, c.low, c.close]) };
-  const prompt = `You are an optional market-regime analyst for ${base}. You never place trades. Reply with JSON only: {"market_regime":"trend|range|high_volatility|uncertain","bias":"bullish|bearish|neutral","confidence":0..1,"reasons":[<=4 short strings],"risks":[<=4 short strings],"valid_until":"ISO time about 20 minutes after ${new Date().toISOString()}"}. Data (M5 candles time,open,high,low,close): ${JSON.stringify(ctx).slice(0, 3500)}`;
-  const errors: string[] = [];
-  for (const role of candidates) {
-    if (role.provider !== "openrouter" && !providerKeyConfigured(role.provider as Provider)) { errors.push(`${role.modelId}: ${role.provider} key not set`); continue; }
-    try {
-      const r = await callModel({ provider: role.provider as Provider, modelId: role.modelId, role: "tickwire-analyst", prompt, priceIn: role.priceIn, priceOut: role.priceOut, maxOutputTokens: 350, timeoutMs: opts.timeoutMs ?? 40_000 });
-      const analysis = parseJsonFromText(r.text, RegimeSchema);
-      return { ok: true as const, model: role.modelId, underlyingModel: r.underlyingModel || role.modelId, symbol: m.symbol, analysis, note: "AI read only — it does not place or approve orders." };
-    } catch (e) { errors.push(`${role.modelId}: ${e instanceof Error ? e.message : "error"}`); }
-  }
-  return { ok: false as const, error: errors.join(" | ").slice(0, 600) };
-}
+void getSessionUser;
+void computeMetrics;
+void currentDealStats;
+void botInflight;
+void getCookie;
+export { twMonitor };
+export type { TwPosition };
