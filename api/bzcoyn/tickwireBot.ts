@@ -419,15 +419,20 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
   const quiet = votes.filter((v) => !v.side);
   const upW = weightOf(votes, "buy"), downW = weightOf(votes, "sell");
   const bias = htfBias(frame);
-  // Trend is a gate, not a tie-break. It must agree or be unknown. A tie in weight waits.
+  // Continuation follows the higher timeframe. A strong opposite vote is a reversal.
   let side: "buy" | "sell" | null = null;
-  if (upW > downW + 1 && upW >= 4 && (bias === null || bias === "buy")) side = "buy";
-  else if (downW > upW + 1 && downW >= 4 && (bias === null || bias === "sell")) side = "sell";
+  let kind = "continuation";
+  if (upW > downW && upW >= 3 && (bias === null || bias === "buy")) side = "buy";
+  else if (downW > upW && downW >= 3 && (bias === null || bias === "sell")) side = "sell";
+  else if (upW >= 6 && upW > downW + 2) { side = "buy"; kind = "reversal"; }
+  else if (downW >= 6 && downW > upW + 2) { side = "sell"; kind = "reversal"; }
   if (!side) return null;
-  // M5 and M15 are the entry timeframes. H1 is the trend. M1 is not used to enter.
-  const fvg = detectFvgStructure(c5.length >= 12 ? c5 : c1, side) || detectFvgStructure(htf.length >= 12 ? htf : c5, side);
-  if (!fvg || fvg.direction !== side) return null;
-  const entry = fvg;
+  // Continuation: a fair value gap on M5 or M15. Reversal: a sweep or an Eagle Way zone on M1.
+  const fvg = detectFvgStructure(c5.length >= 12 ? c5 : c1, side);
+  const snap = sniperEntry(c1, c5, side);
+  const entry = kind === "reversal" ? snap : (fvg || snap);
+  if (!entry || entry.direction !== side) return null;
+  entry.reason = `${kind === "reversal" ? "Reversal" : "Continuation"} · ${entry.reason}`;
   const agreed = (side === "buy" ? buys : sells).map((v) => v.name).join(", ");
   return {
     direction: side,
