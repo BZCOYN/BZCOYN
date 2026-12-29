@@ -408,40 +408,12 @@ export function strategyVote(c1: Candle[], c5: Candle[], htf: Candle[] = []): st
   return votes.length ? voteLine(votes, stamp) : "No candle from the broker yet";
 }
 
-/** All PDF strategies vote. Majority that agrees with the trend picks the side. First sniper in that side takes the trade. */
+/** Only Eagle Way. Every other strategy is paused. */
 export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
   const frame = htf.length ? htf : c5;
-  const last = c1[c1.length - 1];
-  if (!last) return null;
-  const votes = allVotes(c1, c5, frame);
-  const buys = votes.filter((v) => v.side === "buy");
-  const sells = votes.filter((v) => v.side === "sell");
-  const quiet = votes.filter((v) => !v.side);
-  const upW = weightOf(votes, "buy"), downW = weightOf(votes, "sell");
-  const bias = htfBias(frame);
-  // Continuation follows the higher timeframe. A strong opposite vote is a reversal.
-  let side: "buy" | "sell" | null = null;
-  let kind = "continuation";
-  if (upW > downW && upW >= 3 && (bias === null || bias === "buy")) side = "buy";
-  else if (downW > upW && downW >= 3 && (bias === null || bias === "sell")) side = "sell";
-  else if (upW >= 6 && upW > downW + 2) { side = "buy"; kind = "reversal"; }
-  else if (downW >= 6 && downW > upW + 2) { side = "sell"; kind = "reversal"; }
-  if (!side) return null;
-  // Continuation: a fair value gap on M5 or M15. Reversal: a sweep or an Eagle Way zone on M1.
-  const fvg = detectFvgStructure(c5.length >= 12 ? c5 : c1, side);
-  const snap = sniperEntry(c1, c5, side);
-  const entry = kind === "reversal" ? snap : (fvg || snap);
-  if (!entry || entry.direction !== side) return null;
-  entry.reason = `${kind === "reversal" ? "Reversal" : "Continuation"} · ${entry.reason}`;
-  const agreed = (side === "buy" ? buys : sells).map((v) => v.name).join(", ");
-  return {
-    direction: side,
-    candleTimeMs: entry.candleTimeMs || last.timeMs,
-    atr: entry.atr || 0,
-    ema20: entry.ema20 || last.close,
-    stop: entry.stop,
-    reason: `${entry.reason} | up ${upW}, down ${downW}, trend ${bias ?? "unknown"}${bias && bias !== side ? " blocks" : " agrees"} | ${agreed}`,
-  };
+  const entry = eagleWay(c5.length >= 12 ? c5 : c1, frame);
+  if (!entry) return null;
+  return { ...entry, reason: `Eagle Way only · ${entry.reason}` };
 }
 
 /** Impulse moved faster than the pullback back to the zone (Momentum PDF). */
