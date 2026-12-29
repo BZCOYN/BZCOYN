@@ -49,11 +49,41 @@ function AdminChart() {
   );
 }
 
+
+function Restrictions() {
+  const [r, setR] = useState<{ dailyTradeLimit: boolean; dailyLossStop: boolean } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { apiFetch<{ dailyTradeLimit: boolean; dailyLossStop: boolean }>("/api/admin/restrictions").then(setR).catch((e) => setErr(e instanceof Error ? e.message : "Could not load")); }, []);
+  async function toggle(key: "dailyTradeLimit" | "dailyLossStop") {
+    if (!r) return;
+    const next = { ...r, [key]: !r[key] };
+    setR(next);
+    try { setR(await apiFetch("/api/admin/restrictions", { method: "POST", body: JSON.stringify(next) })); setErr(null); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Save failed"); }
+  }
+  const row = (key: "dailyTradeLimit" | "dailyLossStop", label: string, detail: string) => (
+    <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 px-4 py-3">
+      <div><p className="text-sm font-semibold">{label}</p><p className="mt-0.5 text-xs text-[#9aa4b2]">{detail}</p></div>
+      <button type="button" disabled={!r} onClick={() => void toggle(key)} className={`rounded-xl px-4 py-2 text-xs font-bold ${r?.[key] ? "btn-danger" : "btn-primary"}`}>{r ? (r[key] ? "ON" : "OFF") : "…"}</button>
+    </div>
+  );
+  return (
+    <div className="panel rounded-3xl p-5">
+      <p className="font-semibold">Restrictions</p>
+      <p className="mt-1 text-xs text-[#9aa4b2]">Off means the robot ignores that stop. Open orders stay capped at 5.</p>
+      <div className="mt-3 space-y-2">
+        {row("dailyTradeLimit", "Daily trade limit", "Stops new trades after the daily count. Off by default.")}
+        {row("dailyLossStop", "Daily loss stop", "Stops the robot after a daily loss percent. Off by default.")}
+      </div>
+      {err && <p className="mt-2 text-xs text-red-200">{err}</p>}
+    </div>
+  );
+}
 export default function Admin() {
   const [auth, setAuth] = useState<"loading" | "gate" | "in">("loading"), [codeOk, setCodeOk] = useState(true), [code, setCode] = useState("");
   const [ov, setOv] = useState<AdminOverviewDTO | null>(null), [tab, setTab] = useState<"models" | "trading" | "chart" | "connections" | "members" | "audit">("models"), [msg, setMsg] = useState<Msg | null>(null);
   const [busy, setBusy] = useState(false), [liveConfirm, setLiveConfirm] = useState(""), [results, setResults] = useState<Record<string, string>>({});
-  useEffect(() => { apiFetch<{ authenticated: boolean; accessCodeConfigured: boolean }>("/api/admin/session").then((r) => { setCodeOk(r.accessCodeConfigured); setAuth(r.authenticated ? "in" : "gate"); }).catch(() => setAuth("gate")); }, []);
+  useEffect(() => { apiFetch<{ authenticated: boolean; accessCodeConfigured: boolean }>("/api/admin/session").then((r) => { setCodeOk(r.accessCodeConfigured); setAuth(r.authenticated ? "in" : "gate"); }).catch((e) => { setAuth("gate"); setMsg({ kind: "err", text: e instanceof Error ? e.message : "Could not reach admin" }); }); }, []);
   const reload = useCallback(async () => {
     try { const o = await apiFetch<AdminOverviewDTO>("/api/admin/overview"); setOv(o); }
     catch (e) { if (e instanceof ApiClientError && e.status === 401) setAuth("gate"); setMsg({ kind: "err", text: e instanceof Error ? e.message : "Could not load admin" }); }
@@ -86,7 +116,7 @@ export default function Admin() {
         <div className="grid gap-3 md:grid-cols-2">{ov.models.map((m) => <div key={m.id} className="panel rounded-2xl p-4"><p className="font-mono-num break-all text-xs font-semibold">{m.modelId}</p><p className="mt-1 text-xs text-[#8c96a5]">{m.provider} · ${m.priceIn}/${m.priceOut} per 1M {m.isPrimary ? "· Primary" : ""}{m.isReviewer ? " · Reviewer" : ""}</p><div className="mt-3 flex flex-wrap gap-2"><button onClick={() => modelAction(m.id, { enabled: !m.enabled })} className="btn-ghost rounded-lg px-3 py-2 text-xs">{m.enabled ? "Disable" : "Enable"}</button><button onClick={() => modelAction(m.id, { isPrimary: true, enabled: true })} className="btn-ghost rounded-lg px-3 py-2 text-xs">Set Primary</button><button onClick={() => modelAction(m.id, { isReviewer: true, enabled: true })} className="btn-ghost rounded-lg px-3 py-2 text-xs">Set Reviewer</button><button onClick={async () => { const r = await apiFetch<{ message: string }>("/api/admin/models/test", { method: "POST", body: JSON.stringify({ id: m.id }) }); setResults((x) => ({ ...x, [m.id]: r.message })); await reload(); }} className="btn-ghost rounded-lg px-3 py-2 text-xs text-[#6fb1ff]">Test</button></div>{results[m.id] && <p className="mt-2 text-xs text-[#9ec8ff]">{results[m.id]}</p>}</div>)}</div>
         {ov.unavailableConfigured.length > 0 && <div className="panel rounded-2xl p-4 text-xs text-[#9aa4b2]"><p className="font-semibold text-white/80">Configured models not currently verified active</p>{ov.unavailableConfigured.map((u) => <p key={u.provider + u.modelId} className="mt-1 font-mono-num">{u.modelId}: {u.reason}</p>)}</div>}
       </div>}
-      {tab === "trading" && <div className="mt-4 space-y-5"><TargetRiskPanel overview={ov} reload={reload} setMsg={setMsg} /><div className="panel rounded-3xl p-5"><p className="font-semibold">Live trading switch: {ov.settings.liveTradingEnabled ? "ON" : "OFF (default)"}</p><p className="mt-1 text-xs text-[#9aa4b2]">Unknown account environment is treated as live. Demo verification still obeys all risk gates.</p><div className="mt-3 flex flex-wrap gap-2"><input className="input-dark max-w-xs font-mono-num" placeholder="Type ENABLE LIVE TRADING" value={liveConfirm} onChange={(e) => setLiveConfirm(e.target.value)} /><button onClick={async () => { await apiFetch("/api/admin/settings", { method: "POST", body: JSON.stringify({ liveTradingEnabled: !ov.settings.liveTradingEnabled, confirmText: liveConfirm }) }); setLiveConfirm(""); await reload(); }} className="btn-ghost rounded-xl px-4 text-xs">{ov.settings.liveTradingEnabled ? "Turn live OFF" : "Confirm & turn live ON"}</button></div></div></div>}
+      {tab === "trading" && <div className="mt-4 space-y-5"><Restrictions /><TargetRiskPanel overview={ov} reload={reload} setMsg={setMsg} /><div className="panel rounded-3xl p-5"><p className="font-semibold">Live trading switch: {ov.settings.liveTradingEnabled ? "ON" : "OFF (default)"}</p><p className="mt-1 text-xs text-[#9aa4b2]">Unknown account environment is treated as live. Demo verification still obeys all risk gates.</p><div className="mt-3 flex flex-wrap gap-2"><input className="input-dark max-w-xs font-mono-num" placeholder="Type ENABLE LIVE TRADING" value={liveConfirm} onChange={(e) => setLiveConfirm(e.target.value)} /><button onClick={async () => { await apiFetch("/api/admin/settings", { method: "POST", body: JSON.stringify({ liveTradingEnabled: !ov.settings.liveTradingEnabled, confirmText: liveConfirm }) }); setLiveConfirm(""); await reload(); }} className="btn-ghost rounded-xl px-4 text-xs">{ov.settings.liveTradingEnabled ? "Turn live OFF" : "Confirm & turn live ON"}</button></div></div></div>}
       {tab === "chart" && <AdminChart />}
       {tab === "connections" && <div className="mt-4 grid gap-3 sm:grid-cols-2">{connTargets.map((t) => <div key={t} className="panel rounded-2xl p-4"><div className="flex items-center justify-between"><span className="font-mono-num text-xs uppercase">{t}</span><button onClick={async () => { const r = await apiFetch<{ message: string; ok: boolean }>("/api/admin/connections/test", { method: "POST", body: JSON.stringify({ target: t }) }); setResults((x) => ({ ...x, [t]: r.message })); }} className="btn-ghost rounded-xl px-3 py-2 text-xs">Test</button></div>{results[t] && <p className="mt-2 text-xs text-[#9ec8ff]">{results[t]}</p>}</div>)}</div>}
       {tab === "members" && <div className="panel mt-4 rounded-3xl p-6"><p className="font-display text-lg font-semibold">Members</p><p className="mt-2 text-sm text-[#9aa4b2]">Coming soon. Sign-up stays off until the robot itself is solid. Only you can use it for now.</p></div>}

@@ -23,7 +23,7 @@ export const DEMO_BOT_LIMITS = {
   riskPerTradePct: 3,       // target SL risk budget per new robot entry (% of equity)
   maxBasketRiskPct: 40,     // aggregate open stop-loss risk cap (% of equity)
   dailyLossPct: 100,        // disabled — robot only stops on target, stop click, or blown account
-  maxDailyTrades: 400,      // high enough for active scalping; still bounded
+  maxDailyTrades: 0,         // 0 = off. Turn back on from admin if needed.
   maxLotSize: 0.15,         // hard ceiling for now — change in admin later
   maxMarginUsagePct: 50,
   minFreeMarginPct: 20,

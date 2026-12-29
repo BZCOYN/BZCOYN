@@ -59,10 +59,10 @@ export function evaluateRiskGate(input: RiskInput): RiskDecision {
   if (open.length >= s.maxPositions) reasons.push(`Open position limit reached (${open.length}/${s.maxPositions}).`);
   const sameSymbol = open.filter((p) => p.symbol === input.symbol).length;
   if (sameSymbol >= s.maxPerSymbol) reasons.push(`One-position-per-symbol limit reached for ${input.symbol} (${sameSymbol}/${s.maxPerSymbol}).`);
-  if (input.todayNewTrades >= s.maxDailyTrades) reasons.push(`Daily new-trade limit reached (${input.todayNewTrades}/${s.maxDailyTrades}).`);
+  if (s.maxDailyTrades > 0 && input.todayNewTrades >= s.maxDailyTrades) reasons.push(`Daily new-trade limit reached (${input.todayNewTrades}/${s.maxDailyTrades}).`);
   if (input.startEquity && input.startEquity > 0 && input.currentEquity != null) {
     const lossPct = ((input.startEquity - input.currentEquity) / input.startEquity) * 100;
-    if (lossPct >= Number(s.dailyLossPct)) reasons.push(`Daily loss (${lossPct.toFixed(2)}%) has reached the ${s.dailyLossPct}% stop.`);
+    if (Number(s.dailyLossPct) > 0 && Number(s.dailyLossPct) < 100 && lossPct >= Number(s.dailyLossPct)) reasons.push(`Daily loss (${lossPct.toFixed(2)}%) has reached the ${s.dailyLossPct}% stop.`);
   }
   const eq = input.currentEquity;
   if (eq != null && eq > 0) {

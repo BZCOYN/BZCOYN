@@ -158,6 +158,7 @@ export async function placeTickwireOrder(p: {
     return { ok: false, state: "not_sent", code: "MARKET_CLOSED", message: `Market is closed for ${p.base}; no order sent.` };
   }
   const base = await safeSettings();
+  const limits = isRobot ? await getKv<{ dailyTradeLimit?: boolean; dailyLossStop?: boolean }>("bot_restrictions").catch(() => null) || { dailyTradeLimit: false, dailyLossStop: false } : { dailyTradeLimit: true, dailyLossStop: true };
   const s0 = isRobot
     ? {
         ...base,
@@ -165,9 +166,9 @@ export async function placeTickwireOrder(p: {
         maxLotSize: String(DEMO_BOT_LIMITS.maxLotSize),
         maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol,
         maxPositions: DEMO_BOT_LIMITS.maxPositions,
-        maxDailyTrades: DEMO_BOT_LIMITS.maxDailyTrades,
+        maxDailyTrades: limits.dailyTradeLimit ? DEMO_BOT_LIMITS.maxDailyTrades || 400 : 0,
         maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct),
-        dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct),
+        dailyLossPct: limits.dailyLossStop ? "25" : "100",
         maxMarginUsagePct: String(DEMO_BOT_LIMITS.maxMarginUsagePct),
         minFreeMarginPct: String(DEMO_BOT_LIMITS.minFreeMarginPct),
         skipNews: false,
