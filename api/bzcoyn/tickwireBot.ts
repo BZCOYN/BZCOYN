@@ -335,7 +335,7 @@ function stageFromVote(vote: string): string {
   if (!m) return "Scanning";
   const up = Number(m[1]), down = Number(m[2]), lead = Math.max(up, down);
   if (up === down) return "Scanning";
-  if (lead >= 8) return up > down ? "Setup forming · buy" : "Setup forming · sell";
+  if (lead >= 8) return "Sniper detector";
   return "Searching";
 }
 
@@ -362,6 +362,40 @@ async function withSmt(vote: string): Promise<string> {
   }
 }
 
+
+/**
+ * Sniper entry. Direction is already decided by the vote.
+ * It only fires when price has come back to a level and the last closed
+ * M1 candle rejects that level in the agreed direction. No chase.
+ */
+export function sniperEntry(c1: Candle[], c5: Candle[], side: "buy" | "sell"): SetupCandidate | null {
+  if (c1.length < 20) return null;
+  const atr = atrSeries(c1, 14);
+  const cl = c1.map((c) => c.close), e21 = ema(cl, 21);
+  const i = c1.length - 1, last = c1[i], prev = c1[i - 1], a = atr[i], m = e21[i];
+  if (!a || !(a > 0) || m == null) return null;
+  const range = last.high - last.low;
+  if (range < 0.25 * a) return null;
+  const look = c1.slice(-12, -1);
+  const swingLow = Math.min(...look.map((c) => c.low));
+  const swingHigh = Math.max(...look.map((c) => c.high));
+  const sweptLow = last.low < swingLow && last.close > swingLow;
+  const sweptHigh = last.high > swingHigh && last.close < swingHigh;
+  const nearLevel = side === "buy" ? last.low <= m + 0.4 * a : last.high >= m - 0.4 * a;
+  const pinBuy = last.close > last.open && (Math.min(last.open, last.close) - last.low) >= 0.4 * range;
+  const pinSell = last.close < last.open && (last.high - Math.max(last.open, last.close)) >= 0.4 * range;
+  const engulfBuy = last.close > last.open && prev.close < prev.open && last.close >= prev.open && last.open <= prev.close;
+  const engulfSell = last.close < last.open && prev.close > prev.open && last.close <= prev.open && last.open >= prev.close;
+  const notChasing = side === "buy" ? last.close - last.low <= 0.8 * a : last.high - last.close <= 0.8 * a;
+  if (side === "buy" && (sweptLow || nearLevel) && (pinBuy || engulfBuy) && notChasing && last.close > m - 0.2 * a) {
+    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: m, stop: Math.min(last.low, swingLow) - 0.1 * a, reason: sweptLow ? "Sniper sweep BUY" : "Sniper pullback BUY" };
+  }
+  if (side === "sell" && (sweptHigh || nearLevel) && (pinSell || engulfSell) && notChasing && last.close < m + 0.2 * a) {
+    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: m, stop: Math.max(last.high, swingHigh) + 0.1 * a, reason: sweptHigh ? "Sniper sweep SELL" : "Sniper pullback SELL" };
+  }
+  return null;
+}
+
 /** Vote line for the activity log. Counts every PDF strategy. */
 export function strategyVote(c1: Candle[], c5: Candle[], htf: Candle[] = []): string {
   const votes = allVotes(c1, c5, htf.length ? htf : c5);
@@ -381,12 +415,7 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
   if (buys.length > sells.length && buys.length >= 8 && (bias === null || bias === "buy")) side = "buy";
   else if (sells.length > buys.length && sells.length >= 8 && (bias === null || bias === "sell")) side = "sell";
   if (!side) return null;
-  const eagle = eagleWay(c5.length >= 12 ? c5 : c1, frame);
-  const sniper = detectSniper(c1, c5);
-  const structure = detectSetup(c1, c5);
-  const fvg = detectFvgStructure(c1, side);
-  const scalp = detectScalp(c1);
-  const entry = [eagle, sniper, structure, fvg, scalp].find((s) => s && s.direction === side) || null;
+  const entry = sniperEntry(c1, c5, side);
   if (!entry) return null;
   const agreed = (side === "buy" ? buys : sells).map((v) => v.name).join(", ");
   return {
@@ -717,7 +746,7 @@ export async function tick() {
           if (bot.lastSkipNote[base] !== vote) { bot.lastSkipNote[base] = vote; addLog({ kind: "skip", symbol: m.symbol, text: vote }); }
           continue;
         }
-        bot.status[base] = "Sniper entry";
+        bot.status[base] = cand.direction === "buy" ? "Buying" : "Selling";
         if (bot.lastCandle[base] === cand.candleTimeMs) {
           bot.status[base] = `${openHere > 0 ? `${openHere} open · ` : ""}Analysing ${m.symbol}`;
           continue;
