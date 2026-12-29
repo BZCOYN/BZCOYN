@@ -631,7 +631,9 @@ export async function tick() {
         }
         if (!cand) {
           bot.status[base] = "Scanning";
-          if (bot.lastSkipNote[base] !== scan) { bot.lastSkipNote[base] = scan; addLog({ kind: "skip", symbol: m.symbol, text: scan }); }
+          const stamp = Math.floor(now / 30_000);
+          const key = `${scan}|${stamp}`;
+          if (bot.lastSkipNote[base] !== key) { bot.lastSkipNote[base] = key; addLog({ kind: "skip", symbol: m.symbol, text: scan }); }
           continue;
         }
         if (bot.lastCandle[base] === cand.candleTimeMs) {
