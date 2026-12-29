@@ -26,38 +26,44 @@ function isHttps(c: Context): boolean {
   return proto.split(",")[0].trim() === "https" || new URL(c.req.url).protocol === "https:";
 }
 
-export function ensureVisitor(c: Context): string {
-  const raw = getCookie(c, SID_COOKIE);
-  if (raw) {
-    const idx = raw.lastIndexOf(".");
-    if (idx > 0) {
-      const body = raw.slice(0, idx);
-      const sig = raw.slice(idx + 1);
-      if (body.length >= 20 && safeEqual(hmac(`sid:${body}`), sig)) return body;
-    }
-  }
-  const sid = crypto.randomBytes(24).toString("base64url");
-  setCookie(c, SID_COOKIE, `${sid}.${hmac(`sid:${sid}`)}`, {
-    httpOnly: true, sameSite: "Lax", path: "/", maxAge: 30 * 86400, secure: isHttps(c),
-  });
-  return sid;
+function cookieOpts(c: Context, maxAge: number) {
+  return { httpOnly: true, sameSite: "Lax" as const, path: "/", maxAge, secure: isHttps(c) };
 }
 
-export function peekVisitor(c: Context): string | null {
-  const raw = getCookie(c, SID_COOKIE);
+function readSigned(raw: string | undefined, prefix: string): string | null {
   if (!raw) return null;
   const idx = raw.lastIndexOf(".");
   if (idx <= 0) return null;
   const body = raw.slice(0, idx);
-  return safeEqual(hmac(`sid:${body}`), raw.slice(idx + 1)) ? body : null;
+  const sig = raw.slice(idx + 1);
+  if (body.length < 20 || !safeEqual(hmac(`${prefix}:${body}`), sig)) return null;
+  return body;
+}
+
+function deviceId(c: Context): string | null {
+  const raw = (c.req.header("x-bzcoyn-device") || "").trim();
+  if (!/^[A-Za-z0-9_-]{20,80}$/.test(raw)) return null;
+  return raw;
+}
+
+export function ensureVisitor(c: Context): string {
+  const fromCookie = readSigned(getCookie(c, SID_COOKIE), "sid");
+  const fromDevice = deviceId(c);
+  const sid = fromCookie || fromDevice || crypto.randomBytes(24).toString("base64url");
+  if (fromCookie !== sid) {
+    setCookie(c, SID_COOKIE, `${sid}.${hmac(`sid:${sid}`)}`, cookieOpts(c, 30 * 86400));
+  }
+  return sid;
+}
+
+export function peekVisitor(c: Context): string | null {
+  return readSigned(getCookie(c, SID_COOKIE), "sid") || deviceId(c);
 }
 
 export function issueAdminSession(c: Context) {
   const exp = Date.now() + 8 * 3600_000;
   const body = String(exp);
-  setCookie(c, ADMIN_COOKIE, `${body}.${hmac(`admin:${body}`)}`, {
-    httpOnly: true, sameSite: "Lax", path: "/", maxAge: 8 * 3600, secure: isHttps(c),
-  });
+  setCookie(c, ADMIN_COOKIE, `${body}.${hmac(`admin:${body}`)}`, cookieOpts(c, 8 * 3600));
 }
 
 export function clearAdminSession(c: Context) {
@@ -86,7 +92,6 @@ export const csrfGuard: MiddlewareHandler = async (c, next) => {
   return next();
 };
 
-// In-memory rate limiters (single server process scope; documented in HANDOVER).
 const buckets = new Map<string, { count: number; resetAt: number }>();
 
 export function checkRate(key: string, limit: number, windowMs: number): { ok: boolean; retryAfterSec: number } {

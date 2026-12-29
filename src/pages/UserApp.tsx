@@ -9,15 +9,26 @@ import StartingScreen from "@/sections/StartingScreen";
 import LiveDashboard from "@/sections/LiveDashboard";
 
 type View = "intro" | "connect" | "starting" | "live";
+const ACCOUNT_KEY = "bzcoyn_account";
+
+function savedAccount(): string | null {
+  try { return localStorage.getItem(ACCOUNT_KEY); } catch { return null; }
+}
+function saveAccount(id: string | null) {
+  try {
+    if (id) localStorage.setItem(ACCOUNT_KEY, id);
+    else localStorage.removeItem(ACCOUNT_KEY);
+  } catch { /* private mode */ }
+}
 
 export default function UserApp() {
   const [view, setView] = useState<View>("connect");
-  const [accountId, setAccountId] = useState<string | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(savedAccount);
   const [autoStart, setAutoStart] = useState(false);
   const [isDemo, setIsDemo] = useState(false);
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const [models, setModels] = useState<LiveStateDTO["models"]>({ primary: null, reviewer: null });
-  const [checkedSession, setCheckedSession] = useState(false);
+  const [restoring, setRestoring] = useState(true);
 
   useEffect(() => {
     apiFetch<LiveStateDTO>("/api/broker/session")
@@ -25,17 +36,25 @@ export default function UserApp() {
         setModels(s.models);
         if (s.account && s.status !== "Disconnected") {
           setAccountId(s.account.id);
+          saveAccount(s.account.id);
           setAutoStart(false);
-          const done = s.checklist.length === 5 && s.checklist.every((x) => x.state === "done");
-          setView(done || s.status === "Connected" ? "live" : "starting");
+          setIsDemo(false);
+          setView("live");
+        } else {
+          saveAccount(null);
+          setAccountId(null);
+          setView("connect");
         }
       })
-      .catch(() => undefined)
-      .finally(() => setCheckedSession(true));
+      .catch(() => {
+        if (savedAccount()) setView("live");
+      })
+      .finally(() => setRestoring(false));
   }, []);
 
   const handleConnected = useCallback((id: string, auto: boolean) => {
     setAccountId(id);
+    saveAccount(id);
     setAutoStart(auto);
     setNotice(undefined);
     setIsDemo(false);
@@ -51,6 +70,17 @@ export default function UserApp() {
     setView("connect");
   }, []);
 
+  if (restoring) {
+    return (
+      <div className="flex min-h-100dvh items-center justify-center bg-black px-6 text-center">
+        <div>
+          <BrandLogo showTag />
+          <p className="mt-4 text-sm text-[#9aa4b2]">Restoring your desk…</p>
+        </div>
+      </div>
+    );
+  }
+
   if (view === "starting" && accountId) {
     return <StartingScreen accountId={accountId} autoStart={autoStart} onDone={handleStartingDone} onBack={handleBackFromStarting} />;
   }
@@ -63,7 +93,10 @@ export default function UserApp() {
         initialNotice={notice}
         onExitDemo={() => { setIsDemo(false); setView("connect"); }}
         onBackToConnect={() => {
-          setIsDemo(false); setAccountId(null); setView("connect");
+          setIsDemo(false);
+          setAccountId(null);
+          saveAccount(null);
+          setView("connect");
           apiFetch<LiveStateDTO>("/api/broker/session").then((s) => setModels(s.models)).catch(() => undefined);
         }}
       />
@@ -102,13 +135,12 @@ export default function UserApp() {
           <div className="mt-8"><ModelLogos models={models} /></div>
         </main>
         <footer className="relative z-10 text-center text-[11px] text-[#667080]">
-          Trading involves risk. Placeholder strategy rules are unproven. Status comes only from your broker.
+          Trading involves risk. Status comes only from your broker.
         </footer>
       </div>
     );
   }
 
-  void checkedSession;
   return (
     <div className="shell-grid relative min-h-100dvh">
       <ConnectScreen

@@ -1,4 +1,4 @@
-const VERSION = 'bzcoyn-shell-v2';
+const VERSION = 'bzcoyn-shell-v3';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(caches.open(VERSION).then((c) => c.addAll(['/brand/icon.svg', '/brand/bzcoyn-logo-transparent.svg'])).catch(() => undefined));
@@ -14,7 +14,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
   if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
-    event.respondWith(fetch(event.request).catch(() => caches.match('/')));
+    event.respondWith(fetch(event.request, { cache: 'no-store' }).catch(() => caches.match('/')));
     return;
   }
   if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/brand/') || url.pathname === '/manifest.webmanifest') {
