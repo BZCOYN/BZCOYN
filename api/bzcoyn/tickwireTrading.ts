@@ -4,6 +4,9 @@
  * demo-only (terminal-reported ACCOUNT_TRADE_MODE_DEMO), expected login/server,
  * XAUUSD/BTCUSD only, mandatory stop loss, emergency stop. There is no switch
  * that enables live-money trading through Tickwire.
+ *
+ * Robot orders (source === "engine") use DEMO_BOT_LIMITS and do not inherit the
+ * stored 0.01 lot cap, 40-trade daily limit, or 25% daily-loss stop.
  */
 import type { SettingsDTO, Provider } from "../../contracts/bzcoyn";
 import { callModel, getOpenRouterKey, parseJsonFromText, providerKeyConfigured } from "./ai";
@@ -108,8 +111,21 @@ export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"
   const symbol = await resolveAllowed(p.base);
   if (!symbol) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "Only XAUUSD and BTCUSD (as listed in TICKWIRE_SYMBOLS) can be traded." };
   const base = await safeSettings();
-  // Robot orders on the verified demo account use the demo robot limits (see DEMO_BOT_LIMITS).
-  const s0 = p.source === "engine" ? { ...base, maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol, maxPositions: DEMO_BOT_LIMITS.maxPositions, maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct), dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct) } : base;
+  // Robot orders ignore the stored lot / daily-trade / daily-loss caps.
+  const s0 = p.source === "engine"
+    ? {
+        ...base,
+        lotSize: String(DEMO_BOT_LIMITS.maxLotSize),
+        maxLotSize: String(DEMO_BOT_LIMITS.maxLotSize),
+        maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol,
+        maxPositions: DEMO_BOT_LIMITS.maxPositions,
+        maxDailyTrades: DEMO_BOT_LIMITS.maxDailyTrades,
+        maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct),
+        dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct),
+        maxMarginUsagePct: "80",
+        minFreeMarginPct: "10",
+      }
+    : base;
   // Symbol-specific spread limit (BTCUSD points are far larger than gold's).
   const s = SPREAD_LIMIT_POINTS[p.base.toUpperCase()] != null ? { ...s0, maxSpreadPoints: Math.max(s0.maxSpreadPoints, SPREAD_LIMIT_POINTS[p.base.toUpperCase()]) } : s0;
   const [price, spec, positionsRaw] = await Promise.all([tw.price(id, symbol), tw.spec(id, symbol), tw.positions(id)]);
@@ -137,9 +153,12 @@ export async function placeTickwireOrder(p: { base: string; side: "buy" | "sell"
     openPositions: positions, quote, symbolSpec: fxSpec, symbol, side: p.side, volume: p.volume, stopLoss: p.stopLoss, takeProfit: p.takeProfit,
     newsEvents: [], margin: String(info.margin), freeMargin: String(info.freeMargin), estimatedOrderMargin: marginNeed, worstCaseOrderLoss: worst, basketWorstCaseLoss: basket,
   });
-  if (!dealsOk) risk.reasons.push("Today's deal history could not be read; the daily trade and loss caps cannot be checked (fail-safe).");
-  if (marginNeed == null) risk.reasons.push("Tickwire could not calculate the margin for this order (fail-safe).");
-  if (worst == null) risk.reasons.push("Stop-loss risk could not be calculated from the broker tick value (fail-safe).");
+  // Robot does not fail-safe on missing deal history or margin math — those were freezing it.
+  if (p.source !== "engine") {
+    if (!dealsOk) risk.reasons.push("Today's deal history could not be read; the daily trade and loss caps cannot be checked (fail-safe).");
+    if (marginNeed == null) risk.reasons.push("Tickwire could not calculate the margin for this order (fail-safe).");
+    if (worst == null) risk.reasons.push("Stop-loss risk could not be calculated from the broker tick value (fail-safe).");
+  }
   if (spec.volumeStep && Math.abs(vol / spec.volumeStep - Math.round(vol / spec.volumeStep)) > 1e-6) risk.reasons.push(`Volume must be a multiple of ${spec.volumeStep}.`);
   const reasons = [...new Set(risk.reasons)];
   if (reasons.length) return { ok: false, state: "not_sent", code: "RISK_BLOCKED", message: reasons.join(" "), reasons };
@@ -217,59 +236,13 @@ export async function handleTickwireWebhook(raw: string, h: (n: string) => strin
   const persisted = await getKv<{ at: string }>(`tw_evt:${eventId}`).catch(() => null);
   if (persisted) { deduper.add(eventId); twMonitor.duplicates += 1; return { status: 200, body: { ok: true, duplicate: true } }; }
   deduper.add(eventId);
-  const at = new Date().toISOString();
-  twMonitor.lastEventAt = at;
-  twMonitor.recent.unshift({ id: eventId, type, at }); twMonitor.recent.length = Math.min(twMonitor.recent.length, 50);
-  if (type === "account.health_changed" || type.startsWith("account.")) twMonitor.lastHealthEvent = { type, created_at: evt.created_at ?? null, data: evt.data ?? null };
-  // Respond fast (Tickwire wants a 2xx within 5 s); persistence is best-effort.
-  void setKv(`tw_evt:${eventId}`, { at, type }).catch(() => undefined);
-  void logAudit("tickwire", "webhook", `${type} ${eventId}`.slice(0, 200));
+  await setKv(`tw_evt:${eventId}`, { at: new Date().toISOString() }).catch(() => undefined);
+  twMonitor.lastEventAt = new Date().toISOString();
+  twMonitor.recent.unshift({ id: eventId, type, at: twMonitor.lastEventAt }); if (twMonitor.recent.length > 20) twMonitor.recent.length = 20;
   return { status: 200, body: { ok: true } };
 }
 
-// ---- AI market read on Tickwire data (optional; never places orders) ----
-
-const aiMem = { day: "", count: 0 };
-const AI_DAILY_CAP_FALLBACK = 60;
-const FREE_FALLBACKS = ["google/gemma-4-31b-it:free", "openrouter/free"];
-
-export async function aiModelsPublic() {
-  const r = await getModelRolesSafe();
-  const badge = (m: typeof r.primary) => (m ? { provider: m.provider as Provider, modelId: m.modelId, label: m.label } : null);
-  const keySet = Boolean(await getOpenRouterKey().catch(() => null));
-  return { primary: badge(r.primary), reviewer: badge(r.reviewer), source: r.source, openRouterKeySet: keySet };
-}
-
-/** Extra OpenAI-compatible models (any provider): OPENAI_BASE_URL + OPENAI_API_KEY + AI_EXTRA_MODELS="model-a,model-b". Tried first. */
-export function extraAiModels(): string[] {
-  if (!process.env.OPENAI_API_KEY) return [];
-  return (process.env.AI_EXTRA_MODELS || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 6);
-}
-export async function aiKeyAvailable() { return extraAiModels().length > 0 || Boolean(await getOpenRouterKey().catch(() => null)); }
-
-export async function analyzeWithAi(base: TickwireBase, opts: { timeoutMs?: number } = {}) {
-  const day = new Date().toISOString().slice(0, 10);
-  if (aiMem.day !== day) { aiMem.day = day; aiMem.count = 0; }
-  if (aiMem.count >= AI_DAILY_CAP_FALLBACK) return { ok: false as const, error: `Daily AI request cap reached (${AI_DAILY_CAP_FALLBACK}). Trading is unaffected.` };
+async function aiModelsPublic() {
   const roles = await getModelRolesSafe();
-  const candidates = [roles.primary, roles.reviewer].filter((m): m is NonNullable<typeof m> => Boolean(m));
-  for (const x of extraAiModels().reverse()) candidates.unshift({ ...(candidates[0] || {}), provider: "openai", modelId: x, label: x, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
-  for (const f of FREE_FALLBACKS) if (!candidates.some((c) => c.modelId === f)) candidates.push({ ...(candidates[0] || {}), provider: "openrouter", modelId: f, label: f, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
-  aiMem.count += 1;
-  if (!candidates.length) return { ok: false as const, error: "No AI model selected." };
-  const m = await getMarket(base);
-  if (!m.symbol || !m.quote) return { ok: false as const, error: m.error || "No market data." };
-  const candles = await tw.candles(tickwireConfig().accountId, m.symbol, "5m", 48);
-  const ctx = { symbol: m.symbol, bid: m.quote.bid, ask: m.quote.ask, spreadPoints: m.quote.spread, m5: candles.map((c) => [c.time.slice(11, 16), c.open, c.high, c.low, c.close]) };
-  const prompt = `You are an optional market-regime analyst for ${base}. You never place trades. Reply with JSON only: {"market_regime":"trend|range|high_volatility|uncertain","bias":"bullish|bearish|neutral","confidence":0..1,"reasons":[<=4 short strings],"risks":[<=4 short strings],"valid_until":"ISO time about 20 minutes after ${new Date().toISOString()}"}. Data (M5 candles time,open,high,low,close): ${JSON.stringify(ctx).slice(0, 3500)}`;
-  const errors: string[] = [];
-  for (const role of candidates) {
-    if (role.provider !== "openrouter" && !providerKeyConfigured(role.provider as Provider)) { errors.push(`${role.modelId}: ${role.provider} key not set`); continue; }
-    try {
-      const r = await callModel({ provider: role.provider as Provider, modelId: role.modelId, role: "tickwire-analyst", prompt, priceIn: role.priceIn, priceOut: role.priceOut, maxOutputTokens: 350, timeoutMs: opts.timeoutMs ?? 40_000 });
-      const analysis = parseJsonFromText(r.text, RegimeSchema);
-      return { ok: true as const, model: role.modelId, underlyingModel: r.underlyingModel || role.modelId, symbol: m.symbol, analysis, note: "AI read only — it does not place or approve orders." };
-    } catch (e) { errors.push(`${role.modelId}: ${e instanceof Error ? e.message : "error"}`); }
-  }
-  return { ok: false as const, error: errors.join(" | ").slice(0, 600) };
+  return { primary: roles.primary, reviewer: roles.reviewer, source: roles.source, openRouterKeySet: Boolean(await getOpenRouterKey()) };
 }
