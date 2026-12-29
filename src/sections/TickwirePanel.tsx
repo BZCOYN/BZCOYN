@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, Bot, LogOut, Play, ShieldCheck, Square, Target } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Activity, LogOut, Play, ShieldCheck, Square, Target } from "lucide-react";
 import { apiFetch, fmtNum, fmtSigned, pnlColor } from "@/lib/api";
 import { BrandLogo } from "@/components/BrandBits";
 
@@ -24,23 +24,18 @@ export function useTickwireHealth() {
   return { health: h, reload: load };
 }
 
-function modelChip(id?: string | null) {
-  const raw = id || "";
-  if (/grok/i.test(raw)) return { name: "Grok", mark: "X", ring: "border-white/40 text-white" };
-  if (/claude/i.test(raw)) return { name: "Claude", mark: "*", ring: "border-orange-300/50 text-orange-200" };
-  if (/gemini/i.test(raw)) return { name: "Gemini", mark: "\u2726", ring: "border-sky-300/50 text-sky-200" };
-  if (/gpt|openai|chatgpt/i.test(raw)) return { name: "ChatGPT", mark: "\u25c9", ring: "border-emerald-300/50 text-emerald-200" };
-  if (/glm/i.test(raw)) return { name: "GLM", mark: "G", ring: "border-[#1E7BFF]/50 text-[#8ec2ff]" };
-  if (/nemotron/i.test(raw)) return { name: "Nemotron", mark: "N", ring: "border-violet-300/50 text-violet-200" };
-  return { name: "Model", mark: "AI", ring: "border-white/20 text-white" };
-}
+const MODELS = [
+  { id: "chatgpt", name: "ChatGPT", src: "/brand/openai-blossom-white.svg", bg: "bg-emerald-500/20" },
+  { id: "grok", name: "Grok", src: "/brand/grok-x.svg", bg: "bg-black" },
+  { id: "claude", name: "Claude", src: "/brand/claude-spark.svg", bg: "bg-orange-500/15" },
+  { id: "gemini", name: "Gemini", src: "/brand/gemini-sparkle.svg", bg: "bg-sky-500/15" },
+];
 
-function symbolMark(symbol: string) {
+function symbolSrc(symbol: string) {
   const u = symbol.toUpperCase();
-  if (u.includes("BTC")) return { label: "\u20bf", ring: "bg-[#f7931a] text-white" };
-  if (u.includes("XAU") || u.includes("GOLD")) return { label: "Au", ring: "bg-[#d4a017] text-black" };
-  if (u.includes("ETH")) return { label: "\u039e", ring: "bg-[#627eea] text-white" };
-  return { label: u.replace(/[^A-Z]/g, "").slice(0, 3) || "FX", ring: "bg-[#1E7BFF] text-white" };
+  if (u.includes("BTC")) return { src: "/brand/btc.svg", label: "BTC" };
+  if (u.includes("XAU") || u.includes("GOLD")) return { src: "/brand/xau.svg", label: "XAU" };
+  return { src: "/brand/btc.svg", label: u.slice(0, 3) };
 }
 
 export default function TickwirePanel({ health, onUseFxapis }: { health: TickwireHealth; onUseFxapis: () => void }) {
@@ -73,20 +68,18 @@ export default function TickwirePanel({ health, onUseFxapis }: { health: Tickwir
   }
   async function close(id: string) { setErr(null); try { await apiFetch("/api/tickwire/positions/close", { method: "POST", body: JSON.stringify({ positionId: id, idempotencyKey: key() }) }); void refresh(); } catch (e2) { setErr(e2 instanceof Error ? e2.message : "Close failed."); } }
   async function disconnect() {
-    if (botS?.running) { try { await apiFetch("/api/tickwire/bot/stop", { method: "POST", body: "{}" }); } catch { /* leave the desk */ } }
+    if (botS?.running) { try { await apiFetch("/api/tickwire/bot/stop", { method: "POST", body: "{}" }); } catch { /* leave */ } }
     onUseFxapis();
   }
 
   const floating = positions.reduce((sum, p) => sum + Number(p.profit || 0), 0);
   const wins = positions.filter((p) => Number(p.profit) > 0).length;
   const winRate = positions.length ? Math.round((wins / positions.length) * 100) : null;
-  const scan = useMemo(() => [...quotes].sort((x, y) => (x.base.includes("BTC") ? -1 : 1) - (y.base.includes("BTC") ? -1 : 1)), [quotes]);
-  const models = [health.ai?.primary, health.ai?.reviewer].filter(Boolean);
-  const lead = modelChip(health.ai?.primary?.modelId).name;
   const cur = fig?.currency || "ZAR";
   const money = (n: number | null | undefined) => n == null ? "\u2014" : cur === "ZAR" ? `R${fmtNum(n)}` : `${fmtNum(n)} ${cur}`;
   const targetNum = Number(target) || 0;
   const pct = targetNum > 0 ? Math.max(0, Math.min(100, (floating / targetNum) * 100)) : 0;
+  const live = Boolean(botS?.running);
 
   if (admin === false) {
     return (
@@ -95,8 +88,9 @@ export default function TickwirePanel({ health, onUseFxapis }: { health: Tickwir
         <form onSubmit={unlock} className="panel panel-blue mt-8 rounded-3xl p-5">
           <p className="text-[11px] uppercase tracking-[0.16em] text-[#6fb1ff]">Owner desk</p>
           <h1 className="font-display mt-1 text-2xl font-semibold">Unlock the desk</h1>
-          <input type="password" className="input-dark mt-4" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Owner access code" />
-          <button disabled={busy || !code} className="btn-primary mt-3 min-h-12 w-full rounded-2xl text-sm">Unlock</button>
+          <p className="mt-2 text-xs text-[#9aa4b2]">The demo account is already linked. Enter the access code to open the bot.</p>
+          <input type="password" className="input-dark mt-4" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Access code" />
+          <button disabled={busy || !code} className="btn-primary mt-3 min-h-12 w-full rounded-2xl text-sm">Open bot</button>
           {err && <p className="mt-3 text-xs text-red-200">{err}</p>}
         </form>
       </div>
@@ -107,41 +101,43 @@ export default function TickwirePanel({ health, onUseFxapis }: { health: Tickwir
     <div className="mx-auto min-h-100dvh w-full max-w-[430px] bg-black px-4 pb-28 pt-5">
       <header className="flex items-center justify-between">
         <BrandLogo showTag />
-        <span className="rounded-full border border-[#1E7BFF]/40 px-2.5 py-1 text-[10px] uppercase tracking-wider text-[#9ec8ff]">{a?.isDemo ? "Demo" : "MT5"}</span>
+        <span className={`rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wider ${live ? "border-[#4ade80]/40 text-[#4ade80]" : "border-white/15 text-[#9aa4b2]"}`}>{live ? "Live" : "Idle"}</span>
       </header>
 
       <section className="mt-4 grid grid-cols-3 gap-2">
-        <div className="panel panel-blue rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">AI agents</p><p className="font-display mt-2 text-sm font-semibold text-[#7eb6ff]">{models.length} selected</p><p className="mt-1 flex items-center gap-1 text-[10px] text-[#8c96a5]"><Bot className="h-3.5 w-3.5 text-[#1E7BFF]" /> {lead}</p></div>
-        <div className="panel rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">HF engine</p><p className={`font-display mt-2 text-sm font-semibold ${botS?.running ? "text-[#4ade80]" : "text-white"}`}>{botS?.running ? "Running" : "Stopped"}</p><p className="mt-1 flex items-center gap-1 text-[10px] text-[#8c96a5]"><Activity className="h-3.5 w-3.5 text-[#4ade80]" /> {a?.connected ? "Connected" : "Waiting"}</p></div>
-        <div className="panel rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">Access</p><p className="font-display mt-2 text-sm font-semibold text-[#7eb6ff]">{a?.verified ? "Active" : "Check"}</p><p className="mt-1 flex items-center gap-1 text-[10px] text-[#8c96a5]"><ShieldCheck className="h-3.5 w-3.5 text-[#1E7BFF]" /> {a?.isDemo ? "Demo" : "MT5"}</p></div>
+        <div className="panel panel-blue rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">AI agents</p><p className="font-display mt-2 text-sm font-semibold text-[#7eb6ff]">4</p><p className="mt-1 text-[10px] text-[#8c96a5]">In the desk</p></div>
+        <div className="panel rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">HF engine</p><p className={`font-display mt-2 text-sm font-semibold ${live ? "text-[#4ade80]" : "text-white"}`}>{live ? "Running" : "MT5"}</p><p className="mt-1 flex items-center gap-1 text-[10px] text-[#8c96a5]"><Activity className="h-3.5 w-3.5 text-[#4ade80]" /> {a?.connected ? "Connected" : "Waiting"}</p></div>
+        <div className="panel rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">Access</p><p className="font-display mt-2 text-sm font-semibold text-[#7eb6ff]">Active</p><p className="mt-1 flex items-center gap-1 text-[10px] text-[#8c96a5]"><ShieldCheck className="h-3.5 w-3.5 text-[#1E7BFF]" /> Demo</p></div>
       </section>
 
-      <section className="mt-4">
-        <p className="text-[10px] uppercase tracking-[0.16em] text-[#8c96a5]">Models</p>
-        <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
-          {(models.length ? models : [{ modelId: "none" }]).map((m) => {
-            const chip = modelChip(m!.modelId);
-            return <span key={m!.modelId} className={`model-chip flex shrink-0 items-center gap-2 rounded-full border bg-black px-2.5 py-1.5 text-[11px] font-semibold ${chip.ring}`}><span className="flex h-5 w-5 items-center justify-center rounded-full border border-current text-[10px]">{chip.mark}</span>{chip.name}</span>;
-          })}
+      <section className="panel panel-blue mt-4 rounded-3xl p-4">
+        <div className="flex items-center justify-between"><p className="font-display text-sm font-semibold">BZCOYN AI</p><span className={`text-[11px] ${live ? "text-[#4ade80]" : "text-[#8c96a5]"}`}>{live ? "Live" : "Idle"}</span></div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {MODELS.map((m) => (
+            <span key={m.id} className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/60 px-2 py-1 text-[11px] font-semibold">
+              <span className={`flex h-5 w-5 items-center justify-center rounded-full ${m.bg}`}><img src={m.src} alt="" className="h-3.5 w-3.5 object-contain" /></span>
+              {m.name}
+            </span>
+          ))}
         </div>
       </section>
 
       <section className="panel mt-4 rounded-3xl p-4">
         <div className="flex items-center justify-between"><h2 className="font-display flex items-center gap-2 text-base font-semibold"><Target className="h-4 w-4 text-[#1E7BFF]" /> Daily target</h2><span className="font-mono-num text-xs text-[#8c96a5]">{fmtSigned(floating)} / {targetNum || "\u2014"}</span></div>
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[#1E7BFF]" style={{ width: `${pct}%` }} /></div>
-        <input className="input-dark mt-3 font-mono-num" inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value.replace(/[^0-9.]/g, ""))} placeholder="Target, e.g. 100" disabled={botS?.running} />
-        <p className="mt-2 text-[11px] text-[#8c96a5]">{botS?.targetHit ? "Target hit. Set a new target and start again." : "When floating profit hits this, the robot stops. Set a new target to start again."}</p>
+        <input className="input-dark mt-3 font-mono-num" inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value.replace(/[^0-9.]/g, ""))} placeholder="Target, e.g. 100" disabled={live} />
+        <p className="mt-2 text-[11px] text-[#8c96a5]">{botS?.targetHit ? "Target hit. Set a new target and start again." : "When floating profit hits this, the robot stops."}</p>
       </section>
 
       <section className="mt-4">
         <div className="flex gap-2">
           {["XAUUSD", "BTCUSD"].map((s) => {
-            const on = pick.includes(s), mark = symbolMark(s);
-            return <button key={s} type="button" disabled={botS?.running} onClick={() => setPick(on ? pick.filter((x) => x !== s) : [...pick, s])} className={`flex flex-1 items-center justify-center gap-2 rounded-xl border px-2 py-2 text-xs ${on ? "border-[#1E7BFF] bg-[#1E7BFF]/15" : "border-white/10 text-[#8c96a5]"}`}><span className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold ${mark.ring}`}>{mark.label}</span>{health.brokerSymbols?.[s] || s}</button>;
+            const on = pick.includes(s), mark = symbolSrc(s);
+            return <button key={s} type="button" disabled={live} onClick={() => setPick(on ? pick.filter((x) => x !== s) : [...pick, s])} className={`flex flex-1 items-center justify-center gap-2 rounded-xl border px-2 py-2 text-xs ${on ? "border-[#1E7BFF] bg-[#1E7BFF]/15" : "border-white/10 text-[#8c96a5]"}`}><img src={mark.src} alt="" className="h-5 w-5 rounded-full" />{health.brokerSymbols?.[s] || s}</button>;
           })}
         </div>
-        <label className="mt-2 flex items-center gap-2 text-[11px] text-[#9aa4b2]"><input type="checkbox" checked={useAi} disabled={botS?.running} onChange={(e) => setUseAi(e.target.checked)} /> Use AI as a filter. A slow AI call will not block a trade.</label>
-        <button type="button" onClick={() => void toggleBot()} disabled={botBusy || (!botS?.running && pick.length === 0)} className={`mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${botS?.running ? "border border-[#ff4d5e] bg-[#ff4d5e]/15 text-[#ff8b96]" : "btn-primary"}`}>{botS?.running ? <><Square className="h-4 w-4" />Stop robot</> : <><Play className="h-4 w-4" />Start robot</>}</button>
+        <label className="mt-2 flex items-center gap-2 text-[11px] text-[#9aa4b2]"><input type="checkbox" checked={useAi} disabled={live} onChange={(e) => setUseAi(e.target.checked)} /> Use AI as a filter. A slow AI call will not block a trade.</label>
+        <button type="button" onClick={() => void toggleBot()} disabled={botBusy || (!live && pick.length === 0)} className={`mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${live ? "border border-[#ff4d5e] bg-[#ff4d5e]/15 text-[#ff8b96]" : "btn-primary"}`}>{live ? <><Square className="h-4 w-4" />Stop robot</> : <><Play className="h-4 w-4" />Start robot</>}</button>
       </section>
 
       <section className="mt-4 grid grid-cols-3 gap-2">
@@ -151,11 +147,11 @@ export default function TickwirePanel({ health, onUseFxapis }: { health: Tickwir
       </section>
 
       <section className="panel panel-blue mt-4 rounded-3xl p-4">
-        <div className="flex items-center justify-between"><h2 className="font-display text-base font-semibold">Market scan</h2><span className={`text-xs font-semibold ${botS?.running ? "text-[#7eb6ff]" : "text-[#8c96a5]"}`}>{botS?.running ? "Analysing\u2026" : "Stopped"}</span></div>
-        <div className="mt-3 space-y-2">
-          {(scan.length ? scan : [{ base: "BTCUSD", symbol: "BTCUSD", quote: null }]).map((q) => {
-            const mark = symbolMark(q.symbol || q.base);
-            return <div key={q.base} className="flex items-center gap-3"><span className={`flex h-11 w-11 items-center justify-center rounded-full text-sm font-bold ${mark.ring}`}>{mark.label}</span><div><p className="font-display text-base font-semibold">{q.symbol || q.base}</p><p className="font-mono-num text-[11px] text-[#8c96a5]">{q.quote ? `${q.quote.bid} / ${q.quote.ask}` : "Waiting for quote"}</p></div></div>;
+        <div className="flex items-center justify-between"><h2 className="font-display text-base font-semibold">Market scan</h2><span className={`text-xs font-semibold ${live ? "text-[#7eb6ff]" : "text-[#8c96a5]"}`}>{live ? "Analysing\u2026" : "Stopped"}</span></div>
+        <div className="mt-3 space-y-3">
+          {(quotes.length ? quotes : [{ base: "XAUUSD", symbol: "XAUUSD.m", quote: null }, { base: "BTCUSD", symbol: "BTCUSD.m", quote: null }]).map((q) => {
+            const mark = symbolSrc(q.symbol || q.base);
+            return <div key={q.base} className="flex items-center gap-3"><img src={mark.src} alt="" className="h-10 w-10 rounded-full" /><div><p className="font-display text-base font-semibold">{q.symbol || q.base}</p><p className="font-mono-num text-[11px] text-[#8c96a5]">{q.quote ? `${q.quote.bid} / ${q.quote.ask}` : "Waiting for quote"}</p></div></div>;
           })}
         </div>
       </section>
@@ -165,8 +161,19 @@ export default function TickwirePanel({ health, onUseFxapis }: { health: Tickwir
         {!positions.length && <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-[#8c96a5]">No open trades. The robot takes the next closed 1-minute candle.</p>}
         <div className="mt-2 space-y-2">
           {positions.map((p) => {
-            const sell = p.type.endsWith("SELL"), mark = symbolMark(p.symbol);
-            return <div key={p.id} className="grid grid-cols-[auto_1fr_.6fr_auto] items-center gap-2 rounded-xl border border-white/10 bg-black/50 px-3 py-2.5 text-xs"><span className={`flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold ${mark.ring}`}>{mark.label}</span><strong className="font-mono-num">{p.symbol}</strong><span className={`w-fit rounded-full px-2 py-0.5 text-[10px] font-bold ${sell ? "bg-[#ff4d5e]" : "bg-[#1E7BFF]"}`}>{sell ? "SELL" : "BUY"}</span><span className="flex items-center gap-2"><span className={`font-mono-num ${pnlColor(p.profit)}`}>{fmtSigned(p.profit)}</span><button type="button" onClick={() => void close(p.id)} className="text-[11px] text-red-300 underline">Close</button></span></div>;
+            const sell = p.type.endsWith("SELL"), mark = symbolSrc(p.symbol);
+            return (
+              <div key={p.id} className="grid grid-cols-[auto_1fr_auto_auto] items-center gap-2 rounded-xl border border-white/10 bg-black/50 px-3 py-2.5 text-xs">
+                <img src={mark.src} alt="" className="h-6 w-6 rounded-full" />
+                <strong className="font-mono-num">{p.symbol}</strong>
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${sell ? "bg-[#ff4d5e]" : "bg-[#1E7BFF]"}`}>{sell ? "SELL" : "BUY"}</span>
+                <span className="flex items-center gap-2">
+                  <span className={`font-mono-num ${pnlColor(p.profit)}`}>{fmtSigned(p.profit)}</span>
+                  <span className="text-[10px] text-[#7eb6ff]">Trading</span>
+                  <button type="button" onClick={() => void close(p.id)} className="text-[11px] text-red-300 underline">Close</button>
+                </span>
+              </div>
+            );
           })}
         </div>
       </section>

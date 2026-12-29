@@ -1,7 +1,7 @@
-const VERSION = 'bzcoyn-shell-v5';
+const VERSION = 'bzcoyn-shell-v6';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(['/brand/icon.svg', '/brand/bzcoyn-logo-transparent.svg'])).catch(() => undefined));
+  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(['/brand/icon.svg', '/brand/bzcoyn-logo-transparent.svg', '/brand/grok-x.svg', '/brand/claude-spark.svg', '/brand/btc.svg', '/brand/xau.svg'])).catch(() => undefined));
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
