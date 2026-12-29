@@ -20,8 +20,15 @@ Source of truth: https://tickwire.io/docs/ and https://tickwire.io/openapi.json.
 
 ## Routes
 - `GET /api/tickwire/health` — public, secret-free: which variables are set, key type, API reachable, account connected/demo/login/server match.
-- Website: the connect card shows `src/sections/TickwirePanel.tsx` when the Tickwire account is connected.
+- Website: `/` is the access-code bot desk (`src/pages/UserApp.tsx` + `src/sections/TickwirePanel.tsx`). It never asks for MT5 login/password/server and never uses fxapis.
 - Admin only (owner session + CSRF header): `POST /api/tickwire/ai/analyze` (AI market read, advice only), `GET /api/tickwire/status`, `GET /api/tickwire/market`, `GET /api/tickwire/candles?symbol=XAUUSD&timeframe=1m`, `GET /api/tickwire/positions`, `POST /api/tickwire/orders/market`, `POST /api/tickwire/positions/modify`, `POST /api/tickwire/positions/close`.
+
+## Desk routes (`/api/desk/*`) and performance
+- Public (rate-limited): `POST /api/desk/unlock {code}` (uses `ADMIN_ACCESS_CODE`, or optional `DESK_ACCESS_CODE` override), `GET /api/desk/session`, `POST /api/desk/lock`. `GET /api/desk/session` is instant (no broker calls).
+- Guarded by 90-day desk cookie or `x-bzcoyn-desk-token` header: `GET /api/desk/state`, `POST /api/desk/bot/start`, `POST /api/desk/bot/stop`, `POST /api/desk/bot/target`, `POST /api/desk/positions/close`.
+- `GET /api/desk/state` returns account figures, positions, BOTH market scan pairs (XAUUSD + BTCUSD), real closed-deal stats (trades today / win rate), and robot state in ONE request. It uses stale-while-revalidate caching (2.5s TTL) so warm responses take milliseconds instead of chaining broker calls.
+- Broker read caches + single-flight dedupe: demo verification 10s, positions 2.5s, quotes 2.5s, specs 5m, today's deals 15s, closed candles 20s. `setKv` is memory-first with a 60s DB circuit breaker so an unreachable MySQL/TiDB never blocks Start, Close, or orders. HTML `/sw.js` and `/manifest.webmanifest` are served `no-cache`/`no-store` so deploys load without manual cache clearing.
+- Old `/api/tickwire/*` admin routes remain available; the home desk does not call them or public `/api/tickwire/health`.
 
 ## Webhook
 Register `https://<your-domain>/hooks/tickwire` (or your `TICKWIRE_WEBHOOK_PATH`) with `POST https://api.tickwire.io/v1/webhooks`; store the returned secret as `TICKWIRE_WEBHOOK_SECRET`.

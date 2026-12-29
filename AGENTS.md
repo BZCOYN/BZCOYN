@@ -2,11 +2,12 @@
 
 Read this before editing. Owner brief (28 Dec 2026), the OpenRouter/target specification TXT and the owner's latest confirmations are the product sources of truth. **Safety and honesty beat visual similarity or marketing videos.** Extend the existing project; never wipe working modules or copy older bot repositories.
 
-## Non-negotiable UI and sessions
-- Full black `#000000`, white type, blue `#1E7BFF`, soft blue depth/glow, turning BZCOYN coin. Short copy. No login, sign-up, PIN or payment buttons.
-- First screen is Connect MT5: login, trading password, server search plus exact server name, Back and `Skip (demo · no orders)`. Password is never persisted in browser/DB/logs/Git.
-- Status only `Connecting | Connected | Disconnected | Error`; Connected requires verified broker lifecycle plus real figures. Demo view shows `—` and disables orders. Never invent prices, trades, profit or win rate.
-- Session cookie scopes each visitor to their own linked accounts; secure HttpOnly admin cookie and CSRF header required on mutations.
+## Non-negotiable UI and sessions (updated 29 Dec 2026 per owner's latest brief)
+- Full black `#000000`, phosphor green `#00F48E` / `#00E676` theme everywhere (panels, borders, buttons, brand mark). SELL and negative P&L use red `#ff4d5e`. Mobile desk max-width 430px matching the video screens. No MT5 login/password/server form, OAuth, PIN or payment buttons on the home route.
+- Home flow: **access code only** -> bot desk. The Tickwire demo MT5 account is linked server-side. Never show the old fxapis login on home or on Disconnect.
+- Session: 90-day signed desk session (`/api/desk/unlock`) stored in HttpOnly cookie `bzcoyn_desk` AND mirrored as a signed token in `localStorage` (sent as `x-bzcoyn-desk-token`, never the raw access code). Cookie and localStorage token recover each other. Refresh or leaving/reopening the app returns to the desk with cached data rendered immediately and refreshed in the background. Never auto-start the robot on browser refresh.
+- Bot Start/Stop runs only from explicit user action (or restoring an already-running server-side bot after a Render restart). All data on the desk comes from Tickwire real broker responses; never invent balances, prices, trades, profit or win rate (`—` when unavailable).
+- CSRF header `x-bzcoyn-request: 1` is required on all non-GET `/api/*` requests. `/admin` keeps its own separate admin session.
 
 ## Execution vs AI (critical change)
 - This is automated scalping/intraday execution, **not institutional HFT**.

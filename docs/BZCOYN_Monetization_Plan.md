@@ -9,16 +9,18 @@ No monthly subscriptions. Use a credit / usage-based system so users only pay wh
 - Local engine (price watching, basic structure detection, risk management, market-closed checks) uses little or no credits.
 - When credits run low, the user must buy more to continue full AI features.
 
-## Suggested bundles (example only — not final)
-- Starter pack: limited credits, 1 main model (e.g. Grok)
-- Plus pack: more credits, 2 models
-- Pro pack: high credits, 3 models
-- Full access pack: maximum credits + all models
+## Credit bundles (plan only — NOT built yet)
+- Start: entry credit bundle, 1 selected model.
+- More models: mid credit bundle, 2–3 selected models.
+- Full access: maximum credit bundle, all supported models.
+- Alternative framing later: credits OR pay-as-you-go usage pricing rather than a pure monthly subscription. Owner can refine bundle prices later.
 
 ## Admin notes
 - Admin can enable/disable which models are available for purchase.
 - Members / user management section: coming later (after the bot itself is solid).
 - For now, focus is on making the trading engine and UI work correctly.
+
+**Payments status:** not implemented and intentionally do NOT gate the robot or desk. Only the owner uses it right now via the access code.
 
 ## Important rules to keep
 - Hard stop when market is closed (no trades, no AI calls).

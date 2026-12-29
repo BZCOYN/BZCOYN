@@ -6,6 +6,29 @@ import type { SettingsDTO } from "../../contracts/bzcoyn";
 import { DEFAULT_SETTINGS, SEED_MODELS } from "./config";
 
 let initPromise: Promise<void> | null = null;
+let dbDownUntil = 0;
+let dbDownLoggedAt = 0;
+const DB_RETRY_COOLDOWN_MS = 60_000;
+const DB_OP_TIMEOUT_MS = 3_500;
+const kvMemory = new Map<string, { value: unknown; at: number }>();
+const kvWritesInFlight = new Map<string, Promise<void>>();
+const auditMemory: { id: string; action: string; detail: string; createdAt: string }[] = [];
+
+function withTimeout<T>(work: Promise<T>, ms = DB_OP_TIMEOUT_MS): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("Database operation timed out")), ms)),
+  ]);
+}
+function noteDbFailure(e: unknown) {
+  dbDownUntil = Date.now() + DB_RETRY_COOLDOWN_MS;
+  const now = Date.now();
+  if (now - dbDownLoggedAt > 60_000) {
+    dbDownLoggedAt = now;
+    console.warn("[db] Temporarily using in-memory fallback:", e instanceof Error ? e.message.slice(0, 160) : "unavailable");
+  }
+}
+export function isDbCircuitOpen(): boolean { return dbDownUntil > Date.now(); }
 let settingsCache: { value: SettingsDTO; at: number } | null = null;
 export let emergencyMemoryOverride = false;
 export function setEmergencyMemoryOverride(on: boolean) { emergencyMemoryOverride = on; }
@@ -52,12 +75,17 @@ const DDL = [
 ];
 
 export async function ensureDb(): Promise<void> {
-  if (!initPromise) initPromise = (async () => {
+  if (dbDownUntil > Date.now()) throw new Error("Database temporarily unavailable (circuit breaker open).");
+  if (!initPromise) initPromise = withTimeout((async () => {
     const db = getDb(); for (const ddl of DDL) await db.execute(sql.raw(ddl));
     await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS bzcoyn_accounts_session_idx ON bzcoyn_accounts (session_id)`)).catch(() => undefined);
     await seedDefaults();
-  })().catch((e) => { initPromise = null; throw e; });
-  return initPromise;
+  })(), 8_000).then(() => { dbDownUntil = 0; }).catch((e) => {
+    initPromise = null;
+    noteDbFailure(e);
+    throw e;
+  });
+  return withTimeout(initPromise, 8_500);
 }
 
 async function seedDefaults() {
@@ -97,12 +125,43 @@ function rowToSettings(r: typeof bzcoynSettings.$inferSelect): SettingsDTO {
 }
 
 export async function getKv<T>(key: string): Promise<T | null> {
-  await ensureDb(); const rows = await getDb().select().from(bzcoynKv).where(eq(bzcoynKv.k, key)).limit(1);
-  if (!rows.length) return null; try { return JSON.parse(rows[0].v) as T; } catch { return null; }
+  const mem = kvMemory.get(key);
+  if (isDbCircuitOpen()) return mem ? (mem.value as T) : null;
+  try {
+    await ensureDb();
+    const rows = await withTimeout(getDb().select().from(bzcoynKv).where(eq(bzcoynKv.k, key)).limit(1), 2_500);
+    if (!rows.length) return mem ? (mem.value as T) : null;
+    const parsed = JSON.parse(rows[0].v) as T;
+    // Never overwrite a newer in-memory write with an older DB read.
+    if (!mem || Date.parse(rows[0].updatedAt?.toISOString?.() || "") >= mem.at - 1000) {
+      kvMemory.set(key, { value: parsed, at: Date.now() });
+      return parsed;
+    }
+    return mem.value as T;
+  } catch (e) {
+    noteDbFailure(e);
+    return mem ? (mem.value as T) : null;
+  }
 }
+/** Memory-first KV: resolves immediately from memory, mirrors to MySQL in background when reachable. */
 export async function setKv(key: string, value: unknown): Promise<void> {
-  await ensureDb(); const v = JSON.stringify(value);
-  await getDb().insert(bzcoynKv).values({ k: key, v, updatedAt: new Date() }).onDuplicateKeyUpdate({ set: { v, updatedAt: new Date() } });
+  const now = Date.now();
+  kvMemory.set(key, { value, at: now });
+  if (isDbCircuitOpen()) return;
+  if (!kvWritesInFlight.has(key)) {
+    const job = (async () => {
+      try {
+        await ensureDb();
+        const v = JSON.stringify(value);
+        await withTimeout(getDb().insert(bzcoynKv).values({ k: key, v, updatedAt: new Date() }).onDuplicateKeyUpdate({ set: { v, updatedAt: new Date() } }), 3_500);
+      } catch (e) {
+        noteDbFailure(e);
+      } finally {
+        kvWritesInFlight.delete(key);
+      }
+    })();
+    kvWritesInFlight.set(key, job);
+  }
 }
 function secretCipher() {
   if (!process.env.SESSION_SECRET) throw new Error("SESSION_SECRET must be set in server secrets before saving an API key in the database.");
@@ -122,7 +181,12 @@ export async function deleteServerSecret(name: string): Promise<void> {
 }
 
 export async function getSettings(force = false): Promise<SettingsDTO> {
-  await ensureDb(); if (!force && settingsCache && Date.now() - settingsCache.at < 2000) return settingsCache.value;
+  if (!force && settingsCache && Date.now() - settingsCache.at < 10_000) return settingsCache.value;
+  if (isDbCircuitOpen()) {
+    if (settingsCache) return settingsCache.value;
+    return { ...DEFAULT_SETTINGS, symbols: [...DEFAULT_SETTINGS.symbols], liveTradingEnabled: false, emergencyStop: emergencyMemoryOverride, updatedAt: new Date().toISOString() } as unknown as SettingsDTO;
+  }
+  await ensureDb();
   const rows = await getDb().select().from(bzcoynSettings).where(eq(bzcoynSettings.id, "main")).limit(1);
   const extra = await getKv<Record<string, unknown>>("settings_extra");
   const dto = { ...rowToSettings(rows[0]), ...(extra || {}) } as SettingsDTO;
@@ -217,7 +281,16 @@ export async function recordOrder(row: { idempotencyKey: string; fxAccountId: st
   await ensureDb(); await getDb().insert(bzcoynOrders).values({ id: crypto.randomUUID(), ...row, stopLoss: row.stopLoss ?? null, takeProfit: row.takeProfit ?? null, error: row.error ?? null }).onDuplicateKeyUpdate({ set: { fxOrderId: row.fxOrderId ?? null, state: row.state, error: row.error ?? null, updatedAt: new Date() } });
 }
 export async function getOrderByKey(key: string) { await ensureDb(); return (await getDb().select().from(bzcoynOrders).where(eq(bzcoynOrders.idempotencyKey, key)).limit(1))[0] || null; }
-export async function logAudit(actor: string, action: string, detail: string) { try { await ensureDb(); await getDb().insert(bzcoynAudit).values({ id: crypto.randomUUID(), actor, action, detail: detail.slice(0, 1000) }); } catch { /* non-fatal */ } }
+export async function logAudit(actor: string, action: string, detail: string) {
+  const row = { id: crypto.randomUUID(), action, detail: detail.slice(0, 1000), createdAt: new Date().toISOString() };
+  auditMemory.unshift(row);
+  if (auditMemory.length > 80) auditMemory.length = 80;
+  if (isDbCircuitOpen()) return;
+  try {
+    await ensureDb();
+    await withTimeout(getDb().insert(bzcoynAudit).values({ id: row.id, actor, action, detail: row.detail }), 3_000);
+  } catch (e) { noteDbFailure(e); }
+}
 export async function listAudit(limit = 30) { await ensureDb(); return (await getDb().select().from(bzcoynAudit).orderBy(desc(bzcoynAudit.createdAt)).limit(limit)).map((r) => ({ id: r.id, action: r.action, detail: r.detail, createdAt: r.createdAt.toISOString() })); }
 export async function testDbConnection(): Promise<number> { await ensureDb(); const t = Date.now(); await getDb().select().from(bzcoynSettings).where(eq(bzcoynSettings.id, "main")).limit(1); return Date.now() - t; }
 export async function listActiveLinkedAccounts() { await ensureDb(); return getDb().select().from(bzcoynAccounts).where(isNull(bzcoynAccounts.disconnectedAt)); }
