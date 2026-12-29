@@ -67,17 +67,17 @@ type PositionRow = {
   stopLoss: number | null; takeProfit: number | null; openedAt: string;
 };
 type MarketRow = {
-  base: "XAUUSD" | "BTCUSD"; symbol: string | null;
+  base: "XAUUSD" | "BTCUSD" | "US100" | "US30" | "US500"; symbol: string | null;
   quote: { bid: string; ask: string; spread: number | null; digits: number | null; stale: boolean; marketOpen: boolean; ageMs: number | null } | null;
 };
 
 async function buildSnapshot() {
-  const [verR, posR, xauR, btcR, dealsR] = await Promise.allSettled([
+  const bases = ["XAUUSD", "BTCUSD", "US100", "US30", "US500"] as const;
+  const [verR, posR, dealsR, ...marketR] = await Promise.allSettled([
     verifyDemoAccountCached(10_000),
     getPositionsCached(2_500),
-    getMarketCached("XAUUSD", 2_500),
-    getMarketCached("BTCUSD", 2_500),
     getTodayDealsCached(20_000),
+    ...bases.map((b) => getMarketCached(b, 2_500)),
   ]);
   const ver = verR.status === "fulfilled" ? verR.value : null;
   const info = ver?.info || null;
@@ -100,7 +100,7 @@ async function buildSnapshot() {
     };
   });
 
-  const mkMarket = (base: "XAUUSD" | "BTCUSD", r: PromiseSettledResult<Awaited<ReturnType<typeof getMarketCached>>>): MarketRow => {
+  const mkMarket = (base: typeof bases[number], r: PromiseSettledResult<Awaited<ReturnType<typeof getMarketCached>>>): MarketRow => {
     const m = r.status === "fulfilled" ? r.value : null;
     const q = m?.quote || null;
     return {
@@ -109,7 +109,7 @@ async function buildSnapshot() {
     };
   };
   // Market scan ALWAYS contains both pairs, even while quotes are still warming up.
-  const market: MarketRow[] = [mkMarket("XAUUSD", xauR), mkMarket("BTCUSD", btcR)];
+  const market: MarketRow[] = bases.map((base, i) => mkMarket(base, marketR[i]));
 
   const session = await getSession().catch(() => null);
   const rawDeals = dealsR.status === "fulfilled" ? dealsR.value : null;
@@ -202,7 +202,8 @@ route.get("/state", async (c) => {
 route.post("/bot/start", async (c) => {
   const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown };
   const rawSymbols = Array.isArray(b.symbols) ? b.symbols : ["XAUUSD", "BTCUSD"];
-  const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
+  const allowed = ["XAUUSD", "BTCUSD", "US100", "US30", "US500"];
+  const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => allowed.includes(x));
   const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0);
   invalidateCache("desk:");
   if (!r.ok) return c.json({ error: r.error, bot: publicBot() }, 422);
