@@ -1,25 +1,28 @@
 # Strategy stack
 
-Eagle Way is the only entry. The other documents add points. They cannot open a trade on their own.
+Each strategy votes on its own. They also work together.
 
-| Vote | Points | Role |
-|---|---|---|
-| Eagle Way zone (respect or break + retest) | 40 | Required |
-| Higher-timeframe structure agrees | 20 | Confluence |
-| Liquidity sweep just happened | 15 | Confluence |
-| Buy in discount / sell in premium | 10 | Confluence |
-| Fair value gap in the same direction | 10 | Confluence |
-| Impulse was faster than the pullback | 10 | Confluence |
-| Against the higher-timeframe bias | -40 | Veto |
+## Vote
 
-Score must be 50 or more. Eagle Way alone is 40, so at least one confluence must agree.
+Every check counts how many say up and how many say down:
 
-## Timeframes
+- Eagle Way
+- Higher-timeframe trend
+- Sniper pullback
+- Structure
+- Fair value gap
+- Scalp
+- Momentum
+- Liquidity sweep
 
-The robot reads candle numbers from the broker, not a picture of the chart.
+## When a trade is taken
 
-- 1h and 15m set the direction (higher highs / higher lows, or the opposite).
-- 5m finds the Eagle Way zone.
-- 1m confirms the close and is where the scalp is taken.
+1. One side must have more votes, at least 2.
+2. That side must agree with the higher-timeframe trend when the trend is known.
+3. A sniper entry in that direction must be ready. Strongest first: Eagle Way, then sniper pullback, then structure, then FVG, then scalp.
+4. If the votes agree but no entry is ready, it waits. The activity log shows the count.
 
-The terminal chart on the desk shows the same candles the robot is reading, so you can see the timeframe it is on.
+## Log
+
+- Waiting: `4 up, 2 down · Eagle Way buy, trend buy, ...`
+- Trade: the strategy that took it, then the vote, then who agreed.

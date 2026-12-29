@@ -327,34 +327,73 @@ function swept(candles: Candle[], side: "buy" | "sell"): boolean {
  * Against the higher-timeframe bias              -40
  * A trade needs 50 or more. One idea alone is not enough.
  */
-export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
+
+/** Short vote line for the activity log when no trade is taken yet. */
+export function strategyVote(c1: Candle[], c5: Candle[], htf: Candle[] = []): string {
   const frame = htf.length ? htf : c5;
   const bias = htfBias(frame);
+  const votes: string[] = [];
   const eagle = eagleWay(c5.length >= 12 ? c5 : c1, frame);
+  if (eagle) votes.push(`Eagle Way ${eagle.direction}`);
+  if (bias) votes.push(`trend ${bias}`);
+  const sniper = detectSniper(c1, c5);
+  if (sniper) votes.push(`sniper ${sniper.direction}`);
+  const structure = detectSetup(c1, c5);
+  if (structure) votes.push(`structure ${structure.direction}`);
+  const fvg = detectFvgStructure(c1, bias);
+  if (fvg) votes.push(`FVG ${fvg.direction}`);
+  const scalp = detectScalp(c1);
+  if (scalp) votes.push(`scalp ${scalp.direction}`);
+  const momentum = detectMomentum(c1);
+  if (momentum) votes.push(`momentum ${momentum.direction}`);
+  const up = votes.filter((v) => v.endsWith("buy")).length;
+  const down = votes.filter((v) => v.endsWith("sell")).length;
+  return votes.length ? `${up} up, ${down} down · ${votes.join(", ")}` : "No strategy has a read yet";
+}
+
+type Vote = { name: string; side: "buy" | "sell" };
+
+/** Every strategy votes on its own. Majority plus the trend picks the side. The first sniper in that side takes the trade. */
+export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
+  const frame = htf.length ? htf : c5;
   const last = c1[c1.length - 1];
   if (!last) return null;
-  // Eagle Way is the only entry. Everything else is a confluence on top of it.
-  if (!eagle) return null;
-  let side: "buy" | "sell" | null = eagle.direction;
-  let score = 0;
-  const reasons: string[] = [];
-  score += 40; reasons.push("Eagle Way zone");
-  if (bias === side) { score += 20; reasons.push("HTF structure"); }
-  else if (bias && bias !== side) { score -= 40; reasons.push("against HTF"); }
-  if (inValue(frame, side)) { score += 10; reasons.push(side === "buy" ? "discount" : "premium"); }
-  if (swept(c1, side)) { score += 15; reasons.push("liquidity sweep"); }
-  const fvg = detectFvgStructure(c1, side);
-  if (fvg && fvg.direction === side) { score += 10; reasons.push("FVG"); }
-  const impulse = momentumAgrees(c1, side);
-  if (impulse) { score += 10; reasons.push("momentum"); }
-  if (score < 50) return null;
+  const bias = htfBias(frame);
+  const eagle = eagleWay(c5.length >= 12 ? c5 : c1, frame);
+  const sniper = detectSniper(c1, c5);
+  const structure = detectSetup(c1, c5);
+  const fvg = detectFvgStructure(c1, bias);
+  const scalp = detectScalp(c1);
+  const momentum = detectMomentum(c1);
+  const votes: Vote[] = [];
+  if (eagle) votes.push({ name: "Eagle Way", side: eagle.direction });
+  if (bias) votes.push({ name: "HTF trend", side: bias });
+  if (sniper) votes.push({ name: "Sniper", side: sniper.direction });
+  if (structure) votes.push({ name: "Structure", side: structure.direction });
+  if (fvg) votes.push({ name: "FVG", side: fvg.direction });
+  if (scalp) votes.push({ name: "Scalp", side: scalp.direction });
+  if (momentum) votes.push({ name: "Momentum", side: momentum.direction });
+  if (swept(c1, "buy")) votes.push({ name: "Liquidity sweep", side: "buy" });
+  else if (swept(c1, "sell")) votes.push({ name: "Liquidity sweep", side: "sell" });
+  const buys = votes.filter((v) => v.side === "buy");
+  const sells = votes.filter((v) => v.side === "sell");
+  const tally = `${buys.length} up, ${sells.length} down`;
+  // Direction needs a clear majority and must agree with the higher-timeframe trend when the trend is known.
+  let side: "buy" | "sell" | null = null;
+  if (buys.length >= sells.length + 1 && buys.length >= 2 && (bias === null || bias === "buy")) side = "buy";
+  else if (sells.length >= buys.length + 1 && sells.length >= 2 && (bias === null || bias === "sell")) side = "sell";
+  if (!side) return null;
+  // Sniper entry in the agreed direction. Strongest first.
+  const entry = [eagle, sniper, structure, fvg, scalp].find((s) => s && s.direction === side) || null;
+  if (!entry) return null;
+  const names = (side === "buy" ? buys : sells).map((v) => v.name).join(", ");
   return {
     direction: side,
-    candleTimeMs: eagle?.candleTimeMs ?? last.timeMs,
-    atr: eagle?.atr ?? fvg?.atr ?? 0,
-    ema20: eagle?.ema20 ?? fvg?.ema20 ?? last.close,
-    stop: eagle?.stop ?? fvg?.stop,
-    reason: `${side.toUpperCase()} ${score}: ${reasons.join(", ")}`,
+    candleTimeMs: entry.candleTimeMs || last.timeMs,
+    atr: entry.atr || 0,
+    ema20: entry.ema20 || last.close,
+    stop: entry.stop,
+    reason: `${entry.reason} | ${tally} | with ${names}`,
   };
 }
 
@@ -670,7 +709,12 @@ export async function tick() {
         const htf = r1h.length >= 20 ? r1h : r15;
 
         const cand = chooseSignal(c1, c5, htf);
-        if (!cand) { bot.status[base] = `Watching ${m.symbol} structure`; continue; }
+        if (!cand) {
+          const vote = strategyVote(c1, c5, htf);
+          bot.status[base] = vote;
+          if (bot.lastSkipNote[base] !== vote) { bot.lastSkipNote[base] = vote; addLog({ kind: "skip", symbol: m.symbol, text: vote }); }
+          continue;
+        }
         if (bot.lastCandle[base] === cand.candleTimeMs) {
           bot.status[base] = `${openHere > 0 ? `${openHere} open · ` : ""}Analysing ${m.symbol}`;
           continue;
