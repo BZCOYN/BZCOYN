@@ -390,6 +390,14 @@ export function sniperEntry(c1: Candle[], c5: Candle[], side: "buy" | "sell"): S
   // Eagle Way zone in the same direction is also an entry. It is the main strategy.
   const eagle = eagleWay(c5.length >= 12 ? c5 : c1, c5.length >= 12 ? c5 : c1);
   if (eagle && eagle.direction === side) return { ...eagle, reason: `Sniper · ${eagle.reason}` };
+  // Vote has a side and the last candle closed that way. Stop sits beyond the recent swing.
+  const swing = c1.slice(-6, -1);
+  if (side === "buy" && last.close > last.open && last.close > c1[c1.length - 2].close) {
+    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: Math.min(...swing.map((c) => c.low), last.low) - buf, reason: "Sniper · vote buy, candle confirmed" };
+  }
+  if (side === "sell" && last.close < last.open && last.close < c1[c1.length - 2].close) {
+    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: Math.max(...swing.map((c) => c.high), last.high) + buf, reason: "Sniper · vote sell, candle confirmed" };
+  }
   return null;
 }
 
@@ -414,8 +422,8 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
   const bias = htfBias(frame);
   // Trend is a gate, not a tie-break. It must agree or be unknown. A tie in weight waits.
   let side: "buy" | "sell" | null = null;
-  if (upW > downW && upW >= 5 && (bias === null || bias === "buy")) side = "buy";
-  else if (downW > upW && downW >= 5 && (bias === null || bias === "sell")) side = "sell";
+  if (upW > downW + 1 && upW >= 4 && (bias === null || bias === "buy")) side = "buy";
+  else if (downW > upW + 1 && downW >= 4 && (bias === null || bias === "sell")) side = "sell";
   if (!side) return null;
   const entry = sniperEntry(c1, c5, side);
   if (!entry) return null;
