@@ -118,9 +118,11 @@ export function clientIp(c: Context): string {
 }
 
 export function verifyAccessCode(code: string): boolean {
-  const expected = process.env.ADMIN_ACCESS_CODE || "";
-  if (!expected) return false;
-  return safeEqual(hmac(`code:${code}`), hmac(`code:${expected}`));
+  const admin = process.env.ADMIN_ACCESS_CODE || "";
+  const desk = process.env.DESK_ACCESS_CODE || "";
+  if (admin && safeEqual(hmac(`code:${code}`), hmac(`code:${admin}`))) return true;
+  if (desk && safeEqual(hmac(`code:${code}`), hmac(`code:${desk}`))) return true;
+  return false;
 }
 
 function readDeskToken(raw: string | undefined | null): { exp: number; token: string } | null {

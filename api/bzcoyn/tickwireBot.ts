@@ -311,9 +311,13 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   const dec = Math.max(0, (String(step).split(".")[1] || "").length);
   const floorStep = (v: number) => Math.floor(v / step + 1e-9) * step;
 
+  // Equity tiers for the robot: small accounts stay small, bigger accounts can step up.
+  // Hard ceiling is DEMO_BOT_LIMITS.maxLotSize (0.15 for now).
+  const tierCap = !opts.forRobot ? maxCap
+    : equity < 5_000 ? Math.min(0.05, maxCap)
+    : Math.min(DEMO_BOT_LIMITS.maxLotSize, maxCap);
   const lotByRisk = floorStep(riskBudget / lossPerLot);
-  const growthFloor = opts.forRobot ? Math.min(growthLotCap(spec.minVolume, equity, bot.baselineEquity), maxCap) : 0;
-  let lot = Math.min(floorStep(Math.max(lotByRisk, growthFloor)), maxCap);
+  let lot = Math.min(floorStep(Math.max(lotByRisk, spec.minVolume)), tierCap);
   const minLotRisk = lossPerLot * spec.minVolume;
   const out = {
     symbol: m.symbol, side, entry,
@@ -502,7 +506,9 @@ export async function tick() {
         if (!m.quote || m.quote.stale) { bot.status[base] = "Paused · stale quote"; continue; }
 
         const openManaged = positions.filter((p) => baseOfBrokerSymbol(p.symbol) !== null).length;
-        if (openManaged >= DEMO_BOT_LIMITS.maxPositions) { bot.status[base] = `${openManaged} open · max 5 · managing`; continue; }
+        const bigLotOpen = positions.some((p) => baseOfBrokerSymbol(p.symbol) !== null && Number(p.volume) >= 0.5);
+        const maxOpenNow = bigLotOpen ? 1 : DEMO_BOT_LIMITS.maxPositions;
+        if (openManaged >= maxOpenNow) { bot.status[base] = `${openManaged} open · max ${maxOpenNow} · managing`; continue; }
         const openHere = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base).length;
         if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = `${openHere} open · managing`; continue; }
 

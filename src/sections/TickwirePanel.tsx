@@ -266,7 +266,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Zap className="h-4 w-4 text-[#00F48E]" />
-              <h1 className="font-display text-[17px] font-bold tracking-wide text-white">HF AI Bot</h1>
+              <h1 className="font-display text-[17px] font-bold tracking-wide text-white">HFT AI Bot</h1>
             </div>
             <div className="flex items-center gap-2">
               <button type="button" onClick={() => void resetDesk()} disabled={busyBot} className="rounded-full border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-[#8fb3a0] hover:border-[#00F48E]/40 hover:text-[#00F48E]">
@@ -461,7 +461,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </div>
           )}
 
-          <div className="mt-2 max-h-[220px] space-y-1.5 overflow-y-auto pr-1">
+          <div className="mt-2 space-y-1.5">
             {positions.map((p: DeskPosition) => {
               const sell = p.side === "sell";
               const pnlCls = p.netProfit > 0 ? "text-[#00F48E]" : p.netProfit < 0 ? "text-[#ff5d6d]" : "text-white";

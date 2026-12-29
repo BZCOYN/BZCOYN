@@ -24,7 +24,7 @@ export const DEMO_BOT_LIMITS = {
   maxBasketRiskPct: 40,     // aggregate open stop-loss risk cap (% of equity)
   dailyLossPct: 100,        // disabled — robot only stops on target, stop click, or blown account
   maxDailyTrades: 400,      // high enough for active scalping; still bounded
-  maxLotSize: 1.0,          // absolute lot ceiling inside the risk gate
+  maxLotSize: 0.15,         // hard ceiling for now — change in admin later
   maxMarginUsagePct: 50,
   minFreeMarginPct: 20,
 };
