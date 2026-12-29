@@ -333,11 +333,12 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
   const eagle = eagleWay(c5.length >= 12 ? c5 : c1, frame);
   const last = c1[c1.length - 1];
   if (!last) return null;
-  let side: "buy" | "sell" | null = eagle?.direction ?? bias;
-  if (!side) return null;
+  // Eagle Way is the only entry. Everything else is a confluence on top of it.
+  if (!eagle) return null;
+  let side: "buy" | "sell" | null = eagle.direction;
   let score = 0;
   const reasons: string[] = [];
-  if (eagle && eagle.direction === side) { score += 40; reasons.push("Eagle Way zone"); }
+  score += 40; reasons.push("Eagle Way zone");
   if (bias === side) { score += 20; reasons.push("HTF structure"); }
   else if (bias && bias !== side) { score -= 40; reasons.push("against HTF"); }
   if (inValue(frame, side)) { score += 10; reasons.push(side === "buy" ? "discount" : "premium"); }
