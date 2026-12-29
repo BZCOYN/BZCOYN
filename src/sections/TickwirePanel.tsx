@@ -52,6 +52,11 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [closingId, setClosingId] = useState<string | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [accountMode, setAccountMode] = useState<"login" | "signup">("signup");
+  const [accountEmail, setAccountEmail] = useState("");
+  const [accountPassword, setAccountPassword] = useState("");
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [accountMsg, setAccountMsg] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const pick = overrides.pick ?? (bot?.symbols?.length ? bot.symbols : initialPrefs.pick);
@@ -118,6 +123,23 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
     } finally {
       setBusyBot(false);
     }
+  }
+
+
+  async function submitAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (accountBusy) return;
+    setAccountBusy(true); setAccountMsg(null);
+    try {
+      const r = await apiFetch<{ ok: boolean; message?: string }>(accountMode === "signup" ? "/api/auth/signup" : "/api/auth/login", {
+        method: "POST", body: JSON.stringify({ email: accountEmail, password: accountPassword }), timeoutMs: 12_000,
+      });
+      setAccountMsg(accountMode === "signup" ? (r.message || "Account created. You can log in now.") : "Logged in.");
+      setAccountPassword("");
+      if (accountMode === "signup") setAccountMode("login");
+    } catch (err) {
+      setAccountMsg(err instanceof Error ? err.message : "Could not reach the account service.");
+    } finally { setAccountBusy(false); }
   }
 
   async function toggleBot() {
@@ -222,6 +244,20 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             {!fresh ? "Updating…" : dataError ? "Reconnecting" : "Synced"}
           </span>
         </header>
+
+
+        <section className="panel mt-3 rounded-3xl p-4">
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => { setAccountMode("signup"); setAccountMsg(null); }} className={`min-h-[40px] rounded-xl text-xs font-semibold ${accountMode === "signup" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>Sign up</button>
+            <button type="button" onClick={() => { setAccountMode("login"); setAccountMsg(null); }} className={`min-h-[40px] rounded-xl text-xs font-semibold ${accountMode === "login" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>Log in</button>
+          </div>
+          <form onSubmit={submitAccount} className="mt-3 space-y-2">
+            <input type="email" value={accountEmail} onChange={(e) => setAccountEmail(e.target.value)} required placeholder="Email" className="w-full rounded-xl border border-white/10 bg-black/50 px-3 py-3 text-sm text-white" />
+            <input type="password" value={accountPassword} onChange={(e) => setAccountPassword(e.target.value)} required minLength={6} placeholder="Password" className="w-full rounded-xl border border-white/10 bg-black/50 px-3 py-3 text-sm text-white" />
+            <button type="submit" disabled={accountBusy} className="btn-primary flex min-h-[46px] w-full items-center justify-center rounded-2xl text-sm font-bold">{accountBusy ? "Working…" : accountMode === "signup" ? "Create account" : "Log in"}</button>
+          </form>
+          {accountMsg && <p className="mt-2 text-xs text-[#8fb3a0]">{accountMsg}</p>}
+        </section>
 
         {/* Top three status cards */}
         <section className="mt-4 grid grid-cols-3 gap-2.5" aria-label="Desk status">
