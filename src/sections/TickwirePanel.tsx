@@ -25,7 +25,7 @@ export function useTickwireHealth() {
 }
 
 const MODELS = [
-  { id: "chatgpt", name: "ChatGPT", src: "/brand/openai-blossom-white.svg", bg: "bg-emerald-500/20" },
+  { id: "chatgpt", name: "ChatGPT", src: "/brand/chatgpt.svg", bg: "bg-emerald-500/20" },
   { id: "grok", name: "Grok", src: "/brand/grok-x.svg", bg: "bg-black" },
   { id: "claude", name: "Claude", src: "/brand/claude-spark.svg", bg: "bg-orange-500/15" },
   { id: "gemini", name: "Gemini", src: "/brand/gemini-sparkle.svg", bg: "bg-sky-500/15" },
@@ -158,7 +158,7 @@ export default function TickwirePanel({ health, onUseFxapis }: { health: Tickwir
 
       <section className="panel mt-4 rounded-3xl p-4">
         <h2 className="font-display text-base font-semibold">Live trades</h2>
-        {!positions.length && <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-[#8c96a5]">No open trades. The robot takes the next closed 1-minute candle.</p>}
+        {!positions.length && <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-[#8c96a5]">{live ? "Looking for a trade now." : "Start the robot. It looks for a trade the moment it starts."}</p>}
         <div className="mt-2 space-y-2">
           {positions.map((p) => {
             const sell = p.type.endsWith("SELL"), mark = symbolSrc(p.symbol);
