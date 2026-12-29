@@ -8,33 +8,46 @@ import TargetRiskPanel from "@/components/TargetRiskPanel";
 
 type Msg = { kind: "ok" | "err"; text: string };
 const TV: Record<string, string> = { XAUUSD: "OANDA:XAUUSD", BTCUSD: "BINANCE:BTCUSDT" };
+const TFS = [["D", "Daily"], ["240", "4H"], ["60", "1H"], ["15", "15m"], ["5", "5m"], ["1", "1m"]] as const;
 
-function AdminChart() {
-  const [base, setBase] = useState<"XAUUSD" | "BTCUSD">("XAUUSD");
-  const [tf, setTf] = useState("1");
+function LivePane({ base, tf }: { base: "XAUUSD" | "BTCUSD"; tf: string }) {
   const symbol = TV[base];
-  const src = `https://s.tradingview.com/widgetembed/?frameElementId=tv&symbol=${encodeURIComponent(symbol)}&interval=${tf}&hidesidetoolbar=0&symboledit=1&saveimage=0&toolbarbg=0b0f14&studies=[]&theme=dark&style=1&timezone=Africa%2FJohannesburg&withdateranges=1&hideideas=1&studies_overrides={}&overrides={}&enabled_features=[]&disabled_features=[]&locale=en&utm_source=bzcoyn`;
+  const src = `https://s.tradingview.com/widgetembed/?frameElementId=tv-${base}&symbol=${encodeURIComponent(symbol)}&interval=${tf}&hidesidetoolbar=1&symboledit=0&saveimage=0&toolbarbg=0b0f14&studies=[]&theme=dark&style=1&timezone=Africa%2FJohannesburg&withdateranges=0&hideideas=1&locale=en&utm_source=bzcoyn`;
+  const label = TFS.find((x) => x[0] === tf)?.[1] ?? tf;
   return (
-    <div className="panel mt-4 rounded-3xl p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="font-display text-lg font-semibold">Live market</p>
-          <p className="mt-1 text-xs text-[#9aa4b2]">Admin only. Not shown on the desk.</p>
-        </div>
-        <div className="flex gap-1.5">
-          {(["XAUUSD", "BTCUSD"] as const).map((b) => <button key={b} type="button" onClick={() => setBase(b)} className={`rounded-xl px-3 py-2 text-xs font-semibold ${base === b ? "btn-primary" : "btn-ghost"}`}>{b}</button>)}
-        </div>
+    <div className="overflow-hidden rounded-2xl border border-white/10 bg-black">
+      <div className="flex items-center justify-between px-3 py-2 text-xs">
+        <span className="font-semibold text-white">{base}</span>
+        <span className="font-mono-num text-[#6fb1ff]">{label}</span>
       </div>
-      <div className="mt-3 flex gap-1.5">
-        {[["1", "1m"], ["5", "5m"], ["15", "15m"], ["60", "1h"]].map(([v, label]) => <button key={v} type="button" onClick={() => setTf(v)} className={`rounded-xl px-3 py-2 text-xs font-semibold ${tf === v ? "btn-primary" : "btn-ghost"}`}>{label}</button>)}
-      </div>
-      <div className="mt-3 h-[70vh] overflow-hidden rounded-2xl border border-white/10 bg-black">
-        <iframe key={`${symbol}-${tf}`} title="TradingView" src={src} className="h-full w-full" allow="fullscreen" />
-      </div>
+      <iframe key={`${symbol}-${tf}`} title={`${base} ${label}`} src={src} className="h-[42vh] w-full" allow="fullscreen" />
     </div>
   );
 }
 
+function AdminChart() {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setStep((s) => (s + 1) % TFS.length), 20000);
+    return () => window.clearInterval(id);
+  }, []);
+  const tf = TFS[step][0];
+  return (
+    <div className="panel mt-4 rounded-3xl p-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="font-display text-lg font-semibold">Live market</p>
+          <p className="mt-1 text-xs text-[#9aa4b2]">Admin only. Gold and Bitcoin together. Timeframes move on their own, daily first, then down to 1m.</p>
+        </div>
+        <span className="font-mono-num text-xs text-[#6fb1ff]">{TFS[step][1]}</span>
+      </div>
+      <div className="mt-3 space-y-3">
+        <LivePane base="XAUUSD" tf={tf} />
+        <LivePane base="BTCUSD" tf={tf} />
+      </div>
+    </div>
+  );
+}
 
 export default function Admin() {
   const [auth, setAuth] = useState<"loading" | "gate" | "in">("loading"), [codeOk, setCodeOk] = useState(true), [code, setCode] = useState("");

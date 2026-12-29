@@ -1,24 +1,23 @@
 # Admin live chart
 
-Added so the owner can see a real live chart. It is not part of the robot.
+Owner-only. Not on the desk. Not used by the robot.
 
 ## Where
 
 - Route: `/admin`
 - Tab: Live chart
-- File: `src/pages/Admin.tsx` (`AdminChart`)
-- The main desk (`TickwirePanel`) does not show this chart.
+- File: `src/pages/Admin.tsx`
 
 ## What it shows
 
-- Gold: `OANDA:XAUUSD`
-- Bitcoin: `BINANCE:BTCUSDT`
-- Timeframes: 1m, 5m, 15m, 1h
-- Source: TradingView widget embed. It is a picture for the admin. The robot does not read it.
+- Gold on top: `OANDA:XAUUSD`
+- Bitcoin below: `BINANCE:BTCUSDT`
+- Both are visible at once. No switching.
+- Timeframes cycle automatically every 20 seconds: Daily, 4H, 1H, 15m, 5m, 1m.
+- Daily is first because Eagle Way starts from the daily.
 
 ## What was not changed
 
-- Eagle Way is still the only entry.
-- Other strategies are still confluences.
-- No new API was added for the robot.
-- No chart was added to the public desk.
+- Robot logic.
+- Desk layout.
+- Strategy stack.
