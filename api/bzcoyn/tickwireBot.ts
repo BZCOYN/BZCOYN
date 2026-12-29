@@ -297,14 +297,34 @@ export function eagleWay(exec: Candle[], htf: Candle[]): SetupCandidate | null {
   return null;
 }
 
-export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
-  const eagle = eagleWay(c5.length >= 12 ? c5 : c1, htf.length ? htf : c5);
-  if (eagle) return eagle;
-  const bias = htfBias(htf.length ? htf : c5);
-  const agrees = (s: SetupCandidate | null) => s && (bias === null || s.direction === bias);
-  const struct = detectSetup(c1, c5) ?? detectSniper(c1, c5);
-  if (agrees(struct)) return struct;
+/**
+ * Sniper entry: the last closed candle must sweep a recent high or low and close back inside.
+ * A wick into the level is not enough. The close has to reject it.
+ * Stop sits just beyond the swept wick.
+ */
+export function sniperSweep(c1: Candle[]): SetupCandidate | null {
+  if (c1.length < 16) return null;
+  const i = c1.length - 1, last = c1[i], a = atrSeries(c1, 14)[i];
+  if (a == null || !(a > 0)) return null;
+  const look = c1.slice(Math.max(0, i - 12), i);
+  const recentHigh = Math.max(...look.map((c) => c.high));
+  const recentLow = Math.min(...look.map((c) => c.low));
+  const sweptLow = last.low < recentLow && last.close > recentLow && last.close > last.open;
+  const sweptHigh = last.high > recentHigh && last.close < recentHigh && last.close < last.open;
+  if (sweptLow) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: 0, stop: last.low - 0.12 * a, reason: "Sniper sweep of lows, close back inside" };
+  if (sweptHigh) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: 0, stop: last.high + 0.12 * a, reason: "Sniper sweep of highs, close back inside" };
   return null;
+}
+
+export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
+  const exec = c5.length >= 12 ? c5 : c1;
+  const sweep = sniperSweep(c1);
+  if (!sweep) return null;
+  const eagle = eagleWay(exec, htf.length ? htf : c5);
+  if (!eagle || eagle.direction !== sweep.direction) return null;
+  const stopDist = Math.abs(c1[c1.length - 1].close - (sweep.stop ?? c1[c1.length - 1].close));
+  if (sweep.atr && stopDist > 2.8 * sweep.atr) return null;
+  return { ...sweep, reason: `Sniper · ${eagle.reason}` };
 }
 
 function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
@@ -601,7 +621,7 @@ export async function tick() {
 
         const cand = chooseSignal(c1, c5, htf);
         if (!cand) {
-          const note = `${base} ready · watching for an Eagle Way zone.`;
+          const note = `${base} ready · waiting for a liquidity sweep that closes back inside a zone.`;
           bot.status[base] = "Ready";
           if (bot.lastSkipNote[base] !== note) { bot.lastSkipNote[base] = note; addLog({ kind: "skip", symbol: m.symbol, text: note }); }
           continue;
