@@ -21,7 +21,7 @@ export const DEMO_BOT_LIMITS = {
   minLotMaxRiskPct: 1.5,    // allow broker minimum lot only when its SL risk <= 1.5% of equity
   riskPerTradePct: 1,       // 1% equity SL risk budget per scalp
   maxBasketRiskPct: 3,      // total open stop-loss risk <= 3% of equity
-  dailyLossPct: 3,          // 3% daily equity drawdown latches robot OFF until next Johannesburg day
+  dailyLossPct: 100,          // 3% daily equity drawdown latches robot OFF until next Johannesburg day
   maxDailyTrades: 16,       // hard daily new-trade cap (blocks overtrading chop)
   maxLotSize: 0.01,         // hard lot ceiling per scalp order (default 0.01 lot, never 0.05 baskets)
   maxMarginUsagePct: 25,

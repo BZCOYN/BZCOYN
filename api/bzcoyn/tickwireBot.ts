@@ -189,8 +189,9 @@ export async function startBot(symbols: TickwireBase[], _useAi = false, target =
   try {
     const v = await withTimeout(verifyDemoAccountCached(10_000), 9_000, "Broker verification timed out. Press Start to retry.");
     if (!v.ok) return { ok: false as const, error: `Cannot start: ${v.reasons.join(" ")}` };
-    const lock = await refreshDayLockFromBroker(Number(target) > 0 ? Number(target) : bot.target);
-    if (lock.lossLocked) return { ok: false as const, error: lock.reason || "Daily loss lock is active until Johannesburg midnight." };
+    // Daily loss lock is off. Clear any old latch so Start is never blocked by it.
+    commitDayLock({ date: new Date().toISOString().slice(0, 10), startEquity: null, lossLocked: false, targetLocked: false, reason: null });
+    const lock = { lossLocked: false, targetLocked: false, reason: null as string | null };
     if (lock.targetLocked) {
       const newTarget = Number(target) || 0;
       // Allow starting again only if the user raised the target above today's reached net.
@@ -443,8 +444,8 @@ export async function tick() {
       });
       if (JSON.stringify(nextLock) !== JSON.stringify(prevLock)) commitDayLock(nextLock);
       bot.targetHit = nextLock.targetLocked;
-      if (nextLock.lossLocked || nextLock.targetLocked) {
-        // Close bot-owned positions on daily lock (never touch manual positions).
+      if (false && (nextLock.lossLocked || nextLock.targetLocked)) {
+        // Daily loss lock is off. This block does not run.
         for (const p of botPositions) {
           if (now - (closeTried.get(p.id) || 0) < 45_000) continue;
           closeTried.set(p.id, now);
@@ -465,10 +466,7 @@ export async function tick() {
       const selected = bot.symbols.includes(base);
       if (!selected) { bot.status[base] = "Not selected"; continue; }
       if (!isBrokerSessionOpen(base)) { bot.status[base] = "Market closed"; continue; }
-      if (scalpDayLockState.current?.lossLocked || scalpDayLockState.current?.targetLocked) {
-        bot.status[base] = scalpDayLockState.current.lossLocked ? "Daily loss lock" : "Target reached";
-        continue;
-      }
+      if (false) { continue; }
       try {
         const freshPos = await getPositionsCached(1_500).catch(() => positions);
         const m = await getMarketCached(base, 3_000);
