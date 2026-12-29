@@ -407,42 +407,46 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
           continue;
         }
       }
-      // Money-based trail (account currency). Protect profit instead of giving it back.
-      // Stages (ZAR / account currency on the open P&L of this trade):
-      //   >= 5  : tighten so remaining loss is about half the original risk
-      //   >= 10 : move to near breakeven
-      //   >= 20 : lock about 25% of the open profit
-      //   >= 25 : lock about 60% of the open profit
-      // TP is also pulled closer once the trade is clearly in profit.
-      const lastMove = trailTried.get(p.id) ?? 0;
-      if (ageMs >= 20_000 && hasSl && now - lastMove >= 30_000) {
-        try {
-          const [spec, price] = await Promise.all([getSpecCached(p.symbol), tw.price(id, p.symbol, 4_000)]);
-          const entry = p.openPrice;
-          const current = isSell ? price.bid : price.ask;
-          const move = isSell ? entry - current : current - entry;
-          if (move > 0 && net >= 5) {
-            const lockFrac = net >= 25 ? 0.6 : net >= 20 ? 0.25 : net >= 10 ? 0.05 : 0;
-            const rawSl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
-            const minDist = Math.max(spec.point * 5, (spec.stopsLevel || 0) * spec.point, (price.ask - price.bid) * 1.2);
-            const tightened = isSell ? Math.min(rawSl, current + minDist) : Math.max(rawSl, current - minDist);
-            const better = isSell ? tightened < (p.stopLoss || Infinity) : tightened > (p.stopLoss || 0);
-            let newTp: number | null = p.takeProfit ?? null;
-            if (net >= 15 && p.takeProfit) {
-              const closer = isSell ? Math.max(p.takeProfit, current - move * 0.35) : Math.min(p.takeProfit, current + move * 0.35);
-              const tpOk = isSell ? closer < current : closer > current;
-              if (tpOk) newTp = Number(closer.toFixed(spec.digits));
-            }
-            if (better || (newTp != null && newTp !== p.takeProfit)) {
-              trailTried.set(p.id, now);
-              const newSl = Number(tightened.toFixed(spec.digits));
-              const r = await modifyTickwirePosition(p.id, newSl, newTp, `bot-trail-${p.id}-${Math.floor(now / 30_000)}`);
-              if (r.ok) addLog({ kind: "trade", symbol: p.symbol, text: `Trail on ${isSell ? "SELL" : "BUY"}: SL moved to lock ~${Math.round(lockFrac * 100)}% of +${net.toFixed(2)}.` });
-            }
-          }
-        } catch { /* next tick */ }
-      }
+      // Individual trail removed. The basket trail below moves SL and TP together.
     }
+  }
+  // One SL and one TP for every leg of the same pair and side.
+  const groups = new Map<string, TwPosition[]>();
+  for (const p of positions) {
+    if (!isBotComment(p.comment) || !baseOfBrokerSymbol(p.symbol)) continue;
+    const key = `${p.symbol}:${p.type.endsWith("SELL") ? "sell" : "buy"}`;
+    const arr = groups.get(key) || [];
+    arr.push(p);
+    groups.set(key, arr);
+  }
+  for (const [key, legs] of groups) {
+    if (trailTried.get(key) && now - (trailTried.get(key) || 0) < 30_000) continue;
+    const isSell = key.endsWith("sell");
+    const net = legs.reduce((s, p) => s + (Number(p.profit) || 0) + (Number(p.swap) || 0) + (Number(p.commission) || 0), 0);
+    if (net < 5) continue;
+    try {
+      const sample = legs[0];
+      const [spec, price] = await Promise.all([getSpecCached(sample.symbol), tw.price(id, sample.symbol, 4_000)]);
+      const entry = legs.reduce((s, p) => s + p.openPrice, 0) / legs.length;
+      const current = isSell ? price.bid : price.ask;
+      const move = isSell ? entry - current : current - entry;
+      if (move <= 0) continue;
+      const lockFrac = net >= 25 ? 0.6 : net >= 20 ? 0.25 : net >= 10 ? 0.05 : 0;
+      const rawSl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
+      const minDist = Math.max(spec.point * 5, (spec.stopsLevel || 0) * spec.point, (price.ask - price.bid) * 1.2);
+      const tightened = isSell ? Math.min(rawSl, current + minDist) : Math.max(rawSl, current - minDist);
+      const newSl = Number(tightened.toFixed(spec.digits));
+      const avgTp = legs.reduce((s, p) => s + (p.takeProfit || 0), 0) / legs.length;
+      let newTp: number | null = avgTp || null;
+      if (net >= 15 && avgTp) {
+        const closer = isSell ? Math.max(avgTp, current - move * 0.35) : Math.min(avgTp, current + move * 0.35);
+        const tpOk = isSell ? closer < current : closer > current;
+        if (tpOk) newTp = Number(closer.toFixed(spec.digits));
+      }
+      trailTried.set(key, now);
+      await Promise.all(legs.map((p) => modifyTickwirePosition(p.id, newSl, newTp, `bot-basket-${p.id}-${Math.floor(now / 30_000)}`).catch(() => undefined)));
+      addLog({ kind: "trade", symbol: sample.symbol, text: `Basket ${isSell ? "SELL" : "BUY"}: SL and TP moved together on ${legs.length} orders (lock ~${Math.round(lockFrac * 100)}% of +${net.toFixed(2)}).` });
+    } catch { /* next tick */ }
   }
 }
 
@@ -559,31 +563,25 @@ export async function tick() {
         }
         const slots = Math.min(5, DEMO_BOT_LIMITS.maxPositions - openManaged);
         if (slots < 1) { bot.status[base] = "Basket full"; continue; }
-        let filled = 0;
-        for (let i = 1; i <= slots; i++) {
-          const r = await placeTickwireOrder({
-            base, side: cand.direction, volume: "0.02",
-            stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
-            idempotencyKey: `bot-${base}-${cand.candleTimeMs}-b${i}`,
-            source: "engine",
-            prefetched: plan.prefetched,
-          });
-          if (r.ok) {
-            filled += 1;
-            addLog({ kind: "trade", symbol: m.symbol, text: `Basket ${i}/${slots} ${cand.direction.toUpperCase()} 0.02 at ${r.result?.price ?? plan.entry}. ${cand.reason}.` });
-          } else if (r.state === "unknown") {
-            bot.status[base] = "Checking broker fill…";
-            addLog({ kind: "error", symbol: m.symbol, text: r.message });
-            break;
-          } else {
-            addLog({ kind: "skip", symbol: m.symbol, text: `Basket leg ${i} not placed: ${r.message}` });
-            break;
-          }
-        }
+        // Same level for every leg: one SL, one TP, sent together.
+        const results = await Promise.all(Array.from({ length: slots }, (_, i) => placeTickwireOrder({
+          base, side: cand.direction, volume: "0.02",
+          stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
+          idempotencyKey: `bot-${base}-${cand.candleTimeMs}-b${i + 1}`,
+          source: "engine",
+          prefetched: plan.prefetched,
+        })));
+        const filled = results.filter((r) => r.ok).length;
         bot.lastCandle[base] = cand.candleTimeMs;
         delete bot.attempts[base];
-        if (filled) bot.status[base] = `Basket ${filled} × 0.02 ${cand.direction.toUpperCase()}`;
-        else bot.status[base] = "Basket not filled";
+        if (filled) {
+          bot.status[base] = `Basket ${filled} × 0.02 ${cand.direction.toUpperCase()}`;
+          addLog({ kind: "trade", symbol: m.symbol, text: `Basket ${filled}/${slots} ${cand.direction.toUpperCase()} 0.02 at the same level · SL ${plan.stopLoss} · TP ${plan.takeProfit}. ${cand.reason}.` });
+        } else {
+          bot.status[base] = "Basket not filled";
+          const fail = results.find((r) => !r.ok);
+          if (fail) addLog({ kind: "skip", symbol: m.symbol, text: `Basket not placed: ${fail.message}` });
+        }
       } catch (e) {
         bot.status[base] = "Reconnecting feed…";
         addLog({ kind: "error", symbol: base, text: (e instanceof Error ? e.message : "error").slice(0, 160) });
