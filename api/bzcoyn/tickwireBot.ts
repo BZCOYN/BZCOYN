@@ -1,6 +1,6 @@
 /**
  * BZCOYN automatic demo robot on Tickwire.
- * Fast path: M1 scalp on the last closed candle. One new entry per pair per minute.
+ * Fast path: looks for a trade the moment it starts, then on every closed 1-minute candle.
  * Optional AI is a filter only. A slow AI call never blocks a start or a trade.
  * Daily target is floating profit for the day. Hit it and the robot stops.
  * Lot starts at the broker minimum and steps up as equity grows, still inside the risk cap.
@@ -13,7 +13,7 @@ import { DEMO_BOT_LIMITS, ORDER_COMMENT, LEGACY_BOT_COMMENTS, isBrokerSessionOpe
 
 export const BOT_COMMENT = ORDER_COMMENT;
 const isBotComment = (c?: string | null) => c === BOT_COMMENT || LEGACY_BOT_COMMENTS.includes(c || "");
-const TICK_MS = 8_000;
+const TICK_MS = 6_000;
 
 export interface BotLog { at: string; symbol?: string; text: string; kind: "info" | "trade" | "skip" | "error" }
 export const bot = {
@@ -41,7 +41,8 @@ export async function startBot(symbols: TickwireBase[], useAi: boolean, target =
   if (!v.ok) return { ok: false as const, error: `Cannot start: ${v.reasons.join(" ")}` };
   bot.symbols = symbols; bot.useAi = useAi; bot.running = true; bot.startedAt = new Date().toISOString(); bot.status = {};
   bot.target = Number(target) > 0 ? Number(target) : bot.target; bot.targetHit = false; bot.dayStartEquity = null;
-  addLog({ kind: "info", text: `Robot started on ${symbols.join(", ")}${bot.target ? ` with target ${bot.target}` : ""}.` });
+  bot.lastCandle = {};
+  addLog({ kind: "info", text: `Robot started on ${symbols.join(", ")}${bot.target ? ` with target ${bot.target}` : ""}. Looking for a trade now.` });
   await persist(); await logAudit("admin", "tickwire_bot_start", symbols.join(",")).catch(() => undefined);
   void tick();
   return { ok: true as const };
@@ -87,6 +88,20 @@ export function detectScalp(c1: Candle[]): SetupCandidate | null {
   const body = last.close - last.open;
   if (f > m && body > 0 && last.close > f) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: m, reason: "M1 scalp BUY on closed candle" };
   if (f < m && body < 0 && last.close < f) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: m, reason: "M1 scalp SELL on closed candle" };
+  return null;
+}
+
+export function detectMomentum(c1: Candle[]): SetupCandidate | null {
+  if (c1.length < 6) return null;
+  const atr = atrSeries(c1, 14);
+  const i = c1.length - 1, last = c1[i], a = atr[i];
+  if (a == null || !(a > 0)) return null;
+  const recent = c1.slice(-5);
+  const up = recent.filter((c) => c.close > c.open).length;
+  const down = recent.filter((c) => c.close < c.open).length;
+  const drift = last.close - c1[i - 4].close;
+  if (up >= 3 && drift > 0) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, reason: "Momentum BUY on recent candles" };
+  if (down >= 3 && drift < 0) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, reason: "Momentum SELL on recent candles" };
   return null;
 }
 
@@ -196,9 +211,9 @@ export async function tick() {
         const openHere = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base).length;
         if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = `${openHere} open, managing`; continue; }
         const r1 = await tw.candles(id, m.symbol, "1m", 60);
-        const c1 = r1.map(toC).filter((c) => c.timeMs + 60_000 <= now - 500);
-        const cand = detectScalp(c1) ?? detectSniper(c1, []) ?? detectSetup(c1, []);
-        if (!cand) { bot.status[base] = `Watching ${m.symbol}` ; continue; }
+        const c1 = r1.map(toC).filter((c) => c.timeMs + 60_000 <= now - 200);
+        const cand = detectScalp(c1) ?? detectMomentum(c1) ?? detectSniper(c1, []) ?? detectSetup(c1, []);
+        if (!cand) { bot.status[base] = `Watching ${m.symbol}`; continue; }
         if (bot.lastCandle[base] === cand.candleTimeMs) { bot.status[base] = `Waiting for the next 1m candle on ${m.symbol}`; continue; }
         bot.lastCandle[base] = cand.candleTimeMs;
         if (bot.useAi) { const a = await aiAgrees(base, cand.direction); if (!a.ok) { bot.status[base] = `Skipped ${cand.direction}`; continue; } }
