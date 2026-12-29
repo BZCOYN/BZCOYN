@@ -1,4 +1,4 @@
-const VERSION = 'bzcoyn-shell-v3';
+const VERSION = 'bzcoyn-shell-v4';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(caches.open(VERSION).then((c) => c.addAll(['/brand/icon.svg', '/brand/bzcoyn-logo-transparent.svg'])).catch(() => undefined));
