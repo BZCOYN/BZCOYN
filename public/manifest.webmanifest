@@ -1,13 +1,13 @@
 {
-  "name": "BZCOYN AI",
+  "name": "BZCOYN Eagle Way Scalper",
   "short_name": "BZCOYN",
-  "description": "BZCOYN AI — MT5 scalping robot with real broker execution.",
+  "description": "Eagle Way M5/M1 rectangle scalping robot on verified MT5 demo with hard SL/TP and daily risk locks.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#000000",
   "theme_color": "#000000",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "icons": [
     { "src": "/brand/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "/brand/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }

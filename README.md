@@ -1,10 +1,13 @@
 # BZCOYN (Busy Coin)
 
-Clean MT5 automated scalping/intraday web app for **XAUUSD and BTCUSD** via [fxapis](https://fxapis.com). Black/blue 3D UI, real broker values only, code-enforced risk limits, persistent daily target/loss locks, profit-only pyramiding, and optional OpenRouter/OpenAI/Gemini background analyst models.
+Clean 3D Eagle Way MT5 **scalping** robot desk for **XAUUSD, BTCUSD and USDJPY** on a verified demo account via [Tickwire](https://tickwire.io) (legacy fxapis admin modules remain server-side only). Pure code rules from Bacardi Fx's PDF and walkthrough videos: D1/H4/H1 sensitivity rectangles, M15/M5 zone map, M1 two-candle close confirmation, SL beyond zone, TP 1.5R capped before the next rectangle, 0.01 lot ceiling, one position per pair, high-impact news guard and a latched 3% daily loss lock. Black + phosphor green UI with interactive Three.js zone visualizer and broker-candle backtest.
 
 > Hosted LLM APIs + retail MT5 execution are automated intraday trading, **not institutional HFT**. AI never sits in the tick/order path and is optional: AI outage or budget exhaustion does not stop deterministic strategy or risk controls.
 
 ## Documentation (authoritative by area)
+- [`docs/TRADING_RULES.md`](docs/TRADING_RULES.md) — **authoritative Eagle Way scalping rules**
+- [`docs/VIDEO_STRATEGY_REVIEW.md`](docs/VIDEO_STRATEGY_REVIEW.md) — timestamped review of all 7 Drive videos + PDF cross-check
+- [`docs/TICKWIRE.md`](docs/TICKWIRE.md) — Tickwire bridge, desk routes and safety gates
 - [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md) — architecture and modules
 - [`docs/TRADING_RULES.md`](docs/TRADING_RULES.md) — deterministic entry/exit rules
 - [`docs/RISK_MANAGEMENT.md`](docs/RISK_MANAGEMENT.md) — risk gate, margin, profit-only pyramiding
@@ -28,14 +31,14 @@ npm run build
 npm start
 ```
 
-## Owner setup
-1. Set server secrets: `FXAPIS_API_KEY`, `ADMIN_ACCESS_CODE`, strong random `SESSION_SECRET` (32+ chars), `DATABASE_URL`, and either `OPENROUTER_API_KEY` or save a verified OpenRouter key encrypted via `/admin`. Keep `LIVE_TRADING_ENABLED=false`.
-2. Open `/admin` directly (no public link). Test Connections. Review verified OpenRouter candidates, their FREE/PAID labels and prices; run Test and Benchmark. Keep monthly budget $5 (hard range $0.01–$10).
-3. Set exact broker symbols (`XAUUSDm` if applicable), custom daily target in the detected broker currency, independent daily max loss, lot/position/margin limits and optional profit-only pyramiding. Live switch stays OFF.
-4. Connect a **demo** MT5 account on `/`, pass checklist, open a 0.01-lot order with SL, confirm position/SL/TP in official MT5, close it, compare deal net after costs, and Disconnect.
+## Owner setup (home Eagle Way desk on Render)
+1. In Render environment secrets, set `TICKWIRE_API_KEY` (market reads; `tw_ro_` works), `TICKWIRE_TRADING_API_KEY` (`tw_live_` trading key), `TICKWIRE_ACCOUNT_ID`, `TICKWIRE_EXPECTED_LOGIN`, `TICKWIRE_EXPECTED_SERVER` (JustMarkets demo), `ADMIN_ACCESS_CODE`, and a strong `SESSION_SECRET`. `DATABASE_URL` (MySQL/TiDB) persists locks and KV across restarts; without it the server uses memory-first fallback and restarts reset non-persistent state (safety loss locks also recompute from broker equity/deals on tick).
+2. Deploy `npm run build && npm start` (or Docker). `/` asks **only** for the access code. The Tickwire demo account is verified server-side — no MT5 login form on `/`.
+3. Press **Start robot** explicitly. Defaults: pairs `XAUUSD` + `BTCUSD` (USDJPY selectable), hard `0.01` lot cap, 1 position per pair, 3% latched daily loss lock, high-impact news guard, 40m max scalp hold. Refresh never auto-starts a stopped bot.
+4. Use **Backtest on broker candles** on the desk to simulate Eagle Way on real Tickwire M1/M5/H1 history with spread costs before forward-testing live. Live-money trading is impossible through Tickwire (`ACCOUNT_TRADE_MODE_DEMO` enforced).
 
 ## Background loop / closed phone
 Server loop runs every few seconds while server process runs. For guaranteed 24/7 operation on sleeping/serverless hosting run `npm run build && npm run worker` on an always-on host and set `DISABLE_WEB_SCHEDULER=1` on the web service. Never run two loops on the same accounts.
 
 ## Honest status
-Real broker execution and live model inference require your server keys and MT5 demo login. Default live trading is OFF. EMA/ATR strategy rules are unproven test rules; 30 days demo forward testing is recommended before considering real funds.
+Real broker execution and live model inference require your server keys and MT5 demo login. Default live trading is OFF. Eagle Way rules are coded deterministically and unit-tested, but are unproven for live profitability; forward-test on demo (recommended 30 days) before risking real funds. Tickwire bridge remains demo-only.
