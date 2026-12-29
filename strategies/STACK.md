@@ -17,3 +17,12 @@ Each check counts how many of the 28 say up and how many say down. The activity 
 
 - Waiting: `18 up, 6 down of 26 · Eagle Way up, Market Structure up, ...`
 - Trade: the entry that took it, then the same count, then every strategy that agreed.
+
+## Tie
+
+Equal up and down is a tie. There is no tie-break.
+
+- 10 up, 10 down: no side. It waits. Monitor says Scanning.
+- 9 up, 8 down: up has the lead, but it still needs 8 or more and the higher-timeframe trend must agree or be unknown.
+- If the trend says the other way, it waits even when the count has a winner.
+- A strategy with no read does not vote, so it cannot create or break a tie.
