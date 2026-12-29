@@ -107,11 +107,24 @@ export default function ConnectScreen({
             </span>
           </div>
 
-
-          {mode !== "code" && (
+          {mode === "code" ? (
+            <>
+              <h2 className="font-display mt-5 text-xl font-semibold text-white">Enter access code</h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-[#8fb3a0]">This device stays unlocked for 90 days and returns straight to your desk.</p>
+              <label className="mt-5 block">
+                <span className="label-tech mb-2 block">Access code</span>
+                <div className="relative">
+                  <input ref={inputRef} type={show ? "text" : "password"} value={code} onChange={(e) => { setCode(e.target.value); if (error) setError(null); }} autoComplete="off" placeholder="Type your access code" disabled={busy} className="input-dark pr-12 font-mono-num" />
+                  <button type="button" aria-label={show ? "Hide access code" : "Show access code"} onClick={() => setShow((s) => !s)} className="absolute right-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl text-[#8fb3a0] hover:text-[#00F48E]">
+                    {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </label>
+            </>
+          ) : (
             <>
               <h2 className="font-display mt-5 text-xl font-semibold text-white">{mode === "signup" ? "Create account" : "Log in"}</h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#8fb3a0]">Email and password. Sign up is free. The desk still needs your access code after you log in.</p>
+              <p className="mt-1.5 text-xs leading-relaxed text-[#8fb3a0]">Email and password. The desk still needs your access code after you log in.</p>
               <label className="mt-4 block text-[11px] text-[#8fb3a0]">Email
                 <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required className="mt-1 w-full rounded-xl border border-white/10 bg-black/50 px-3 py-3 text-sm text-white" />
               </label>
@@ -120,56 +133,14 @@ export default function ConnectScreen({
               </label>
             </>
           )}
-          {mode === "code" && <h2 className="font-display mt-5 text-xl font-semibold text-white">Enter access code</h2>}
-          {mode === "code" && <p className="mt-1.5 text-xs leading-relaxed text-[#8fb3a0]">
-            This device stays unlocked for 90 days and returns straight to your desk. Leaving the app never restarts the bot.
-          </p>
-
-          {mode === "code" && <label className="mt-5 block">
-            <span className="label-tech mb-2 block">Access code</span>
-            <div className="relative">
-              <input
-                ref={inputRef}
-                type={show ? "text" : "password"}
-                value={code}
-                onChange={(e) => { setCode(e.target.value); if (error) setError(null); }}
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                placeholder="Type your access code"
-                disabled={busy}
-                className="input-dark pr-12 font-mono-num"
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? "unlock-error" : undefined}
-              />
-              <button
-                type="button"
-                aria-label={show ? "Hide access code" : "Show access code"}
-                onClick={() => setShow((s) => !s)}
-                className="absolute right-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl text-[#8fb3a0] hover:text-[#00F48E]"
-              >
-                {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </label>}
 
           {error && (
-            <div id="unlock-error" role="alert" className="mt-3 rounded-xl border border-[#ff4d5e]/40 bg-[#ff4d5e]/10 p-3 text-xs leading-relaxed text-[#ffb4bc]">
-              {error}
-            </div>
+            <div role="alert" className="mt-3 rounded-xl border border-[#ff4d5e]/40 bg-[#ff4d5e]/10 p-3 text-xs leading-relaxed text-[#ffb4bc]">{error}</div>
           )}
 
-          <button
-            type="submit"
-            disabled={busy || (mode === "code" ? !code.trim() : !email.trim() || password.length < 6)}
-            className="btn-primary mt-5 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl px-5 text-[15px]"
-          >
+          <button type="submit" disabled={busy || (mode === "code" ? !code.trim() : !email.trim() || password.length < 6)} className="btn-primary mt-5 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl px-5 text-[15px]">
             {busy ? <><span className="spinner" /> Working…</> : mode === "signup" ? <>Create account <ArrowRight className="h-4 w-4" /></> : mode === "login" ? <>Log in <ArrowRight className="h-4 w-4" /></> : <>Open bot desk <ArrowRight className="h-4 w-4" /></>}
           </button>
-
-          {checkingSession && (
-            <p className="mt-3 text-center font-mono-num text-[11px] text-[#6fa88b]">Checking for an existing session…</p>
-          )}
         </form>
 
         <div className="mt-4 grid grid-cols-3 gap-2">

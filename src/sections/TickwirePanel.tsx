@@ -292,6 +292,34 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </div>
           </div>
 
+          <div className="mt-3 grid grid-cols-3 gap-2">
+          <div className="panel panel-green rounded-2xl p-3">
+            <div className="flex items-center justify-between">
+              <p className="label-tech text-[9px]">Profit</p>
+              <button
+                type="button"
+                onClick={() => setHideNumbers((h) => !h)}
+                aria-label={hideNumbers ? "Show profit values" : "Hide profit values"}
+                className="-m-1 flex h-7 w-7 items-center justify-center rounded-lg text-[#8fb3a0] hover:text-[#00F48E]"
+              >
+                {hideNumbers ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            <p className={`font-mono-num mt-2 text-lg font-bold tracking-tight ${profitColor}`}>{formatMoney(floating, true)}</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Open P&amp;L</p>
+          </div>
+          <div className="panel rounded-2xl p-3">
+            <p className="label-tech text-[9px]">Trades</p>
+            <p className="font-mono-num mt-2 text-lg font-bold text-white">{closedTrades != null && stats?.dealsAvailable ? closedTrades : positions.length}</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">{positions.length} open</p>
+          </div>
+          <div className="panel rounded-2xl p-3">
+            <p className="label-tech text-[9px]">Win rate</p>
+            <p className={`font-mono-num mt-2 text-lg font-bold ${winRateColor}`}>{stats?.winRate != null ? `${stats.winRate}%` : "—"}</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Closed today</p>
+          </div>
+          </div>
+
           <div className="mt-4 flex items-center justify-between text-[11px]">
             <span className="text-[#8fb3a0]">Trading pairs</span>
             {live && <span className="text-[10px] text-[#6fa88b]">Stop robot to change pairs</span>}
@@ -328,35 +356,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           >
             {busyBot ? <><span className="spinner" /> {live ? "Stopping…" : "Starting engine…"}</> : live ? <><Square className="h-4 w-4" /> Stop robot</> : <><Play className="h-4 w-4 fill-current" /> Start robot</>}
           </button>
-        </section>
-
-        {/* Profit / Trades / Win rate */}
-        <section className="mt-3 grid grid-cols-3 gap-2.5" aria-label="Performance">
-          <div className="panel panel-green rounded-2xl p-3">
-            <div className="flex items-center justify-between">
-              <p className="label-tech text-[9px]">Profit</p>
-              <button
-                type="button"
-                onClick={() => setHideNumbers((h) => !h)}
-                aria-label={hideNumbers ? "Show profit values" : "Hide profit values"}
-                className="-m-1 flex h-7 w-7 items-center justify-center rounded-lg text-[#8fb3a0] hover:text-[#00F48E]"
-              >
-                {hideNumbers ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-            <p className={`font-mono-num mt-2 text-lg font-bold tracking-tight ${profitColor}`}>{formatMoney(floating, true)}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Open P&amp;L</p>
-          </div>
-          <div className="panel rounded-2xl p-3">
-            <p className="label-tech text-[9px]">Trades</p>
-            <p className="font-mono-num mt-2 text-lg font-bold text-white">{closedTrades != null && stats?.dealsAvailable ? closedTrades : positions.length}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">{positions.length} open</p>
-          </div>
-          <div className="panel rounded-2xl p-3">
-            <p className="label-tech text-[9px]">Win rate</p>
-            <p className={`font-mono-num mt-2 text-lg font-bold ${winRateColor}`}>{stats?.winRate != null ? `${stats.winRate}%` : "—"}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Closed today</p>
-          </div>
         </section>
 
         {/* Daily target */}
