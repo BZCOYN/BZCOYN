@@ -205,17 +205,16 @@ export function htfBias(c5: Candle[]): "buy" | "sell" | null {
 export function detectFvgStructure(c1: Candle[], bias: "buy" | "sell" | null): SetupCandidate | null {
   if (c1.length < 30) return null;
   const i = c1.length - 1, last = c1[i], a = atrSeries(c1, 14)[i];
-  const e9 = ema(c1.map((c) => c.close), 9)[i];
-  if (a == null || !(a > 0) || e9 == null) return null;
+  if (a == null || !(a > 0)) return null;
   for (let k = i - 1; k >= Math.max(2, i - 6); k--) {
     const left = c1[k - 2], right = c1[k];
     const bullGap = right.low - left.high;
     const bearGap = left.low - right.high;
-    if (bullGap >= 0.15 * a && (bias === null || bias === "buy") && last.close > right.low && last.close > e9 - 0.3 * a) {
+    if (bullGap >= 0.15 * a && (bias === null || bias === "buy") && last.close > right.low) {
       const stop = Math.min(left.high, c1[k - 1].low) - 0.15 * a;
-      return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: e9, stop, reason: "Bullish FVG imbalance continuation BUY" };
+      return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop, reason: "Bullish FVG on M5/M15 BUY" };
     }
-    if (bearGap >= 0.15 * a && (bias === null || bias === "sell") && last.close < right.high && last.close < e9 + 0.3 * a) {
+    if (bearGap >= 0.15 * a && (bias === null || bias === "sell") && last.close < right.high) {
       const stop = Math.max(left.low, c1[k - 1].high) + 0.15 * a;
       return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: e9, stop, reason: "Bearish FVG imbalance continuation SELL" };
     }
@@ -425,8 +424,10 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
   if (upW > downW + 1 && upW >= 4 && (bias === null || bias === "buy")) side = "buy";
   else if (downW > upW + 1 && downW >= 4 && (bias === null || bias === "sell")) side = "sell";
   if (!side) return null;
-  const entry = sniperEntry(c1, c5, side);
-  if (!entry) return null;
+  // M5 and M15 are the entry timeframes. H1 is the trend. M1 is not used to enter.
+  const fvg = detectFvgStructure(c5.length >= 12 ? c5 : c1, side) || detectFvgStructure(htf.length >= 12 ? htf : c5, side);
+  if (!fvg || fvg.direction !== side) return null;
+  const entry = fvg;
   const agreed = (side === "buy" ? buys : sells).map((v) => v.name).join(", ");
   return {
     direction: side,
@@ -799,7 +800,7 @@ export async function tick() {
         if (slots < 1) { bot.status[base] = "Basket full"; continue; }
         // Same level for every leg: one SL, one TP, sent together.
         const results = await Promise.all(Array.from({ length: slots }, (_, i) => placeTickwireOrder({
-          base, side: cand.direction, volume: "0.02",
+          base, side: cand.direction, volume: "0.05",
           stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
           idempotencyKey: `bot-${base}-${cand.candleTimeMs}-b${i + 1}`,
           source: "engine",
@@ -809,8 +810,8 @@ export async function tick() {
         bot.lastCandle[base] = cand.candleTimeMs;
         delete bot.attempts[base];
         if (filled) {
-          bot.status[base] = `Basket ${filled} × 0.02 ${cand.direction.toUpperCase()}`;
-          addLog({ kind: "trade", symbol: m.symbol, text: `Basket ${filled}/${slots} ${cand.direction.toUpperCase()} 0.02 at the same level · SL ${plan.stopLoss} · TP ${plan.takeProfit}. ${cand.reason}.` });
+          bot.status[base] = `Basket ${filled} × 0.05 ${cand.direction.toUpperCase()}`;
+          addLog({ kind: "trade", symbol: m.symbol, text: `Basket ${filled}/${slots} ${cand.direction.toUpperCase()} 0.05 at the same level · SL ${plan.stopLoss} · TP ${plan.takeProfit}. ${cand.reason}.` });
         } else {
           bot.status[base] = "Basket not filled";
           const fail = results.find((r) => !r.ok);

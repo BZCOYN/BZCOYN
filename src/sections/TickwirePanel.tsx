@@ -410,6 +410,54 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           </p>
         </section>
 
+        {/* Market scan: gold and bitcoin. Indexes sit under bot activity. */}
+        <section className="panel panel-green mt-3 rounded-3xl p-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display flex items-center gap-2 text-base font-semibold text-white">
+              <Activity className="h-4 w-4 text-[#00F48E]" /> Market scan
+            </h2>
+            <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>
+              {live ? "Analysing…" : "Stopped"}
+            </span>
+          </div>
+          <div className="mt-3 space-y-2.5">
+            {CORE.map((base) => {
+              const m = marketByBase.get(base);
+              const q = m?.quote || null;
+              const selected = (bot ? bot.symbols.includes(base) : pick.includes(base));
+              const internalStatus = bot?.status?.[base] || "";
+              const closed = !internalStatus && q ? !q.marketOpen : internalStatus === "Market closed" || (q ? !q.marketOpen : false);
+              const statusText = closed
+                ? "Market closed"
+                : !q
+                  ? "Loading quote…"
+                  : q.stale
+                    ? "Quote delayed"
+                    : live && selected
+                      ? (internalStatus.startsWith("Opened") || internalStatus.startsWith("Skipped") || internalStatus.startsWith("Blocked") ? internalStatus.split("·")[0].trim() : "Analysing…")
+                      : selected ? "Ready" : "Not selected";
+              const statusCls = closed || !selected ? "text-[#7d988a]" : q?.stale ? "text-[#d6c57a]" : "text-[#00F48E]";
+              return (
+                <div key={base} className="flex items-center justify-between rounded-2xl border border-[#00F48E]/[0.12] bg-black/50 px-3 py-2.5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    {pairLogo(base) ? <img src={pairLogo(base)!} alt={base} className="h-10 w-10 shrink-0 rounded-full object-contain" /> : <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-bold text-white">{pairMark(base)}</span>}
+                    <div className="min-w-0">
+                      <p className="font-display text-sm font-bold text-white">{base}</p>
+                      <p className="font-mono-num truncate text-[10px] text-[#8fb3a0]">
+                        {q ? `${q.bid} / ${q.ask}` : (m?.symbol ? `Waiting for ${m.symbol}` : "Waiting for quote")}
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`font-mono-num shrink-0 text-xs font-semibold ${statusCls}`}>{statusText}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+
+
+
         {/* Live trades */}
         <section className="panel mt-3 rounded-3xl p-4">
           <div className="flex items-center justify-between">
@@ -483,91 +531,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </ul>
           )}
         
-          {/* Market scan: gold and bitcoin. Indexes sit under bot activity. */}
-          <section className="panel panel-green mt-3 rounded-3xl p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display flex items-center gap-2 text-base font-semibold text-white">
-              <Activity className="h-4 w-4 text-[#00F48E]" /> Market scan
-            </h2>
-            <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>
-              {live ? "Analysing…" : "Stopped"}
-            </span>
-          </div>
-          <div className="mt-3 space-y-2.5">
-            {CORE.map((base) => {
-              const m = marketByBase.get(base);
-              const q = m?.quote || null;
-              const selected = (bot ? bot.symbols.includes(base) : pick.includes(base));
-              const internalStatus = bot?.status?.[base] || "";
-              const closed = !internalStatus && q ? !q.marketOpen : internalStatus === "Market closed" || (q ? !q.marketOpen : false);
-              const statusText = closed
-                ? "Market closed"
-                : !q
-                  ? "Loading quote…"
-                  : q.stale
-                    ? "Quote delayed"
-                    : live && selected
-                      ? (internalStatus.startsWith("Opened") || internalStatus.startsWith("Skipped") || internalStatus.startsWith("Blocked") ? internalStatus.split("·")[0].trim() : "Analysing…")
-                      : selected ? "Ready" : "Not selected";
-              const statusCls = closed || !selected ? "text-[#7d988a]" : q?.stale ? "text-[#d6c57a]" : "text-[#00F48E]";
-              return (
-                <div key={base} className="flex items-center justify-between rounded-2xl border border-[#00F48E]/[0.12] bg-black/50 px-3 py-2.5">
-                  <div className="flex min-w-0 items-center gap-3">
-                    {pairLogo(base) ? <img src={pairLogo(base)!} alt={base} className="h-10 w-10 shrink-0 rounded-full object-contain" /> : <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-bold text-white">{pairMark(base)}</span>}
-                    <div className="min-w-0">
-                      <p className="font-display text-sm font-bold text-white">{base}</p>
-                      <p className="font-mono-num truncate text-[10px] text-[#8fb3a0]">
-                        {q ? `${q.bid} / ${q.ask}` : (m?.symbol ? `Waiting for ${m.symbol}` : "Waiting for quote")}
-                      </p>
-                    </div>
-                  </div>
-                  <span className={`font-mono-num shrink-0 text-xs font-semibold ${statusCls}`}>{statusText}</span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-
-
-          <section className="panel mt-3 rounded-3xl p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-base font-semibold text-white">Monitor</h2>
-            <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{live ? "Live" : "Idle"}</span>
-          </div>
-          <div className="mt-2 space-y-1.5">
-            {CORE.map((base) => {
-              const line = bot?.status?.[base] || (live ? "Scanning" : "Idle");
-              const sell = /sell/i.test(line);
-              const buy = /buy/i.test(line);
-              return (
-                <div key={base} className="flex items-center justify-between rounded-xl border border-white/10 bg-black/40 px-3 py-2">
-                  <span className="font-mono-num text-[11px] font-bold text-white">{base}</span>
-                  <span className={`text-[12px] font-semibold ${sell ? "text-[#ff5d6d]" : buy ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{line}</span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-
-          <section className="panel mt-3 rounded-3xl p-4">
-          <h2 className="font-display text-base font-semibold text-white">Indexes</h2>
-          <div className="mt-2 space-y-1.5">
-            {INDEXES.map((base) => {
-              const m = marketByBase.get(base);
-              const q = m?.quote || null;
-              return (
-                <div key={base} className="flex items-center justify-between rounded-xl border border-white/10 bg-black/40 px-3 py-2">
-                  <span className="font-mono-num text-[11px] font-bold text-white">{base}</span>
-                  <span className="font-mono-num text-[11px] text-[#8fb3a0]">{q ? `${q.bid} / ${q.ask}` : "Quote loading"}</span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-
         </section>
 
         {(actionErr || dataError) && (
