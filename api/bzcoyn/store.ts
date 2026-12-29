@@ -75,10 +75,6 @@ const DDL = [
 ];
 
 export async function ensureDb(): Promise<void> {
-  if (!process.env.DATABASE_URL) {
-    dbDownUntil = Date.now() + 60_000;
-    throw new Error("DATABASE_URL not configured — using in-memory KV/settings.");
-  }
   if (dbDownUntil > Date.now()) throw new Error("Database temporarily unavailable (circuit breaker open).");
   if (!initPromise) initPromise = withTimeout((async () => {
     const db = getDb(); for (const ddl of DDL) await db.execute(sql.raw(ddl));

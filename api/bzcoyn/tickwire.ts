@@ -11,24 +11,8 @@
  */
 import crypto from "node:crypto";
 
-export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD", "USDJPY", "US100", "US30", "US500"] as const;
+export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD"] as const;
 export type TickwireBase = (typeof TICKWIRE_ALLOWED_BASES)[number];
-/** Timeframes used by Eagle Way top-down analysis (supported on MT5 and MT4). */
-export type TwTimeframe = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
-
-// Tickwire allows at most 5 simultaneous historical requests per account; cap ours at 3 so ticks never 429.
-let histInFlight = 0;
-const histQueue: (() => void)[] = [];
-async function withHistorySlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (histInFlight >= 3) await new Promise<void>((resolve) => histQueue.push(resolve));
-  histInFlight += 1;
-  try { return await fn(); }
-  finally {
-    histInFlight -= 1;
-    const next = histQueue.shift();
-    if (next) next();
-  }
-}
 
 export interface TwConfig {
   baseUrl: string;
@@ -45,7 +29,7 @@ export interface TwConfig {
 const env = (n: string) => (process.env[n] || "").trim();
 
 export function tickwireConfig(): TwConfig {
-  const wanted = (env("TICKWIRE_SYMBOLS") || "XAUUSD,BTCUSD,US100,US30,US500").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const wanted = (env("TICKWIRE_SYMBOLS") || "XAUUSD,BTCUSD").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
   const symbols = wanted.filter((s): s is TickwireBase => (TICKWIRE_ALLOWED_BASES as readonly string[]).includes(s));
   let path = env("TICKWIRE_WEBHOOK_PATH") || "/hooks/tickwire";
   if (!path.startsWith("/")) path = `/${path}`;
@@ -157,8 +141,8 @@ export const tw = {
   symbols: (id: string, timeoutMs = 10_000) => twCall<string[]>(`${acct(id)}/symbols`, { timeoutMs }),
   price: (id: string, symbol: string, timeoutMs = 7_000) => twCall<TwPrice>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/current-price`, { timeoutMs }),
   spec: (id: string, symbol: string, timeoutMs = 8_000) => twCall<TwSpec>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/specification`, { timeoutMs }),
-  candles: (id: string, symbol: string, timeframe: TwTimeframe, limit = 100, timeoutMs = 8_000) =>
-    withHistorySlot(() => twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`, { timeoutMs })),
+  candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "1h", limit = 100, timeoutMs = 8_000) =>
+    twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`, { timeoutMs }),
   positions: (id: string, timeoutMs = 7_000) => twCall<TwPosition[]>(`${acct(id)}/positions?includeDeals=false`, { timeoutMs }),
   deals: (id: string, startIso: string, endIso: string, timeoutMs = 8_000) => twCall<TwDeal[]>(`${acct(id)}/history-deals/time/${encodeURIComponent(startIso)}/${encodeURIComponent(endIso)}`, { timeoutMs }),
   margin: (id: string, body: { type: "ORDER_TYPE_BUY" | "ORDER_TYPE_SELL"; symbol: string; volume: number; openPrice: number }, timeoutMs = 6_000) =>
@@ -172,14 +156,14 @@ export function resolveBrokerSymbol(base: string, brokerSymbols: string[]): stri
   const b = base.toUpperCase();
   if (!(TICKWIRE_ALLOWED_BASES as readonly string[]).includes(b)) return null;
   if (brokerSymbols.includes(b)) return b;
-  const cand = brokerSymbols.filter((s) => s.toUpperCase().startsWith(b) && /^[a-z.#_+-]{1,6}$/i.test(s.slice(b.length)));
+  const cand = brokerSymbols.filter((s) => s.toUpperCase().startsWith(b) && /^[a-z.#_+-]{1,3}$/i.test(s.slice(b.length)));
   return cand.sort((x, y) => x.length - y.length)[0] || null;
 }
 
 /** The allowed base for a broker symbol name, or null if it is not XAUUSD/BTCUSD. */
 export function baseOfBrokerSymbol(symbol: string): TickwireBase | null {
   const u = symbol.toUpperCase();
-  for (const b of TICKWIRE_ALLOWED_BASES) if (u === b || (u.startsWith(b) && /^[A-Z.#_+-]{1,6}$/.test(u.slice(b.length)))) return b;
+  for (const b of TICKWIRE_ALLOWED_BASES) if (u === b || (u.startsWith(b) && /^[A-Z.#_+-]{1,3}$/.test(u.slice(b.length)))) return b;
   return null;
 }
 

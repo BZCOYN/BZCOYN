@@ -11,14 +11,12 @@ import type { BenchmarkSummary, AdminOverviewDTO, ConnectionTestResult, MemberDT
 const route = new Hono(), failCounts = new Map<string, { n: number; first: number }>();
 route.get("/session", (c) => c.json({ authenticated: isAdmin(c), accessCodeConfigured: Boolean(process.env.ADMIN_ACCESS_CODE) }));
 route.post("/unlock", async (c) => {
-  try {
-    const key = `admin-login:${clientIp(c)}`, now = Date.now(), rec = failCounts.get(key), active = rec && now - rec.first < 900_000 ? rec : null;
-    if (active && active.n >= 5) { const retryAfterSec = Math.max(1, Math.ceil((900_000 - (now - active.first)) / 1000)); return c.json({ error: `Too many wrong attempts. Retry in ${retryAfterSec}s.`, retryAfterSec, locked: true }, 429); }
-    const b = await c.req.json().catch(() => ({})) as { code?: string };
-    if (!process.env.ADMIN_ACCESS_CODE && !process.env.DESK_ACCESS_CODE) return c.json({ error: "No access code is set on the server.", code: "ADMIN_CODE_UNSET" }, 503);
-    if (!b.code || !verifyAccessCode(b.code)) { const r = failCounts.get(key); if (r && now - r.first < 900_000) r.n += 1; else failCounts.set(key, { n: 1, first: now }); return c.json({ error: "Incorrect access code.", locked: false }, 401); }
-    failCounts.delete(key); issueAdminSession(c); await logAudit("admin", "unlock", "Admin session opened").catch(() => undefined); return c.json({ authenticated: true });
-  } catch (e) { return c.json({ error: e instanceof Error ? e.message : "Admin unlock failed" }, 500); }
+  const key = `admin-login:${clientIp(c)}`, now = Date.now(), rec = failCounts.get(key), active = rec && now - rec.first < 900_000 ? rec : null;
+  if (active && active.n >= 5) { const retryAfterSec = Math.max(1, Math.ceil((900_000 - (now - active.first)) / 1000)); return c.json({ error: `Too many wrong attempts. Retry in ${retryAfterSec}s.`, retryAfterSec, locked: true }, 429); }
+  const b = await c.req.json().catch(() => ({})) as { code?: string };
+  if (!process.env.ADMIN_ACCESS_CODE) return c.json({ error: "ADMIN_ACCESS_CODE is not configured.", code: "ADMIN_CODE_UNSET" }, 503);
+  if (!b.code || !verifyAccessCode(b.code)) { const r = failCounts.get(key); if (r && now - r.first < 900_000) r.n += 1; else failCounts.set(key, { n: 1, first: now }); return c.json({ error: "Incorrect access code.", locked: false }, 401); }
+  failCounts.delete(key); issueAdminSession(c); await logAudit("admin", "unlock", "Admin session opened"); return c.json({ authenticated: true });
 });
 const guard: MiddlewareHandler = async (c, next) => !isAdmin(c) ? c.json({ error: "Owner authentication required.", code: "UNAUTHORIZED" }, 401) : next();
 route.post("/logout", (c) => { clearAdminSession(c); return c.json({ authenticated: false }); }); route.use("/*", guard);
@@ -41,21 +39,6 @@ route.patch("/models/:id", async (c) => { const cur = (await listModels()).find(
 route.delete("/models/:id", async (c) => { await deleteModel(c.req.param("id")); return c.json({ ok: true }); });
 route.post("/models/test", async (c) => { const b = await c.req.json().catch(() => ({})) as { id?: string }, m = (await listModels()).find((x) => x.id === b.id); if (!m) return c.json({ error: "Model not found" }, 404); try { const r = await callModel({ provider: m.provider as Provider, modelId: m.modelId, role: "test", prompt: 'Reply JSON only {"status":"ok"}', priceIn: m.priceIn, priceOut: m.priceOut, maxOutputTokens: 350, timeoutMs: 40_000 }); return c.json({ ok: true, latencyMs: r.latencyMs, costUsd: r.costUsd.toFixed(5), message: `${m.modelId} responded in ${r.latencyMs}ms` }); } catch (e) { return c.json({ ok: false, message: e instanceof Error ? e.message : "Test failed" }); } });
 const dec = (n = 30) => z.string().regex(/^\d+(\.\d{1,2})?$/).max(n);
-
-type BotRestrictions = { dailyTradeLimit: boolean; dailyLossStop: boolean };
-const RESTRICTIONS_KEY = "bot_restrictions";
-async function readRestrictions(): Promise<BotRestrictions> {
-  const v = await getKv<BotRestrictions>(RESTRICTIONS_KEY).catch(() => null);
-  return { dailyTradeLimit: Boolean(v?.dailyTradeLimit), dailyLossStop: Boolean(v?.dailyLossStop) };
-}
-route.get("/restrictions", guard, async (c) => c.json(await readRestrictions()));
-route.post("/restrictions", guard, async (c) => {
-  const b = await c.req.json().catch(() => ({})) as Partial<BotRestrictions>;
-  const next = { dailyTradeLimit: Boolean(b.dailyTradeLimit), dailyLossStop: Boolean(b.dailyLossStop) };
-  await setKv(RESTRICTIONS_KEY, next);
-  await logAudit("admin", "restrictions", JSON.stringify(next)).catch(() => undefined);
-  return c.json(next);
-});
 const schema = z.object({ lotSize: z.string().optional(), maxLotSize: z.string().optional(), maxPositions: z.number().int().min(1).max(50).optional(), maxPerSymbol: z.number().int().min(1).max(10).optional(), maxDailyTrades: z.number().int().min(1).max(500).optional(), dailyLossPct: dec(10).optional(), maxSpreadPoints: z.number().int().min(1).optional(), slAtrMult: dec(8).optional(), tpStopMult: dec(8).optional(), timeExitMinutes: z.number().int().min(1).max(1440).optional(), skipWideSpread: z.boolean().optional(), skipNews: z.boolean().optional(), symbols: z.array(z.string().min(1).max(32)).min(1).optional(), liveTradingEnabled: z.boolean().optional(), dailyAiCapUsd: dec(10).optional(), commissionPerLot: dec(10).optional(), dailyTarget: dec().refine((v) => Number(v) > 0).optional(), targetCurrency: z.string().regex(/^[A-Za-z]{0,3}$/).optional(), dailyMaxLossAmount: z.string().max(30).optional(), lockClosePositions: z.boolean().optional(), pyramidEnabled: z.boolean().optional(), pyramidMinProfitBuffer: dec(20).optional(), maxMarginUsagePct: dec(10).refine((v) => Number(v) > 0 && Number(v) < 95).optional(), minFreeMarginPct: dec(10).refine((v) => Number(v) >= 5 && Number(v) < 95).optional(), maxBasketRiskPct: dec(10).refine((v) => Number(v) > 0 && Number(v) <= 20).optional(), aiEnabled: z.boolean().optional(), aiIntervalHours: z.number().min(0.5).max(24).optional(), monthlyAiBudgetUsd: dec(10).refine((v) => Number(v) > 0 && Number(v) <= 10).optional(), aiDailyRequestCap: z.number().int().min(1).max(500).optional(), aiMaxOutputTokens: z.number().int().min(64).max(400).optional(), strongModelsOnly: z.boolean().optional(), confirmText: z.string().optional() });
 route.post("/settings", async (c) => { const r = schema.safeParse(await c.req.json().catch(() => null)); if (!r.success) return c.json({ error: r.error.issues[0]?.message || "Invalid settings" }, 400); const cur = await getSettings(true), patch: Record<string, unknown> = { ...r.data }; if (patch.liveTradingEnabled === true && !cur.liveTradingEnabled && r.data.confirmText !== "ENABLE LIVE TRADING") return c.json({ error: "Type ENABLE LIVE TRADING to confirm." }, 400); delete patch.confirmText; const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)); if (clean.symbols) clean.symbols = (clean.symbols as string[]).map((s) => s.toUpperCase()); const next = await updateSettings(clean); await logAudit("admin", "settings_updated", JSON.stringify(clean)); return c.json({ settings: next }); });
 route.post("/connections/test", async (c) => {

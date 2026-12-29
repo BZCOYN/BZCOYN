@@ -10,27 +10,24 @@ export const DEFAULT_SETTINGS = {
 };
 
 /**
- * Lean Eagle Way scalp limits (Tickwire verified demo account only).
- * Single risk-sized position per symbol — never 5-leg baskets, never martingale,
- * never a daily-loss override. Every order passes the deterministic risk gate with
- * mandatory SL/TP, spread cap, high-impact news guard, margin buffer and idempotency.
+ * Demo robot limits (Tickwire, verified demo account only).
+ * Robot lot sizes come from risk-based sizing + an equity growth ladder, capped here —
+ * never hard-locked to the stored manual 0.01 lot preference. Every order still passes
+ * the deterministic risk gate (SL mandatory, margin buffer, aggregate basket risk,
+ * spread cap, market-open check, idempotency) and live-money trading stays impossible.
  */
 export const DEMO_BOT_LIMITS = {
-  maxPerSymbol: 1,
-  maxPositions: 2,
-  minLotMaxRiskPct: 1.5,    // allow broker minimum lot only when its SL risk <= 1.5% of equity
-  riskPerTradePct: 1,       // 1% equity SL risk budget per scalp
-  maxBasketRiskPct: 3,      // total open stop-loss risk <= 3% of equity
-  dailyLossPct: 100,          // 3% daily equity drawdown latches robot OFF until next Johannesburg day
-  maxDailyTrades: 16,       // hard daily new-trade cap (blocks overtrading chop)
-  maxLotSize: 0.01,         // hard lot ceiling per scalp order (default 0.01 lot, never 0.05 baskets)
-  maxMarginUsagePct: 25,
-  minFreeMarginPct: 50,
-  maxHoldMinutes: 40,       // a scalp is never allowed to drift into an hours-long swing
+  maxPerSymbol: 5,
+  maxPositions: 5,
+  minLotMaxRiskPct: 20,     // allow broker minimum lot when its SL risk is <= 20% of equity
+  riskPerTradePct: 3,       // target SL risk budget per new robot entry (% of equity)
+  maxBasketRiskPct: 40,     // aggregate open stop-loss risk cap (% of equity)
+  dailyLossPct: 100,        // disabled — robot only stops on target, stop click, or blown account
+  maxDailyTrades: 400,      // high enough for active scalping; still bounded
+  maxLotSize: 0.15,         // hard ceiling for now — change in admin later
+  maxMarginUsagePct: 50,
+  minFreeMarginPct: 20,
 };
-
-/** Eagle Way mentor specialisation (PDF p7: Gold, Bitcoin, USDJPY). Indices are never auto-traded. */
-export const EAGLE_ROBOT_BASES = ["XAUUSD", "BTCUSD", "USDJPY"] as const;
 
 /** Comment written on every BZCOYN order (visible in MT5). Older robot trades used "bzcoyn-bot". */
 export const ORDER_COMMENT = "BZCOYN 1.0";
@@ -41,7 +38,7 @@ export const LEGACY_BOT_COMMENTS = ["bzcoyn-bot"];
  * fits gold; BTCUSD quotes in much bigger points (e.g. 640 points = $6.40 on a 2-digit symbol),
  * so 35 would block every BTC trade. 2500 points = $25 on a 2-digit BTCUSD.
  */
-export const SPREAD_LIMIT_POINTS: Record<string, number> = { BTCUSD: 2500, USDJPY: 35 };
+export const SPREAD_LIMIT_POINTS: Record<string, number> = { BTCUSD: 2500 };
 
 export const SEED_MODELS = [
   { provider: "openai" as const, modelId: "gpt-6-luna", label: "GPT-6 Luna", enabled: false, isPrimary: false, isReviewer: false, priceIn: "0.10", priceOut: "0.50" },

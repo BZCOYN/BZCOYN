@@ -1,8 +1,12 @@
-const VERSION = 'bzcoyn-eagle-scalp-v1';
+const VERSION = 'bzcoyn-shell-v8-green';
 const OFFLINE_SHELL = 'bzcoyn-offline-shell';
 const BRAND_ASSETS = [
   '/brand/icon.svg',
   '/brand/bzcoyn-logo-transparent.svg',
+  '/brand/chatgpt.svg',
+  '/brand/grok-x.svg',
+  '/brand/claude-spark.svg',
+  '/brand/gemini-sparkle.svg',
   '/brand/btc.svg',
   '/brand/xau.svg',
 ];

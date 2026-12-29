@@ -5,15 +5,13 @@ import {
   checkRate, clientIp, clearDeskSession, deskSessionToken, isDeskAuthorized,
   issueDeskSession, verifyDeskAccessCode,
 } from "../bzcoyn/auth";
-import { baseOfBrokerSymbol, tickwireConfig, tickwireConfigured, type TickwireBase } from "../bzcoyn/tickwire";
+import { baseOfBrokerSymbol, tickwireConfig } from "../bzcoyn/tickwire";
 import {
   closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
 } from "../bzcoyn/tickwireTrading";
-import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession, getClosedCandles } from "../bzcoyn/tickwireBot";
+import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
-import { EAGLE_ROBOT_BASES } from "../bzcoyn/config";
-import { runEagleScalpBacktest } from "../bzcoyn/eagleScalp";
-import { safeSettings, getSpecCached } from "../bzcoyn/tickwireTrading";
+import type { TickwireBase } from "../bzcoyn/tickwire";
 
 const route = new Hono();
 const failCounts = new Map<string, { n: number; first: number }>();
@@ -25,7 +23,7 @@ route.get("/session", (c) => {
     const issued = issueDeskSession(c);
     return c.json({ authenticated: true, ...issued });
   }
-  return c.json({ authenticated: false, previewAvailable: !tickwireConfigured() });
+  return c.json({ authenticated: false });
 });
 
 route.post("/unlock", async (c) => {
@@ -56,13 +54,6 @@ route.post("/lock", (c) => {
   return c.json({ authenticated: false });
 });
 
-/** Read-only preview session ONLY on deployments with no broker bridge configured (never on the live desk). */
-route.post("/preview", (c) => {
-  if (tickwireConfigured()) return c.json({ error: "Preview mode is disabled when a broker account is linked." }, 403);
-  const issued = issueDeskSession(c);
-  return c.json({ authenticated: true, preview: true, ...issued });
-});
-
 const guard: MiddlewareHandler = async (c, next) => {
   if (!isDeskAuthorized(c)) return c.json({ error: "Access code required.", code: "DESK_LOCKED" }, 401);
   if (!checkRate(`desk-api:${clientIp(c)}`, 240, 60_000).ok) return c.json({ error: "Too many requests, slowing down.", code: "RATE_LIMIT" }, 429);
@@ -76,17 +67,17 @@ type PositionRow = {
   stopLoss: number | null; takeProfit: number | null; openedAt: string;
 };
 type MarketRow = {
-  base: string; symbol: string | null;
+  base: "XAUUSD" | "BTCUSD"; symbol: string | null;
   quote: { bid: string; ask: string; spread: number | null; digits: number | null; stale: boolean; marketOpen: boolean; ageMs: number | null } | null;
 };
 
 async function buildSnapshot() {
-  const bases: TickwireBase[] = [...EAGLE_ROBOT_BASES];
-  const [verR, posR, dealsR, ...marketR] = await Promise.allSettled([
+  const [verR, posR, xauR, btcR, dealsR] = await Promise.allSettled([
     verifyDemoAccountCached(10_000),
     getPositionsCached(2_500),
+    getMarketCached("XAUUSD", 2_500),
+    getMarketCached("BTCUSD", 2_500),
     getTodayDealsCached(20_000),
-    ...bases.map((b) => getMarketCached(b, 2_500)),
   ]);
   const ver = verR.status === "fulfilled" ? verR.value : null;
   const info = ver?.info || null;
@@ -109,7 +100,7 @@ async function buildSnapshot() {
     };
   });
 
-  const mkMarket = (base: TickwireBase, r: PromiseSettledResult<Awaited<ReturnType<typeof getMarketCached>>>): MarketRow => {
+  const mkMarket = (base: "XAUUSD" | "BTCUSD", r: PromiseSettledResult<Awaited<ReturnType<typeof getMarketCached>>>): MarketRow => {
     const m = r.status === "fulfilled" ? r.value : null;
     const q = m?.quote || null;
     return {
@@ -118,7 +109,7 @@ async function buildSnapshot() {
     };
   };
   // Market scan ALWAYS contains both pairs, even while quotes are still warming up.
-  const market: MarketRow[] = bases.map((base, i) => mkMarket(base, marketR[i]));
+  const market: MarketRow[] = [mkMarket("XAUUSD", xauR), mkMarket("BTCUSD", btcR)];
 
   const session = await getSession().catch(() => null);
   const rawDeals = dealsR.status === "fulfilled" ? dealsR.value : null;
@@ -172,7 +163,6 @@ async function buildSnapshot() {
 
   return {
     computedAt: new Date().toISOString(),
-    preview: !tickwireConfigured(),
     broker: {
       configured: Boolean(tickwireConfig().accountId),
       connected: ver?.connected ?? null,
@@ -212,8 +202,7 @@ route.get("/state", async (c) => {
 route.post("/bot/start", async (c) => {
   const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown };
   const rawSymbols = Array.isArray(b.symbols) ? b.symbols : ["XAUUSD", "BTCUSD"];
-  const allowed: readonly string[] = EAGLE_ROBOT_BASES;
-  const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => allowed.includes(x));
+  const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
   const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0);
   invalidateCache("desk:");
   if (!r.ok) return c.json({ error: r.error, bot: publicBot() }, 422);
@@ -250,47 +239,6 @@ route.post("/positions/close", async (c) => {
   invalidateCache("tw:positions");
   invalidateCache("desk:");
   return c.json(r, r.ok ? 200 : 422);
-});
-
-/** Historical Eagle Way simulation on real broker candles (never synthetic marketing numbers). */
-route.post("/backtest", async (c) => {
-  if (!tickwireConfigured()) return c.json({ error: "Broker bridge is not configured on this server. Deploy with Tickwire keys to run a broker-history backtest." }, 503);
-  const b = await c.req.json().catch(() => ({})) as { symbol?: string };
-  const base = String(b.symbol || "XAUUSD").toUpperCase() as (typeof EAGLE_ROBOT_BASES)[number];
-  if (!(EAGLE_ROBOT_BASES as readonly string[]).includes(base)) return c.json({ error: "symbol must be XAUUSD, BTCUSD or USDJPY." }, 400);
-  try {
-    const m = await getMarketCached(base, 3_000);
-    if (!m.symbol || !m.spec) return c.json({ error: m.error || `No symbol spec for ${base}.` }, 422);
-    const [m1, m5, m15, h1, h4, d1] = await Promise.all([
-      getClosedCandles(m.symbol, "1m", 1000), getClosedCandles(m.symbol, "5m", 300),
-      getClosedCandles(m.symbol, "15m", 200), getClosedCandles(m.symbol, "1h", 240),
-      getClosedCandles(m.symbol, "4h", 200), getClosedCandles(m.symbol, "1d", 150),
-    ]);
-    const s = await safeSettings();
-    const spec = await getSpecCached(m.symbol);
-    const price = m.quote ? Number(m.quote.ask) : 0;
-    const perUnit = m.tickValue && spec.tickSize > 0 ? m.tickValue / spec.tickSize : null;
-    const sim = runEagleScalpBacktest({
-      m1, m5, m15, h1, h4, d1, point: spec.point, digits: spec.digits,
-      spreadPrice: m.quote ? Math.max(0, Number(m.quote.ask) - Number(m.quote.bid)) : 0.2,
-      tickValuePerPricePerUnit: perUnit, lotSize: Math.min(Number(s.lotSize) || 0.01, 0.01),
-      tpStopMult: Number(s.tpStopMult) || 1.5, timeExitMinutes: Math.min(Number(s.timeExitMinutes) || 15, 30),
-      maxHoldMinutes: 40, commissionPerLot: 0,
-    });
-    const netPoints = sim.trades.reduce((acc, t) => acc + t.netPoints, 0);
-    return c.json({
-      symbol: m.symbol, base, candlesUsed: { m1: m1.length, m5: m5.length, h1: h1.length, d1: d1.length },
-      lotSize: Math.min(Number(s.lotSize) || 0.01, 0.01), tradesCount: sim.trades.length, wins: sim.wins,
-      winRatePct: sim.winRatePct, netPoints: Number(netPoints.toFixed(spec.digits)), estimatedNetCurrency: sim.netCurrency,
-      currency: null, from: m1[0] ? new Date(m1[0].timeMs).toISOString() : null,
-      to: m1.length ? new Date(m1[m1.length - 1].timeMs).toISOString() : null,
-      trades: sim.trades.slice(-20).map((t) => ({ ...t, time: new Date(t.exitTimeMs).toISOString() })),
-      note: "Deterministic simulation on closed broker candles (SL-first on ambiguous bars, spread deducted, no lookahead). Historical results never guarantee live profit.",
-      refPrice: price,
-    });
-  } catch (e) {
-    return c.json({ error: e instanceof Error ? e.message : "Backtest failed." }, 502);
-  }
 });
 
 export const deskRoutes = route;

@@ -1,19 +1,24 @@
 # Strategies
 
-> **Live execution note (29 Dec 2026):** the home robot trades **Eagle Way only** via `api/bzcoyn/eagleScalp.ts`. Multi-strategy voting (`STACK.md`, `strategyVotes.ts`), FVG-only rules and old lot notes are **retired historical notes**, not live code. Read `../docs/TRADING_RULES.md` first — it is the single source of truth.
+Every strategy document you send is stored here. The robot does not read the PDF at trade time. The rules are coded into `api/bzcoyn/tickwireBot.ts` after the PDF is reviewed. The PDF stays here so the rules can be checked later.
 
-Each file is one subject. Do not merge them.
+## How they combine
 
-| File | What it is for |
-|---|---|
-| `EAGLE-WAY-ZONES.md` | The rectangle only. How a zone is found, respect, disrespect. |
-| `Eagle-Way-notes.md` | Eagle Way entry rules. |
-| `STACK.md` | How the other strategies vote on top of Eagle Way. |
-| `COMBINED.md` | The full scalp plan in one place. |
-| `ADMIN-CHART.md` | The admin-only live chart. |
-| `SITE-NOTES.md` | Deploy lag and old-UI flash. Notes only. |
-| `PROP-FIRM-PLAN.md` | Future prop-firm form. Not built. |
+More strategies make the robot better only when they are stacked as filters, not as competing entry buttons.
 
-PDFs and videos stay on Google Drive.
+- One primary strategy decides the trade. Right now that is Eagle Way.
+- Extra strategies act as confirmations. A trade is taken only when the primary agrees and the extra filters do not veto.
+- They are never OR'd together. That is what made the robot open random buys and sells.
+- If two strategies disagree on direction, the robot waits. No trade.
 
-Drive: https://drive.google.com/drive/folders/1TNrYQhAa93pXomwgf4LFcXpYKGH3nZEj
+When you send a new PDF it is added here, its rules are written into a short note, and only the parts that improve the primary logic are coded in.
+
+## Active
+
+| Strategy | Role | Source |
+|---|---|---|
+| Eagle Way (Bacardi Fx) | Primary entry | `Eagle-Way-notes.md` |
+
+## Pending
+
+None yet. Drop the next PDF and it goes in this folder.
