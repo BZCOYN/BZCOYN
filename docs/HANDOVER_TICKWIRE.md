@@ -67,7 +67,6 @@ Status/health, quotes, 1m candles, rejections (no SL, EURUSD, lot > cap, SL wron
 - The spinning 3D coin was removed from the connect/robot page.
 
 ## Update: sniper entries, BTC spread, order comment (Dec 2026)
-
 - Robot signal order: `detectSniper` (M1 pullback to EMA21 + engulfing/rejection wick, M5 EMA20 trend filter, structural SL beyond the pullback wick + 0.15 ATR, capped at 2 ATR) → fallback `detectSetup` (M5 EMA50/200 trend + M1 EMA20 pullback). `detectScalp` (momentum) is kept in code but no longer used.
 - `planTrade(..., { stop })` uses the structural stop when given; TP = stop distance × `tpStopMult`.
 - Protection loop: any XAUUSD/BTCUSD position missing SL **or** TP gets the missing one(s); existing values are kept.
