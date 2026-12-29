@@ -600,7 +600,12 @@ export async function tick() {
         const htf = r1h.length >= 20 ? r1h : r15;
 
         const cand = chooseSignal(c1, c5, htf);
-        if (!cand) { bot.status[base] = `Watching ${m.symbol} structure`; continue; }
+        if (!cand) {
+          const note = `${base} ready · watching for an Eagle Way zone.`;
+          bot.status[base] = "Ready";
+          if (bot.lastSkipNote[base] !== note) { bot.lastSkipNote[base] = note; addLog({ kind: "skip", symbol: m.symbol, text: note }); }
+          continue;
+        }
         if (bot.lastCandle[base] === cand.candleTimeMs) {
           bot.status[base] = `${openHere > 0 ? `${openHere} open · ` : ""}Analysing ${m.symbol}`;
           continue;

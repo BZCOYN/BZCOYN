@@ -1,15 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, ChevronDown, ChevronUp, Cpu, Eye, EyeOff, Lock, LogOut, Play, ShieldCheck, Square, Target, X, Zap } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu, Eye, EyeOff, Lock, LogOut, Play, ShieldCheck, Square, Target, X, Zap } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskMarket, DeskPosition, DeskSnapshot } from "@/lib/deskTypes";
 
-
-const MODELS = [
-  { id: "chatgpt", name: "ChatGPT", src: "/brand/chatgpt.svg", role: "Technical structure & breakouts" },
-  { id: "grok", name: "Grok", src: "/brand/grok-x.svg", role: "Real-time structure & momentum" },
-  { id: "claude", name: "Claude", src: "/brand/claude-spark.svg", role: "Risk analysis & trade filtering" },
-  { id: "gemini", name: "Gemini", src: "/brand/gemini-sparkle.svg", role: "Fast market reads" },
-] as const;
 
 const PAIRS = ["XAUUSD", "BTCUSD"] as const;
 const PREFS_KEY = "bzcoyn_desk_prefs_v1";
@@ -279,20 +272,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </div>
           </div>
 
-          <div className="mt-3.5 flex flex-wrap gap-2" aria-label="AI models">
-            {MODELS.map((m) => (
-              <span
-                key={m.id}
-                title={m.role}
-                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-semibold text-white/90 ${live ? "model-chip-live border-[#00F48E]/40 bg-[#00F48E]/[0.08]" : "border-[#00F48E]/20 bg-black/70"}`}
-              >
-                <img src={m.src} alt="" className="h-5 w-5 rounded-full object-contain" />
-                {m.name}
-                <span className={`ml-0.5 h-1.5 w-1.5 rounded-full ${live ? "bg-[#00F48E] dot-live" : "bg-[#00F48E]/45"}`} />
-              </span>
-            ))}
-          </div>
-
           <div className="mt-4 flex items-center justify-between text-[11px]">
             <span className="text-[#8fb3a0]">Trading pairs</span>
             {live && <span className="text-[10px] text-[#6fa88b]">Stop robot to change pairs</span>}
@@ -396,51 +375,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               ? "Target reached — robot stopped automatically. Set a new target and press Start to go again."
               : `Robot stops when floating or today's net profit (${currency}) reaches your target. Today's net: ${stats?.todayNetProfit != null ? formatMoney(stats.todayNetProfit, true) : "—"}.`}
           </p>
-        </section>
-
-        {/* Market scan: ALWAYS both pairs with proper marks */}
-        <section className="panel panel-green mt-3 rounded-3xl p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display flex items-center gap-2 text-base font-semibold text-white">
-              <Activity className="h-4 w-4 text-[#00F48E]" /> Market scan
-            </h2>
-            <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>
-              {live ? "Analysing…" : "Stopped"}
-            </span>
-          </div>
-          <div className="mt-3 space-y-2.5">
-            {PAIRS.map((base) => {
-              const m = marketByBase.get(base);
-              const q = m?.quote || null;
-              const selected = (bot ? bot.symbols.includes(base) : pick.includes(base));
-              const internalStatus = bot?.status?.[base] || "";
-              const closed = !internalStatus && q ? !q.marketOpen : internalStatus === "Market closed" || (q ? !q.marketOpen : false);
-              const statusText = closed
-                ? "Market closed"
-                : !q
-                  ? "Loading quote…"
-                  : q.stale
-                    ? "Quote delayed"
-                    : live && selected
-                      ? (internalStatus.startsWith("Opened") || internalStatus.startsWith("Skipped") || internalStatus.startsWith("Blocked") ? internalStatus.split("·")[0].trim() : "Analysing…")
-                      : selected ? "Ready" : "Not selected";
-              const statusCls = closed || !selected ? "text-[#7d988a]" : q?.stale ? "text-[#d6c57a]" : "text-[#00F48E]";
-              return (
-                <div key={base} className="flex items-center justify-between rounded-2xl border border-[#00F48E]/[0.12] bg-black/50 px-3 py-2.5">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <img src={pairLogo(base)} alt={base === "BTCUSD" ? "Bitcoin" : "Gold"} className="h-10 w-10 shrink-0 rounded-full object-contain" />
-                    <div className="min-w-0">
-                      <p className="font-display text-sm font-bold text-white">{base}</p>
-                      <p className="font-mono-num truncate text-[10px] text-[#8fb3a0]">
-                        {q ? `${q.bid} / ${q.ask}` : (m?.symbol ? `Waiting for ${m.symbol}` : "Waiting for quote")}
-                      </p>
-                    </div>
-                  </div>
-                  <span className={`font-mono-num shrink-0 text-xs font-semibold ${statusCls}`}>{statusText}</span>
-                </div>
-              );
-            })}
-          </div>
         </section>
 
         {/* Live trades */}
