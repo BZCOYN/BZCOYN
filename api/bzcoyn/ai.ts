@@ -27,6 +27,7 @@ export async function getOpenRouterKeySource(): Promise<"env" | "server_db" | nu
 export function providerKeyConfigured(provider: Provider): boolean {
   if (provider === "openai") return Boolean(process.env.OPENAI_API_KEY);
   if (provider === "gemini") return Boolean(process.env.GEMINI_API_KEY);
+  if (provider === "xai") return Boolean(process.env.XAI_API_KEY);
   return Boolean(process.env.OPENROUTER_API_KEY || cachedOrKey);
 }
 export async function listOpenRouterCatalog(force = false): Promise<OpenRouterCatalogItem[]> {
@@ -114,6 +115,16 @@ export async function callModel(opts: {
         if (!r2.ok) { const e = (r2.json.error || {}) as { message?: string; code?: string }; throw new AiProviderError("OPENAI_ERROR", `OpenAI rejected request: ${(e.message || "model unavailable").slice(0, 200)}`, r2.status === 401 || r2.status === 403 ? 401 : 502); }
         text = extractOpenAiText(r2.json); const u = (r2.json.usage || {}) as { prompt_tokens?: number; completion_tokens?: number }; inputTokens = u.prompt_tokens || 0; outputTokens = u.completion_tokens || 0;
       }
+    } else if (opts.provider === "xai") {
+      const res = await postJson("https://api.x.ai/v1/chat/completions", { Authorization: `Bearer ${process.env.XAI_API_KEY}` }, {
+        model: opts.modelId, messages: [{ role: "user", content: opts.prompt }],
+        max_tokens: Math.min(400, Math.max(64, opts.maxOutputTokens ?? 350)), temperature: 0.2,
+      }, opts.timeoutMs ?? 20_000);
+      if (!res.ok) { const e = (res.json.error || {}) as { message?: string }; throw new AiProviderError(res.status === 429 ? "AI_429" : "XAI_ERROR", `Grok request failed (${res.status}): ${(e.message || "no credits or key rejected").slice(0, 200)}`, res.status === 401 || res.status === 402 || res.status === 429 ? res.status : 502); }
+      text = extractOpenAiText(res.json);
+      const u = (res.json.usage || {}) as { prompt_tokens?: number; completion_tokens?: number };
+      inputTokens = u.prompt_tokens || 0; outputTokens = u.completion_tokens || 0;
+      if (typeof res.json.model === "string") underlyingModel = res.json.model;
     } else {
       const res = await postJson(`${geminiBase()}/models/${encodeURIComponent(opts.modelId)}:generateContent`, { "x-goog-api-key": process.env.GEMINI_API_KEY || "" }, { contents: [{ role: "user", parts: [{ text: opts.prompt }] }], generationConfig: { maxOutputTokens: opts.maxOutputTokens ?? 2048, ...(opts.jsonMode ? { responseMimeType: "application/json" } : {}) } }, opts.timeoutMs ?? 25_000);
       if (!res.ok) throw new AiProviderError("GEMINI_ERROR", `Gemini request failed (HTTP ${res.status}).`, res.status === 401 ? 401 : 502);

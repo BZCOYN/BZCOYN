@@ -1,6 +1,6 @@
 export type ConnectionStatus = "Connecting" | "Connected" | "Disconnected" | "Error";
 export type StepState = "pending" | "active" | "done" | "error";
-export type Provider = "openai" | "gemini" | "openrouter";
+export type Provider = "openai" | "gemini" | "openrouter" | "xai";
 
 export interface ChecklistStep {
   key: "server" | "account" | "market" | "ai" | "engine";

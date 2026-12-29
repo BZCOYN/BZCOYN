@@ -19,7 +19,7 @@ import { DEMO_BOT_LIMITS, ORDER_COMMENT, LEGACY_BOT_COMMENTS, isBrokerSessionOpe
 import { cachedLoad } from "./cache";
 
 export const BOT_COMMENT = ORDER_COMMENT;
-const isBotComment = (c?: string | null) => c === BOT_COMMENT || LEGACY_BOT_COMMENTS.includes(c || "");
+const isBotComment = (c?: string | null) => Boolean(c) && (c === BOT_COMMENT || c!.startsWith(BOT_COMMENT) || LEGACY_BOT_COMMENTS.includes(c!));
 const TICK_MS = 5_000;
 const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
 
@@ -405,7 +405,7 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   };
 }
 
-async function aiAgrees(base: TickwireBase, dir: "buy" | "sell"): Promise<{ ok: boolean; note: string }> {
+async function aiAgrees(base: TickwireBase, dir: "buy" | "sell"): Promise<{ ok: boolean; note: string; model?: string }> {
   if (!(await aiKeyAvailable())) return { ok: true, note: "rules only" };
   if (aiFailUntil > Date.now()) return { ok: true, note: "AI paused" };
   let a = aiCache.get(base);
@@ -420,7 +420,7 @@ async function aiAgrees(base: TickwireBase, dir: "buy" | "sell"): Promise<{ ok: 
   }
   const against = (dir === "buy" && a.bias === "bearish") || (dir === "sell" && a.bias === "bullish");
   if (against && a.confidence >= 0.75) return { ok: false, note: `AI ${a.bias} veto` };
-  return { ok: true, note: `AI ${a.bias}` };
+  return { ok: true, note: `AI ${a.bias}`, model: a.model };
 }
 
 /** Close an early profitable scalp once costs are covered and price stalls; pure and unit-testable. */
@@ -635,6 +635,7 @@ export async function tick() {
         if (attemptsUsed >= 3) { bot.status[base] = `Retry limit reached on last signal`; continue; }
         if (attemptsUsed > 0 && now - (prevAtt?.lastAt || 0) < 12_000) { bot.status[base] = "Analysing…"; continue; }
 
+        let aiModel: string | undefined;
         if (bot.useAi) {
           const a = await aiAgrees(base, cand.direction);
           if (!a.ok) {
@@ -643,6 +644,7 @@ export async function tick() {
             addLog({ kind: "skip", symbol: m.symbol, text: `Skipped ${cand.direction.toUpperCase()}: ${a.note}.` });
             continue;
           }
+          aiModel = a.model;
         }
 
         const plan = await planTrade(base, cand.direction, { atr: cand.atr, forRobot: true, stop: cand.stop });
@@ -665,11 +667,13 @@ export async function tick() {
         const slots = Math.min(5, DEMO_BOT_LIMITS.maxPositions - openManaged);
         if (slots < 1) { bot.status[base] = "Basket full"; continue; }
         // Same level for every leg: one SL, one TP, sent together.
+        const comment = aiModel ? `${ORDER_COMMENT} ${aiModel}`.slice(0, 31) : ORDER_COMMENT;
         const results = await Promise.all(Array.from({ length: slots }, (_, i) => placeTickwireOrder({
           base, side: cand.direction, volume: "0.02",
           stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
           idempotencyKey: `bot-${base}-${cand.candleTimeMs}-b${i + 1}`,
           source: "engine",
+          comment,
           prefetched: plan.prefetched,
         })));
         const filled = results.filter((r) => r.ok).length;

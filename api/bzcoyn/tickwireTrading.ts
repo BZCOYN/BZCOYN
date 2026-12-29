@@ -143,7 +143,7 @@ function noteMemoryFill() {
 /** Demo market order with mandatory SL/TP through the risk gate. Fast cached verification, non-blocking KV. */
 export async function placeTickwireOrder(p: {
   base: string; side: "buy" | "sell"; volume: string; stopLoss: string; takeProfit?: string; idempotencyKey: string;
-  source?: "manual" | "engine"; prefetched?: { price: TwPrice; spec?: TwSpec | null; at: number };
+  source?: "manual" | "engine"; comment?: string; prefetched?: { price: TwPrice; spec?: TwSpec | null; at: number };
 }): Promise<TwOrderOutcome> {
   const c = tickwireConfig(); const id = c.accountId;
   const isRobot = p.source === "engine";
@@ -234,7 +234,7 @@ export async function placeTickwireOrder(p: {
   const reasons = [...new Set(risk.reasons)];
   if (reasons.length) return { ok: false, state: "not_sent", code: "RISK_BLOCKED", message: reasons.join(" "), reasons };
 
-  const body: Record<string, unknown> = { actionType: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, stopLoss: Number(sl.toFixed(spec.digits)), comment: ORDER_COMMENT };
+  const body: Record<string, unknown> = { actionType: p.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume: vol, stopLoss: Number(sl.toFixed(spec.digits)), comment: (p.comment || ORDER_COMMENT).slice(0, 31) };
   if (p.takeProfit) body.takeProfit = Number(Number(p.takeProfit).toFixed(spec.digits));
   let out: TwOrderOutcome;
   try {
@@ -333,7 +333,7 @@ export function extraAiModels(): string[] {
   if (!process.env.OPENAI_API_KEY) return [];
   return (process.env.AI_EXTRA_MODELS || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 6);
 }
-export async function aiKeyAvailable() { return extraAiModels().length > 0 || Boolean(await getOpenRouterKey().catch(() => null)); }
+export async function aiKeyAvailable() { return Boolean(process.env.XAI_API_KEY) || extraAiModels().length > 0 || Boolean(await getOpenRouterKey().catch(() => null)); }
 
 export async function analyzeWithAi(base: TickwireBase, opts: { timeoutMs?: number } = {}) {
   const day = new Date().toISOString().slice(0, 10);
@@ -341,6 +341,7 @@ export async function analyzeWithAi(base: TickwireBase, opts: { timeoutMs?: numb
   if (aiMem.count >= AI_DAILY_CAP_FALLBACK) return { ok: false as const, error: `Daily AI request cap reached (${AI_DAILY_CAP_FALLBACK}). Trading is unaffected.` };
   const roles = await getModelRolesSafe();
   const candidates = [roles.primary, roles.reviewer].filter((m): m is NonNullable<typeof m> => Boolean(m));
+  if (process.env.XAI_API_KEY) candidates.unshift({ ...(candidates[0] || {}), provider: "xai", modelId: process.env.XAI_MODEL || "grok-4", label: "Grok", priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
   for (const x of extraAiModels().reverse()) candidates.unshift({ ...(candidates[0] || {}), provider: "openai", modelId: x, label: x, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
   for (const f of FREE_FALLBACKS) if (!candidates.some((c) => c.modelId === f)) candidates.push({ ...(candidates[0] || {}), provider: "openrouter", modelId: f, label: f, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
   aiMem.count += 1;
