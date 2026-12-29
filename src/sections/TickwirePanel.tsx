@@ -11,7 +11,7 @@ const MODELS = [
   { id: "gemini", name: "Gemini", src: "/brand/gemini-sparkle.svg", role: "Fast market reads" },
 ] as const;
 
-const PAIRS = ["XAUUSD", "BTCUSD"] as const;
+const PAIRS = ["XAUUSD", "BTCUSD", "US100", "US30", "US500"] as const;
 const PREFS_KEY = "bzcoyn_desk_prefs_v1";
 
 type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean };
@@ -20,15 +20,24 @@ function loadPrefs(): Prefs {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
       const p = JSON.parse(raw) as Partial<Prefs>;
-      const pick = Array.isArray(p.pick) ? p.pick.filter((x) => x === "XAUUSD" || x === "BTCUSD") : ["XAUUSD", "BTCUSD"];
+      const pick = Array.isArray(p.pick) ? p.pick.filter((x) => (PAIRS as readonly string[]).includes(x)) : ["XAUUSD", "BTCUSD"];
       return { pick: pick.length ? pick : ["XAUUSD", "BTCUSD"], useAi: Boolean(p.useAi), target: typeof p.target === "string" ? p.target : "100", hideNumbers: Boolean(p.hideNumbers) };
     }
   } catch { /* ignore */ }
   return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "100", hideNumbers: false };
 }
 
-function pairLogo(base: string): string {
-  return base.toUpperCase().includes("BTC") ? "/brand/btc.svg" : "/brand/xau.svg";
+function pairLogo(base: string): string | null {
+  const u = base.toUpperCase();
+  if (u.includes("BTC")) return "/brand/btc.svg";
+  if (u.includes("XAU")) return "/brand/xau.svg";
+  return null;
+}
+function pairMark(base: string): string {
+  if (base === "US100") return "100";
+  if (base === "US30") return "30";
+  if (base === "US500") return "500";
+  return base.slice(0, 3);
 }
 
 function moneySymbol(currency?: string | null): string {
@@ -311,7 +320,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                   className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors ${on ? "border-[#00F48E]/55 bg-[#00F48E]/[0.12] text-white" : "border-white/10 bg-black/50 text-[#7d988a]"}`}
                 >
                   <span className="flex items-center gap-2">
-                    <img src={pairLogo(base)} alt="" className="h-5 w-5 rounded-full object-contain" />
+                    {pairLogo(base) ? <img src={pairLogo(base)!} alt="" className="h-5 w-5 rounded-full object-contain" /> : <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white/10 text-[8px] font-bold text-white">{pairMark(base)}</span>}
                     {base}
                   </span>
                   <span className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9px] ${on ? "border-[#00F48E] bg-[#00F48E] text-black" : "border-white/20"}`}>{on ? "✓" : ""}</span>
@@ -429,7 +438,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               return (
                 <div key={base} className="flex items-center justify-between rounded-2xl border border-[#00F48E]/[0.12] bg-black/50 px-3 py-2.5">
                   <div className="flex min-w-0 items-center gap-3">
-                    <img src={pairLogo(base)} alt={base === "BTCUSD" ? "Bitcoin" : "Gold"} className="h-10 w-10 shrink-0 rounded-full object-contain" />
+                    {pairLogo(base) ? <img src={pairLogo(base)!} alt={base} className="h-10 w-10 shrink-0 rounded-full object-contain" /> : <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-bold text-white">{pairMark(base)}</span>}
                     <div className="min-w-0">
                       <p className="font-display text-sm font-bold text-white">{base}</p>
                       <p className="font-mono-num truncate text-[10px] text-[#8fb3a0]">
@@ -452,26 +461,17 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{live ? "Live" : "Idle"}</span>
           </div>
           <div className="mt-2 space-y-1.5">
-            {PAIRS.map((base) => {
-              const line = bot?.status?.[base] || (live ? "Watching" : "Stopped");
-              const sell = /sell|down/i.test(line);
-              const buy = /buy|up/i.test(line) && !sell;
+            {(bot?.symbols?.length ? bot.symbols : pick).map((base) => {
+              const line = bot?.status?.[base] || (live ? "Scanning" : "Idle");
+              const sell = /sell/i.test(line);
+              const buy = /buy/i.test(line);
               return (
-                <div key={base} className="flex items-start justify-between gap-2 rounded-xl border border-white/10 bg-black/40 px-3 py-2">
+                <div key={base} className="flex items-center justify-between rounded-xl border border-white/10 bg-black/40 px-3 py-2">
                   <span className="font-mono-num text-[11px] font-bold text-white">{base}</span>
-                  <span className={`text-right text-[11px] leading-snug ${sell ? "text-[#ff5d6d]" : buy ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{line}</span>
+                  <span className={`text-[12px] font-semibold ${sell ? "text-[#ff5d6d]" : buy ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{line}</span>
                 </div>
               );
             })}
-          </div>
-          <div className="mt-2 max-h-36 space-y-1 overflow-y-auto pr-1">
-            {logs.filter((l) => l.kind === "skip" || l.kind === "info").slice(0, 12).map((l, i) => (
-              <p key={`${l.at}-${i}`} className="rounded-lg bg-black/40 px-2.5 py-1.5 text-[11px] leading-snug text-[#8fb3a0]">
-                <span className="font-mono-num text-[#6fa88b]">{new Date(l.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} </span>
-                {l.symbol ? `${l.symbol} · ` : ""}{l.text}
-              </p>
-            ))}
-            {!logs.filter((l) => l.kind === "skip" || l.kind === "info").length && <p className="px-1 py-2 text-[11px] text-[#6fa88b]">Waiting for the first read.</p>}
           </div>
         </section>
 
@@ -499,7 +499,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               return (
                 <div key={p.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-2xl border border-[#00F48E]/10 bg-black/55 px-3 py-2">
                   <div className="flex min-w-0 items-center gap-2">
-                    <img src={pairLogo(p.base || p.symbol)} alt="" className="h-7 w-7 shrink-0 rounded-full object-contain" />
+                    {pairLogo(p.base || p.symbol) ? <img src={pairLogo(p.base || p.symbol)!} alt="" className="h-7 w-7 shrink-0 rounded-full object-contain" /> : <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-[9px] font-bold text-white">{pairMark(p.base || p.symbol)}</span>}
                     <div className="min-w-0 leading-tight">
                       <p className="font-mono-num truncate text-xs font-bold text-white">{p.base || p.symbol}</p>
                       <p className="font-mono-num text-[10px] text-[#6fa88b]">{p.volume} lot</p>
