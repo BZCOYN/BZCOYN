@@ -1,24 +1,17 @@
 # Sniper entry
 
-The vote picks the direction. The sniper is the only thing that opens the trade.
-
-## Direction
-
-One side needs more votes than the other, at least 8, and it must agree with the higher-timeframe trend.
+The vote picks the direction. The sniper is the only thing that opens the trade. No EMAs. None of the PDFs use them.
 
 ## Trigger
 
-All of these on the last closed M1 candle:
+The last closed M1 candle must have already done the work:
 
-- Price swept the opposite high or low, or pulled back to the 21 EMA.
-- The candle rejects that level: a pin or an engulfing candle in the agreed direction.
-- The close is not extended. It is still within 0.8 ATR of the wick, so it is not chasing.
+- Buy: it ran below the recent low (sell-side liquidity filled) and closed back above that low.
+- Sell: it ran above the recent high (buy-side liquidity filled) and closed back below that high.
+- The candle closes in the trade direction.
 
-Stop sits just beyond the rejection wick.
+Once that liquidity is taken, the market has no reason to come back to that wick.
 
-## Monitor
+## Stop
 
-- Scanning: no side has the lead.
-- Searching: a side is leaning.
-- Sniper detector: the side is decided, waiting for the candle.
-- Buying or Selling: the sniper fired and the basket is being sent.
+Just beyond the swept wick, with a small buffer. Not a wide stop. That wick already collected the stops, so the chance of price returning through it is low.

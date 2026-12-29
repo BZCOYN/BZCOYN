@@ -186,21 +186,18 @@ export function detectMomentum(c1: Candle[]): SetupCandidate | null {
   return null;
 }
 
-/** Higher-timeframe bias from M5 EMAs and swing structure (higher highs/lows vs lower highs/lows). */
+/** Higher-timeframe bias from swing structure only. Higher highs and higher lows, or the opposite. */
 export function htfBias(c5: Candle[]): "buy" | "sell" | null {
-  if (c5.length < 25) return null;
-  const closes = c5.map((c) => c.close), e20 = ema(closes, 20), e50 = ema(closes, 50);
-  const i = c5.length - 1, fast = e20[i], slow = e50[i] ?? fast, prevFast = e20[i - 3];
-  if (fast == null || slow == null || prevFast == null) return null;
+  if (c5.length < 16) return null;
   const recent = c5.slice(-12);
   const mid = Math.floor(recent.length / 2);
-  const firstHalf = recent.slice(0, mid), secondHalf = recent.slice(mid);
-  const hh = Math.max(...secondHalf.map((c) => c.high)) > Math.max(...firstHalf.map((c) => c.high));
-  const hl = Math.min(...secondHalf.map((c) => c.low)) >= Math.min(...firstHalf.map((c) => c.low));
-  const lh = Math.max(...secondHalf.map((c) => c.high)) < Math.max(...firstHalf.map((c) => c.high));
-  const ll = Math.min(...secondHalf.map((c) => c.low)) < Math.min(...firstHalf.map((c) => c.low));
-  if (c5[i].close > fast && fast >= slow && fast > prevFast && (hh || hl)) return "buy";
-  if (c5[i].close < fast && fast <= slow && fast < prevFast && (lh || ll)) return "sell";
+  const first = recent.slice(0, mid), second = recent.slice(mid);
+  const hh = Math.max(...second.map((c) => c.high)) > Math.max(...first.map((c) => c.high));
+  const hl = Math.min(...second.map((c) => c.low)) >= Math.min(...first.map((c) => c.low));
+  const lh = Math.max(...second.map((c) => c.high)) < Math.max(...first.map((c) => c.high));
+  const ll = Math.min(...second.map((c) => c.low)) < Math.min(...first.map((c) => c.low));
+  if (hh && hl) return "buy";
+  if (lh && ll) return "sell";
   return null;
 }
 
@@ -364,34 +361,26 @@ async function withSmt(vote: string): Promise<string> {
 
 
 /**
- * Sniper entry. Direction is already decided by the vote.
- * It only fires when price has come back to a level and the last closed
- * M1 candle rejects that level in the agreed direction. No chase.
+ * Sniper entry. The liquidity is already taken. The last closed candle ran the
+ * stops and closed back inside, so the market has no reason to come back there.
+ * Stop sits just beyond that swept wick, not far.
  */
-export function sniperEntry(c1: Candle[], c5: Candle[], side: "buy" | "sell"): SetupCandidate | null {
-  if (c1.length < 20) return null;
-  const atr = atrSeries(c1, 14);
-  const cl = c1.map((c) => c.close), e21 = ema(cl, 21);
-  const i = c1.length - 1, last = c1[i], prev = c1[i - 1], a = atr[i], m = e21[i];
-  if (!a || !(a > 0) || m == null) return null;
-  const range = last.high - last.low;
-  if (range < 0.25 * a) return null;
-  const look = c1.slice(-12, -1);
-  const swingLow = Math.min(...look.map((c) => c.low));
-  const swingHigh = Math.max(...look.map((c) => c.high));
-  const sweptLow = last.low < swingLow && last.close > swingLow;
-  const sweptHigh = last.high > swingHigh && last.close < swingHigh;
-  const nearLevel = side === "buy" ? last.low <= m + 0.4 * a : last.high >= m - 0.4 * a;
-  const pinBuy = last.close > last.open && (Math.min(last.open, last.close) - last.low) >= 0.4 * range;
-  const pinSell = last.close < last.open && (last.high - Math.max(last.open, last.close)) >= 0.4 * range;
-  const engulfBuy = last.close > last.open && prev.close < prev.open && last.close >= prev.open && last.open <= prev.close;
-  const engulfSell = last.close < last.open && prev.close > prev.open && last.close <= prev.open && last.open >= prev.close;
-  const notChasing = side === "buy" ? last.close - last.low <= 0.8 * a : last.high - last.close <= 0.8 * a;
-  if (side === "buy" && (sweptLow || nearLevel) && (pinBuy || engulfBuy) && notChasing && last.close > m - 0.2 * a) {
-    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: m, stop: Math.min(last.low, swingLow) - 0.1 * a, reason: sweptLow ? "Sniper sweep BUY" : "Sniper pullback BUY" };
+export function sniperEntry(c1: Candle[], _c5: Candle[], side: "buy" | "sell"): SetupCandidate | null {
+  if (c1.length < 16) return null;
+  const a = atrSeries(c1, 14).at(-1);
+  if (!a || !(a > 0)) return null;
+  const last = c1[c1.length - 1];
+  const look = c1.slice(-14, -1);
+  const priorLow = Math.min(...look.map((c) => c.low));
+  const priorHigh = Math.max(...look.map((c) => c.high));
+  const buf = Math.max(a * 0.05, (last.high - last.low) * 0.05);
+  // Buy only after sell-side liquidity is filled and price closed back above it.
+  if (side === "buy" && last.low < priorLow && last.close > priorLow && last.close > last.open) {
+    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: last.low - buf, reason: "Sniper · sell-side liquidity filled" };
   }
-  if (side === "sell" && (sweptHigh || nearLevel) && (pinSell || engulfSell) && notChasing && last.close < m + 0.2 * a) {
-    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: m, stop: Math.max(last.high, swingHigh) + 0.1 * a, reason: sweptHigh ? "Sniper sweep SELL" : "Sniper pullback SELL" };
+  // Sell only after buy-side liquidity is filled and price closed back below it.
+  if (side === "sell" && last.high > priorHigh && last.close < priorHigh && last.close < last.open) {
+    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: last.high + buf, reason: "Sniper · buy-side liquidity filled" };
   }
   return null;
 }

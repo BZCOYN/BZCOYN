@@ -1,4 +1,4 @@
-import { atrSeries, ema, type Candle } from "./indicators";
+import type { Candle } from "./indicators";
 
 export type Side = "buy" | "sell";
 export type Vote = { name: string; side: Side };
@@ -28,15 +28,6 @@ function structure(c: Candle[]): Side | null {
   if (lh && ll) return "sell";
   if (hh) return "buy";
   if (ll) return "sell";
-  return null;
-}
-function emaSide(c: Candle[], fastN: number, slowN: number): Side | null {
-  if (c.length < slowN + 2) return null;
-  const cl = c.map((x) => x.close), f = ema(cl, fastN), s = ema(cl, slowN);
-  const i = c.length - 1;
-  if (f[i] == null || s[i] == null) return null;
-  if (c[i].close > f[i]! && f[i]! >= s[i]!) return "buy";
-  if (c[i].close < f[i]! && f[i]! <= s[i]!) return "sell";
   return null;
 }
 function swept(c: Candle[]): Side | null {
@@ -83,12 +74,12 @@ export function allVotes(c1: Candle[], c5: Candle[], htf: Candle[]): Vote[] {
   add("SMC premium discount", inDiscount(frame) ? "buy" : inPremium(frame) ? "sell" : null);
   add("Market Structure", structure(frame));
   add("Market Structure Basic", structure(exec));
-  add("Momentum", emaSide(c1, 5, 13));
-  add("Order Blocks", emaSide(exec, 9, 21));
+  add("Momentum", structure(c1));
+  add("Order Blocks", swept(c1) || structure(exec));
   add("Smart Money Concept", structure(frame) === "buy" && inDiscount(frame) ? "buy" : structure(frame) === "sell" && inPremium(frame) ? "sell" : null);
   add("Smart money entry types", swept(c1) || broke(exec));
   add("ICT structure", structure(frame));
-  add("ICT Snipers", emaSide(c1, 9, 21));
+  add("ICT Snipers", swept(c1));
   add("Liquidity Trader Zed", swept(exec));
   add("Marco Trades liquidity", swept(c5.length ? c5 : c1));
   add("Fibo AMD", retrace(frame, 0.5, 0.62));
@@ -98,10 +89,10 @@ export function allVotes(c1: Candle[], c5: Candle[], htf: Candle[]): Vote[] {
   add("Measured move", structure(exec));
   add("OTE Trader Mayne", retrace(frame, 0.62, 0.79));
   add("SMT divergence", null);
-  add("Nasdaq ICT order flow", emaSide(exec, 9, 21) === structure(frame) ? emaSide(exec, 9, 21) : null);
+  add("Nasdaq ICT order flow", structure(frame) === structure(exec) ? structure(frame) : null);
   add("Nasdaq open failure", null);
   add("Vertex playbook", structure(frame) === "buy" && inDiscount(exec) ? "buy" : structure(frame) === "sell" && inPremium(exec) ? "sell" : null);
-  add("WWA", emaSide(c1, 8, 21));
+  add("WWA", structure(c1));
   add("Vertex story", structure(exec));
 
   return out;
