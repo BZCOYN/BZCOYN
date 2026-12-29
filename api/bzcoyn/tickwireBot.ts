@@ -622,8 +622,8 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
   }
   for (const [key, legs] of groups) {
     const youngest = Math.min(...legs.map((p) => now - Date.parse(p.openTime || "") || 0));
-    if (youngest < 60_000) continue;
-    if (trailTried.get(key) && now - (trailTried.get(key) || 0) < 30_000) continue;
+    if (Number.isFinite(youngest) && youngest < 15_000) continue;
+    if (trailTried.get(key) && now - (trailTried.get(key) || 0) < 15_000) continue;
     const isSell = key.endsWith("sell");
     const net = legs.reduce((s, p) => s + (Number(p.profit) || 0) + (Number(p.swap) || 0) + (Number(p.commission) || 0), 0);
     if (net < 5) continue;
@@ -641,7 +641,7 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
       //   R20 lock 40%
       //   R25 lock 55%
       //   R30 lock 70%
-      const lockFrac = net >= 30 ? 0.7 : net >= 25 ? 0.55 : net >= 20 ? 0.4 : net >= 15 ? 0.2 : net >= 10 ? 0.05 : 0;
+      const lockFrac = net >= 30 ? 0.7 : net >= 20 ? 0.5 : net >= 12 ? 0.25 : net >= 8 ? 0 : net >= 5 ? -0.5 : 0;
       const moneySl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
       let atrSl = moneySl;
       if (net >= 10) {
@@ -675,7 +675,7 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
 }
 
 export async function tick() {
-  if (!bot.running || bot.busy || !tickwireConfigured()) return;
+  if (bot.busy || !tickwireConfigured()) return;
   bot.busy = true;
   try {
     const id = tickwireConfig().accountId;
@@ -715,6 +715,7 @@ export async function tick() {
     const candlesByBase = new Map<TickwireBase, Candle[]>();
     await protectAndManage(id, positions, s, now, candlesByBase);
 
+    if (!bot.running) return;
     for (const base of ALL_BASES) {
       const selected = bot.symbols.includes(base);
       if (!isBrokerSessionOpen(base)) {
