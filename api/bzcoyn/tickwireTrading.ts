@@ -6,8 +6,9 @@
  */
 import type { SettingsDTO, Provider } from "../../contracts/bzcoyn";
 import { callModel, getOpenRouterKey, parseJsonFromText, providerKeyConfigured } from "./ai";
-import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS, ORDER_COMMENT, SPREAD_LIMIT_POINTS, isBrokerSessionOpen } from "./config";
+import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS, EAGLE_ROBOT_BASES, ORDER_COMMENT, SPREAD_LIMIT_POINTS, isBrokerSessionOpen } from "./config";
 import { evaluateRiskGate } from "./risk";
+import { getEconomicNews, scalpDayLockState } from "./scalpRisk";
 import type { FxPosition, FxQuote, FxSymbolSpec } from "./fxapis";
 import { emergencyMemoryOverride, getKv, getModelRolesSafe, getSettings, logAudit, setKv } from "./store";
 import { johannesburgDayStartIso, RegimeSchema } from "./policy";
@@ -76,7 +77,8 @@ async function brokerSymbols(): Promise<string[]> {
 }
 export async function resolveAllowed(base: string): Promise<string | null> {
   const c = tickwireConfig(); const b = base.toUpperCase();
-  if (!(c.symbols as string[]).includes(b)) return null;
+  // Eagle Way core pairs are always resolvable when the broker lists them; env TICKWIRE_SYMBOLS can extend for admin use.
+  if (!(c.symbols as string[]).includes(b) && !(EAGLE_ROBOT_BASES as readonly string[]).includes(b)) return null;
   return resolveBrokerSymbol(b, await brokerSymbols());
 }
 
@@ -158,7 +160,8 @@ export async function placeTickwireOrder(p: {
     return { ok: false, state: "not_sent", code: "MARKET_CLOSED", message: `Market is closed for ${p.base}; no order sent.` };
   }
   const base = await safeSettings();
-  const limits = isRobot ? await getKv<{ dailyTradeLimit?: boolean; dailyLossStop?: boolean }>("bot_restrictions").catch(() => null) || { dailyTradeLimit: false, dailyLossStop: false } : { dailyTradeLimit: true, dailyLossStop: true };
+  // Robot scalp orders ALWAYS enforce hard caps: 0.01 lot ceiling, 1 per symbol, daily loss %, news guard.
+  // There is no KV flag that can disable daily loss or news protection for robot orders.
   const s0 = isRobot
     ? {
         ...base,
@@ -166,12 +169,12 @@ export async function placeTickwireOrder(p: {
         maxLotSize: String(DEMO_BOT_LIMITS.maxLotSize),
         maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol,
         maxPositions: DEMO_BOT_LIMITS.maxPositions,
-        maxDailyTrades: limits.dailyTradeLimit ? DEMO_BOT_LIMITS.maxDailyTrades || 400 : 0,
+        maxDailyTrades: DEMO_BOT_LIMITS.maxDailyTrades,
         maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct),
-        dailyLossPct: limits.dailyLossStop ? "25" : "100",
+        dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct),
         maxMarginUsagePct: String(DEMO_BOT_LIMITS.maxMarginUsagePct),
         minFreeMarginPct: String(DEMO_BOT_LIMITS.minFreeMarginPct),
-        skipNews: false,
+        skipNews: true,
       }
     : base;
   const s = SPREAD_LIMIT_POINTS[p.base.toUpperCase()] != null
@@ -222,13 +225,17 @@ export async function placeTickwireOrder(p: {
   if (marginNeed == null && spec.contractSize > 0) marginNeed = (vol * spec.contractSize * entry) / Math.max(info.leverage || 100, 1);
 
   const fxSpec: FxSymbolSpec = { name: symbol, description: "", digits: spec.digits, contractSize: spec.contractSize, volumeMin: spec.minVolume, volumeMax: spec.maxVolume, volumeStep: spec.volumeStep, tradable: true, currencyBase: "", currencyProfit: "" };
+  const newsEvents = s.skipNews ? await getEconomicNews().catch(() => null) : [];
+  // Day-start equity = current balance minus today's closed trade net (balance excludes floating P&L).
+  const dayStartEquity = Math.max(1, info.balance - todayRealized);
+  const dailyHalted = isRobot && Boolean(scalpDayLockState.current?.lossLocked || scalpDayLockState.current?.targetLocked);
   const risk = evaluateRiskGate({
     settings: s, environment: "demo", engineSource: p.source || "manual", engineRunning: true, aiReady: true, emergencyStop: s.emergencyStop || emergencyMemoryOverride,
-    dailyHalted: false, todayNewTrades: todayNew, startEquity: info.equity - todayRealized, currentEquity: info.equity,
+    dailyHalted, todayNewTrades: todayNew, startEquity: dayStartEquity, currentEquity: info.equity,
     openPositions: positions, quote, symbolSpec: fxSpec, symbol, side: p.side, volume: p.volume, stopLoss: p.stopLoss, takeProfit: p.takeProfit,
-    newsEvents: [], margin: String(info.margin), freeMargin: String(info.freeMargin), estimatedOrderMargin: marginNeed, worstCaseOrderLoss: worst, basketWorstCaseLoss: basket,
+    newsEvents, margin: String(info.margin), freeMargin: String(info.freeMargin), estimatedOrderMargin: marginNeed, worstCaseOrderLoss: worst, basketWorstCaseLoss: basket,
   });
-  if (!dealsOk && !isRobot) risk.reasons.push("Today's deal history could not be read (fail-safe).");
+  if (!dealsOk && isRobot) risk.reasons.push("Today's deal history could not be read; daily loss cap cannot be verified (fail-safe).");
   if (marginNeed == null) risk.reasons.push("Margin could not be estimated for this order (fail-safe).");
   if (worst == null) risk.reasons.push("Stop-loss risk could not be calculated from the broker tick value (fail-safe).");
   if (spec.volumeStep && Math.abs(vol / spec.volumeStep - Math.round(vol / spec.volumeStep)) > 1e-6) risk.reasons.push(`Volume must be a multiple of ${spec.volumeStep}.`);

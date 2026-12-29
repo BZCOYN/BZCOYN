@@ -13,7 +13,7 @@ The zone is a horizontal band. Flat top, flat bottom. It does not slope. A trend
 3. Two or more touches in that band become one zone.
 4. The bottom of the zone is the lowest touch. The top is the highest touch.
 5. The strongest zones are kept, the ones with the most touches.
-6. Zones are looked for on the higher timeframe first (1h), then on the 5m where the trade is taken.
+6. Zones are looked for top-down: D1, H4, H1 first, then M15 and M5 intraday rectangles merged by confluence (`buildZoneMap`). Touches must be separated in time so one flat bar cluster is one touch, not many.
 
 One touch is not a zone. A wick through a level with no second touch is not a zone.
 
@@ -22,18 +22,18 @@ One touch is not a zone. A wick through a level with no second touch is not a zo
 | What happens | Name | Trade |
 |---|---|---|
 | Price reaches the zone and closes back away | Respect | Reversal. Buy if it closes above the zone. Sell if it closes below. |
-| Price closes through the zone and the next candle confirms | Disrespect | Continuation. Buy the break up. Sell the break down. |
+| Price closes through the zone from inside and the next close holds beyond it (or a retest holds) | Disrespect / retest | Continuation in direction of HTF bias (or HTF-confluence zone in range). |
 
 The close is what counts. A wick into the zone is not an entry.
 
 ## Filter
 
-The higher timeframe must agree. If the 1h is bullish, only buy zones are allowed. If it is bearish, only sell zones. If the zone fights the higher timeframe, there is no trade.
+The higher-timeframe bias (`computeHtfBias` from H1/H4 structure + H1 EMA20/50 + D1 structure) filters directional trades. In a `range` bias, respect trades at clean zones and HTF-confluence breakouts are allowed only when the next opposing rectangle leaves ≥1.2R room.
 
 ## Stop and target
 
-Stop sits just beyond the zone. Buy: under the bottom of the rectangle. Sell: above the top. Capped at 3 x ATR so a wide zone cannot place a huge stop. Take-profit is 1.5 x that distance.
+Stop sits beyond the zone and touch wick. Buy: under the bottom of the rectangle. Sell: above the top. If the structural stop is wider than 2.8 x ATR(M5), the trade is skipped (SL is never pulled inside the zone). Take-profit is 1.5 x stop distance, capped before the next opposing rectangle so we hop out at the next zone.
 
-## What the videos do that this does not
+## Top-down alignment with the videos
 
-In the Eagle Way videos the zone is drawn from the daily down. The robot draws it from the 1h and the 5m. Same rectangle rule, smaller window. Daily is not read by the robot yet.
+As in the walkthrough videos, the robot now reads D1 → H4 → H1 zones first and merges M15 and M5 rectangles by confluence, with recency weighting so ancient stale zones do not dominate. Confirmation is a second closed M1 candle breaking the reaction candle high/low (close above for buy, close below for sell).

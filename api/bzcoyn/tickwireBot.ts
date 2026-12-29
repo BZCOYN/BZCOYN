@@ -1,28 +1,60 @@
 /**
- * BZCOYN automatic demo robot on Tickwire (XAUUSD & BTCUSD, any broker suffix).
- * - First look happens immediately on Start; loop runs every few seconds.
- * - Real closed M1 + M5 candles (cached between minute boundaries so ticks do not spam the bridge).
- * - Combines structure (HH/HL, liquidity sweeps, break & retest, engulfing), M1 pullback/pin,
- *   fair-value-gap imbalance, EMA momentum and higher-timeframe bias.
- * - Every order has SL + TP and passes the risk gate. Idempotency keys per candle/attempt;
- *   unknown outcomes are never blindly re-sent. Market closed / stale quote -> no new entries.
- * - Optional AI is a filter only and never blocks the loop for long. Non-blocking KV keeps Start fast.
+ * BZCOYN Eagle Way scalping robot on Tickwire (verified MT5 demo account only).
+ * - Deterministic code only in the order path: D1/H4/H1 zones + bias, M15/M5 rectangle map, M1 close confirmation.
+ * - ONE risk-sized position per symbol, sequential order sends, hard lot ceiling (default 0.01 lot), SL+TP mandatory.
+ * - High-impact USD news guard, daily trade cap, latched daily loss lock (Johannesburg midnight reset).
+ * - Manages ONLY bot-owned positions (comment BZCOYN 1.0 / legacy bzcoyn-bot). Manual trades are never modified or closed.
+ * - Stopping the robot halts new entries; already-open bot scalps keep SL/TP protection and trailing until closed.
  */
-import { atrSeries, detectSetup, ema, groupM5, type Candle, type SetupCandidate } from "./indicators";
-import { allVotes, smtSide, voteLine, weightOf } from "./strategyVotes";
-import { getKv, setKv, logAudit } from "./store";
-import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, TICKWIRE_ALLOWED_BASES, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
+import { atrSeries, groupM5, type Candle } from "./indicators";
 import {
-  aiKeyAvailable, analyzeWithAi, closeTickwirePosition, getMarketCached, getSpecCached, getTodayDealsCached,
-  modifyTickwirePosition, placeTickwireOrder, safeSettings, verifyDemoAccountCached, getPositionsCached,
+  buildZoneMap, computeHtfBias, evaluateEagleSignal, evaluateScalpDayLock, evaluateScalpExit,
+  johannesburgDayKey, planEagleLevels, sizeScalpPosition, shouldEarlyProfitClose,
+  type EagleSignal, type EagleSignalDraft, type HtfBias, type ScalpDayLock, type Zone,
+} from "./eagleScalp";
+import { getKv, setKv, logAudit } from "./store";
+import { tw, tickwireConfig, tickwireConfigured, baseOfBrokerSymbol, type TwTimeframe, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
+import {
+  closeTickwirePosition, getMarketCached, getPositionsCached, getSpecCached, getTodayDealsCached,
+  modifyTickwirePosition, placeTickwireOrder, safeSettings, verifyDemoAccountCached,
 } from "./tickwireTrading";
-import { DEMO_BOT_LIMITS, ORDER_COMMENT, LEGACY_BOT_COMMENTS, isBrokerSessionOpen } from "./config";
-import { cachedLoad } from "./cache";
+import { DEMO_BOT_LIMITS, EAGLE_ROBOT_BASES, ORDER_COMMENT, LEGACY_BOT_COMMENTS, isBrokerSessionOpen } from "./config";
+import { cachedLoad, invalidateCache } from "./cache";
+import { commitDayLock, hydrateDayLock, scalpDayLockState } from "./scalpRisk";
+
+export { shouldEarlyProfitClose };
+export type { EagleSignal };
 
 export const BOT_COMMENT = ORDER_COMMENT;
 const isBotComment = (c?: string | null) => c === BOT_COMMENT || LEGACY_BOT_COMMENTS.includes(c || "");
+
+/** Only positions opened by BZCOYN's robot are auto-managed — never the user's manual trades. */
+export function isBotManagedPosition(p: Pick<TwPosition, "symbol" | "comment">): boolean {
+  return isBotComment(p.comment) && baseOfBrokerSymbol(p.symbol) !== null;
+}
+
 const TICK_MS = 5_000;
-const ALL_BASES: TickwireBase[] = [...TICKWIRE_ALLOWED_BASES];
+const SCAN_INTERVAL_MS = 8_000;
+const SCAN_BASES: TickwireBase[] = [...EAGLE_ROBOT_BASES];
+
+const TF_SPAN_MS: Record<TwTimeframe, number> = {
+  "1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000,
+};
+const TF_CACHE_MS: Record<TwTimeframe, number> = {
+  "1m": 20_000, "5m": 40_000, "15m": 60_000, "30m": 90_000, "1h": 180_000, "4h": 300_000, "1d": 600_000,
+};
+
+export interface ZoneBrief { low: number; high: number; touches: number; timeframe: string; confluence: string[] }
+export interface PairDiagnostic {
+  bias: HtfBias;
+  note: string;
+  atrM5: number | null;
+  zoneCount: number;
+  support: ZoneBrief | null;
+  resistance: ZoneBrief | null;
+  topZones: ZoneBrief[];
+  updatedAt: string;
+}
 
 export interface BotLog { at: string; symbol?: string; text: string; kind: "info" | "trade" | "skip" | "error" }
 type Attempt = { candle: number; count: number; lastAt: number };
@@ -30,7 +62,7 @@ type Attempt = { candle: number; count: number; lastAt: number };
 export const bot = {
   running: false,
   symbols: ["XAUUSD", "BTCUSD"] as TickwireBase[],
-  useAi: false,
+  useAi: false, // always false — LLMs never approve, veto or size orders
   startedAt: null as string | null,
   lastTickAt: null as string | null,
   status: {} as Record<string, string>,
@@ -43,19 +75,18 @@ export const bot = {
   attempts: {} as Record<string, Attempt>,
   floatingProfit: 0,
   lastSkipNote: {} as Record<string, string>,
+  diagnostics: {} as Record<string, PairDiagnostic>,
+  cooldownUntil: {} as Record<string, number>,
+  lastScanAt: {} as Record<string, number>,
 };
-
-let aiFailUntil = 0;
-const protectTried = new Map<string, number>();
-const trailTried = new Map<string, number>();
-const aiCache = new Map<string, { at: number; bias: string; confidence: number; model: string }>();
 
 function addLog(e: Omit<BotLog, "at">) {
   bot.log.unshift({ at: new Date().toISOString(), ...e });
-  if (bot.log.length > 40) bot.log.length = 40;
+  if (bot.log.length > 50) bot.log.length = 50;
 }
+
 function persist() {
-  return setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: bot.useAi, startedAt: bot.startedAt, target: bot.target });
+  return setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: false, startedAt: bot.startedAt, target: bot.target });
 }
 
 export function computeFloatingProfit(positions: Pick<TwPosition, "profit" | "swap" | "commission">[]): number {
@@ -63,17 +94,32 @@ export function computeFloatingProfit(positions: Pick<TwPosition, "profit" | "sw
 }
 
 export function publicBot() {
+  const lock = scalpDayLockState.current;
   return {
     running: bot.running,
     symbols: bot.symbols,
-    useAi: bot.useAi,
+    useAi: false,
     startedAt: bot.startedAt,
     lastTickAt: bot.lastTickAt,
     status: bot.status,
     log: bot.log.slice(0, 25),
     target: bot.target,
-    targetHit: bot.targetHit,
+    targetHit: Boolean(bot.targetHit || (lock?.date === johannesburgDayKey() && lock.targetLocked)),
     floatingProfit: Number(bot.floatingProfit.toFixed(2)),
+    dayLock: lock ? { date: lock.date, lossLocked: lock.lossLocked, targetLocked: lock.targetLocked, reason: lock.reason } : null,
+    diagnostics: bot.diagnostics,
+    rules: {
+      strategy: "Eagle Way scalping",
+      execution: "M5 zones + M1 close confirmation (D1/H4/H1 map)",
+      lotCap: DEMO_BOT_LIMITS.maxLotSize,
+      riskPerTradePct: DEMO_BOT_LIMITS.riskPerTradePct,
+      maxPositions: DEMO_BOT_LIMITS.maxPositions,
+      maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol,
+      dailyLossPct: DEMO_BOT_LIMITS.dailyLossPct,
+      maxDailyTrades: DEMO_BOT_LIMITS.maxDailyTrades,
+      maxHoldMinutes: DEMO_BOT_LIMITS.maxHoldMinutes,
+      newsGuard: "High-impact USD/JPY news blackout (30m before – 15m after)",
+    },
   };
 }
 
@@ -84,30 +130,96 @@ function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T>
   ]);
 }
 
-export async function startBot(symbols: TickwireBase[], useAi: boolean, target = 0) {
-  const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => (TICKWIRE_ALLOWED_BASES as readonly string[]).includes(x));
-  if (!cleanSymbols.length) return { ok: false as const, error: "Pick at least one pair." };
+/** Closed candles only (broker spread points converted to price units). Cached + SWR so 5s ticks never spam bridge. */
+export function getClosedCandles(symbol: string, tf: TwTimeframe, limit: number): Promise<Candle[]> {
+  const id = tickwireConfig().accountId;
+  const ttl = TF_CACHE_MS[tf];
+  return cachedLoad(`tw:candles:${symbol}:${tf}:${limit}`, ttl, async () => {
+    const [rows, spec] = await Promise.all([
+      tw.candles(id, symbol, tf, limit, 7_500),
+      getSpecCached(symbol).catch(() => null),
+    ]);
+    const point = spec?.point && spec.point > 0 ? spec.point : 0.01;
+    const all = rows.map((c: TwCandle) => ({
+      timeMs: Date.parse(c.time), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close),
+      spread: Math.max(0, Number(c.spread || 0)) * point,
+    })).sort((a, b) => a.timeMs - b.timeMs);
+    return all;
+  }, { timeoutMs: 9_000, staleForMs: ttl * 4, swr: true })
+    .then((all) => {
+      const span = TF_SPAN_MS[tf], now = Date.now();
+      return all.filter((c) => Number.isFinite(c.timeMs) && c.timeMs + span <= now - 500).slice(-limit);
+    });
+}
+
+async function computeTodayRealized(): Promise<number | null> {
   try {
-    const v = await withTimeout(verifyDemoAccountCached(10_000), 9_000, "Broker verification timed out. The desk stays open — press Start to retry.");
+    const deals = await getTodayDealsCached(15_000);
+    return deals.reduce((sum, d) => (d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL")
+      ? sum + (d.profit || 0) + (d.commission || 0) + (d.swap || 0) : sum, 0);
+  } catch {
+    return null;
+  }
+}
+
+async function refreshDayLockFromBroker(target = bot.target) {
+  await hydrateDayLock();
+  const v = await verifyDemoAccountCached(10_000).catch(() => null);
+  const info = v?.info || null;
+  const positions = await getPositionsCached(2_500).catch(() => [] as TwPosition[]);
+  const botPositions = positions.filter(isBotManagedPosition);
+  const botFloating = computeFloatingProfit(botPositions);
+  const realized = await computeTodayRealized();
+  const equity = info?.equity ?? null;
+  const dayStartEquity = info && realized != null ? Math.max(1, info.balance - realized) : (bot.baselineEquity ?? null);
+  const todayNet = realized != null ? realized + botFloating : null;
+  const next = evaluateScalpDayLock({
+    startEquity: dayStartEquity, equity, target, todayNet,
+    dailyLossPct: DEMO_BOT_LIMITS.dailyLossPct, existing: scalpDayLockState.current,
+  });
+  const changed = JSON.stringify(next) !== JSON.stringify(scalpDayLockState.current);
+  if (changed) commitDayLock(next);
+  bot.targetHit = next.targetLocked;
+  return next;
+}
+
+export async function startBot(symbols: TickwireBase[], _useAi = false, target = 0) {
+  const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => (EAGLE_ROBOT_BASES as readonly string[]).includes(x));
+  if (!cleanSymbols.length) return { ok: false as const, error: "Pick at least one Eagle Way pair: XAUUSD, BTCUSD or USDJPY." };
+  try {
+    const v = await withTimeout(verifyDemoAccountCached(10_000), 9_000, "Broker verification timed out. Press Start to retry.");
     if (!v.ok) return { ok: false as const, error: `Cannot start: ${v.reasons.join(" ")}` };
+    const lock = await refreshDayLockFromBroker(Number(target) > 0 ? Number(target) : bot.target);
+    if (lock.lossLocked) return { ok: false as const, error: lock.reason || "Daily loss lock is active until Johannesburg midnight." };
+    if (lock.targetLocked) {
+      const newTarget = Number(target) || 0;
+      // Allow starting again only if the user raised the target above today's reached net.
+      const realized = await computeTodayRealized();
+      const todayNet = (realized ?? 0) + computeFloatingProfit((await getPositionsCached(2_500).catch(() => [])).filter(isBotManagedPosition));
+      if (newTarget > todayNet) {
+        commitDayLock({ ...lock, targetLocked: false, reason: null });
+      } else {
+        return { ok: false as const, error: "Daily target was already reached today. Set a higher target or wait for tomorrow." };
+      }
+    }
     const wasRunning = bot.running;
     if (!wasRunning || !bot.baselineEquity) bot.baselineEquity = v.info?.equity ?? null;
     bot.symbols = cleanSymbols;
-    bot.useAi = true; // AI filter always on
+    bot.useAi = false;
     bot.running = true;
     bot.startedAt = bot.startedAt && wasRunning ? bot.startedAt : new Date().toISOString();
-    bot.target = Number.isFinite(Number(target)) && Number(target) > 0 ? Number(target) : 0;
-    bot.targetHit = false;
+    bot.target = Number.isFinite(Number(target)) && Number(target) > 0 ? Number(target) : bot.target;
     bot.lastCandle = {};
     bot.attempts = {};
     bot.status = {};
     bot.lastSkipNote = {};
+    bot.lastScanAt = {};
     addLog({
       kind: "info",
-      text: `${wasRunning ? "Robot settings updated" : "Robot started"} on ${cleanSymbols.join(", ")}${bot.target ? ` · target ${bot.target}` : ""}. Analysing now.`,
+      text: `${wasRunning ? "Scalper settings updated" : "Eagle Way scalper started"} on ${cleanSymbols.join(", ")} · ${DEMO_BOT_LIMITS.maxLotSize} lot cap · 1 per pair · ${DEMO_BOT_LIMITS.riskPerTradePct}% risk budget · ${DEMO_BOT_LIMITS.dailyLossPct}% daily loss lock · AI veto OFF.`,
     });
     void persist();
-    void logAudit("admin", "tickwire_bot_start", cleanSymbols.join(","));
+    void logAudit("admin", "tickwire_bot_start", `${cleanSymbols.join(",")} eagle-scalp`);
     void tick();
     return { ok: true as const };
   } catch (e) {
@@ -115,9 +227,8 @@ export async function startBot(symbols: TickwireBase[], useAi: boolean, target =
   }
 }
 
-export async function stopBot(reason = "Robot stopped. Open trades keep their stop loss and take profit.") {
+export async function stopBot(reason = "Robot stopped — no new entries. Open bot scalps keep SL/TP and trailing management.") {
   bot.running = false;
-  bot.status = {};
   addLog({ kind: "info", text: reason });
   void persist();
   void logAudit("admin", "tickwire_bot_stop", reason);
@@ -126,343 +237,26 @@ export async function stopBot(reason = "Robot stopped. Open trades keep their st
 
 export async function updateBotTarget(target: number) {
   bot.target = Number.isFinite(target) && target > 0 ? Number(target) : 0;
-  if (bot.target > 0) bot.targetHit = false;
-  addLog({ kind: "info", text: bot.target > 0 ? `Daily target updated to ${bot.target}.` : "Daily target cleared." });
+  const lock = scalpDayLockState.current;
+  if (lock?.targetLocked && bot.target > 0) {
+    const realized = (await computeTodayRealized()) ?? 0;
+    if (bot.target > realized) commitDayLock({ ...lock, targetLocked: false, reason: null });
+  }
+  bot.targetHit = Boolean(scalpDayLockState.current?.targetLocked);
+  addLog({ kind: "info", text: bot.target > 0 ? `Daily profit target updated to ${bot.target}.` : "Daily profit target cleared." });
   void persist();
   return publicBot();
 }
 
-// ---- Deterministic signal detectors (closed candles only) ----
-
-export function detectSniper(c1: Candle[], c5: Candle[]): SetupCandidate | null {
-  if (c1.length < 40 || c5.length < 30) return null;
-  const cl1 = c1.map((c) => c.close), e9 = ema(cl1, 9), e21 = ema(cl1, 21), atr = atrSeries(c1, 14);
-  const cl5 = c5.map((c) => c.close), m20 = ema(cl5, 20);
-  const i = c1.length - 1, j = c5.length - 1, a = atr[i], f = e9[i], m = e21[i], t = m20[j], t3 = m20[j - 3];
-  if (a == null || !(a > 0) || f == null || m == null || t == null || t3 == null) return null;
-  const last = c1[i], prev = c1[i - 1], range = last.high - last.low;
-  if (range < 0.3 * a) return null;
-  const win = c1.slice(i - 3, i + 1), lo = Math.min(...win.map((c) => c.low)), hi = Math.max(...win.map((c) => c.high));
-  const upTrend = c5[j].close > t && t >= t3 && f > m, downTrend = c5[j].close < t && t <= t3 && f < m;
-  if (upTrend) {
-    const pulled = lo <= m + 0.35 * a && lo >= m - 0.6 * a;
-    const engulf = last.close > last.open && prev.close < prev.open && last.close >= prev.open && last.open <= prev.close;
-    const pin = last.close > last.open && (Math.min(last.open, last.close) - last.low) >= 0.35 * range;
-    if (pulled && (engulf || pin) && last.close > f)
-      return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: m, stop: lo - 0.15 * a, reason: "M1 pullback rejection BUY with M5 trend" };
-  }
-  if (downTrend) {
-    const pulled = hi >= m - 0.35 * a && hi <= m + 0.6 * a;
-    const engulf = last.close < last.open && prev.close > prev.open && last.close <= prev.open && last.open >= prev.close;
-    const pin = last.close < last.open && (last.high - Math.max(last.open, last.close)) >= 0.35 * range;
-    if (pulled && (engulf || pin) && last.close < f)
-      return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: m, stop: hi + 0.15 * a, reason: "M1 pullback rejection SELL with M5 trend" };
-  }
-  return null;
-}
-
-export function detectScalp(c1: Candle[]): SetupCandidate | null {
-  if (c1.length < 20) return null;
-  const close = c1.map((c) => c.close), e5 = ema(close, 5), e13 = ema(close, 13), atr = atrSeries(c1, 14);
-  const i = c1.length - 1, last = c1[i], f = e5[i], m = e13[i], m3 = e13[i - 3], a = atr[i];
-  if (f == null || m == null || m3 == null || a == null || !(a > 0)) return null;
-  const body = last.close - last.open;
-  if (f > m && m >= m3 && body > 0 && last.close > f) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: m, reason: "M1 EMA5/13 momentum BUY" };
-  if (f < m && m <= m3 && body < 0 && last.close < f) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: m, reason: "M1 EMA5/13 momentum SELL" };
-  return null;
-}
-
-export function detectMomentum(c1: Candle[]): SetupCandidate | null {
-  if (c1.length < 16) return null;
-  const atr = atrSeries(c1, 14);
-  const i = c1.length - 1, last = c1[i], a = atr[i];
-  if (a == null || !(a > 0)) return null;
-  const recent = c1.slice(-5);
-  const up = recent.filter((c) => c.close > c.open).length;
-  const down = recent.filter((c) => c.close < c.open).length;
-  const drift = last.close - c1[i - 4].close;
-  if (up >= 3 && drift > 0.15 * a) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, reason: "5-bar bullish drift BUY" };
-  if (down >= 3 && drift < -0.15 * a) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, reason: "5-bar bearish drift SELL" };
-  return null;
-}
-
-/** Higher-timeframe bias from swing structure only. Higher highs and higher lows, or the opposite. */
-export function htfBias(c5: Candle[]): "buy" | "sell" | null {
-  if (c5.length < 16) return null;
-  const recent = c5.slice(-12);
-  const mid = Math.floor(recent.length / 2);
-  const first = recent.slice(0, mid), second = recent.slice(mid);
-  const hh = Math.max(...second.map((c) => c.high)) > Math.max(...first.map((c) => c.high));
-  const hl = Math.min(...second.map((c) => c.low)) >= Math.min(...first.map((c) => c.low));
-  const lh = Math.max(...second.map((c) => c.high)) < Math.max(...first.map((c) => c.high));
-  const ll = Math.min(...second.map((c) => c.low)) < Math.min(...first.map((c) => c.low));
-  if (hh && hl) return "buy";
-  if (lh && ll) return "sell";
-  return null;
-}
-
-/** Fair value gap / 3-candle imbalance continuation in the direction of bias. */
-export function detectFvgStructure(c1: Candle[], bias: "buy" | "sell" | null): SetupCandidate | null {
-  if (c1.length < 30) return null;
-  const i = c1.length - 1, last = c1[i], a = atrSeries(c1, 14)[i];
-  if (a == null || !(a > 0)) return null;
-  for (let k = i - 1; k >= Math.max(2, i - 6); k--) {
-    const left = c1[k - 2], right = c1[k];
-    const bullGap = right.low - left.high;
-    const bearGap = left.low - right.high;
-    if (bullGap >= 0.15 * a && (bias === null || bias === "buy") && last.close > right.low) {
-      const stop = Math.min(left.high, c1[k - 1].low) - 0.15 * a;
-      return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop, reason: "Bullish FVG on M5/M15 BUY" };
-    }
-    if (bearGap >= 0.15 * a && (bias === null || bias === "sell") && last.close < right.high) {
-      const stop = Math.max(left.low, c1[k - 1].high) + 0.15 * a;
-      return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop, reason: "Bearish FVG on M5/M15 SELL" };
-    }
-  }
-  return null;
-}
-
-/** Lightweight immediate fallback: EMA9/21 slope side on closed M1, filtered by HTF when clear. */
-export function detectTrendSide(c1: Candle[], bias: "buy" | "sell" | null): SetupCandidate | null {
-  if (c1.length < 25) return null;
-  const closes = c1.map((c) => c.close), e9 = ema(closes, 9), e21 = ema(closes, 21), a = atrSeries(c1, 14)[c1.length - 1];
-  const i = c1.length - 1, last = c1[i], f = e9[i], m = e21[i];
-  if (f == null || m == null || a == null || !(a > 0)) return null;
-  const buyOk = f > m && last.close >= m - 0.25 * a && (bias === null || bias === "buy" || Math.abs(f - m) > 0.5 * a);
-  const sellOk = f < m && last.close <= m + 0.25 * a && (bias === null || bias === "sell" || Math.abs(f - m) > 0.5 * a);
-  if (buyOk) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: m, reason: "M1 EMA9/21 trend continuation BUY" };
-  if (sellOk) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: m, reason: "M1 EMA9/21 trend continuation SELL" };
-  return null;
-}
-
-
-/** Eagle Way zone: a price band touched at least twice (support/resistance rectangle). */
-type Zone = { low: number; high: number; touches: number };
-
-function findZones(candles: Candle[], atr: number): Zone[] {
-  if (candles.length < 10 || !atr || atr <= 0) return [];
-  const swings: number[] = [];
-  for (let i = 2; i < candles.length - 2; i++) {
-    const c = candles[i];
-    const isHigh = c.high > candles[i - 1].high && c.high > candles[i - 2].high && c.high > candles[i + 1].high && c.high > candles[i + 2].high;
-    const isLow = c.low < candles[i - 1].low && c.low < candles[i - 2].low && c.low < candles[i + 1].low && c.low < candles[i + 2].low;
-    if (isHigh) swings.push(c.high);
-    if (isLow) swings.push(c.low);
-  }
-  swings.sort((a, b) => a - b);
-  const zones: Zone[] = [];
-  const used = new Set<number>();
-  for (let i = 0; i < swings.length; i++) {
-    if (used.has(i)) continue;
-    const band = atr * 0.35;
-    const cluster = [swings[i]];
-    used.add(i);
-    for (let j = i + 1; j < swings.length; j++) {
-      if (swings[j] - swings[i] <= band) { cluster.push(swings[j]); used.add(j); }
-    }
-    if (cluster.length >= 2) zones.push({ low: Math.min(...cluster), high: Math.max(...cluster), touches: cluster.length });
-  }
-  return zones.sort((a, b) => b.touches - a.touches).slice(0, 6);
-}
-
 /**
- * Eagle Way entry on the execution timeframe.
- * Respect (bounce off a zone with a confirming close) = reversal.
- * Disrespect (close through a zone) = continuation.
- * Higher-timeframe bias filters which side is allowed.
+ * Price and size one order from live broker quote. Robot orders use Eagle Way structural SL
+ * (never inside the zone) + TP capped by the next rectangle and risk-sized lot (capped at 0.01).
  */
-export function eagleWay(m5: Candle[], htf: Candle[], m1: Candle[] = []): SetupCandidate | null {
-  if (m5.length < 12) return null;
-  const a = atrSeries(m5, 14).at(-1);
-  if (!a || !Number.isFinite(a)) return null;
-  const bias = htfBias(htf);
-  // Zones from the higher timeframe first, then M5. Two touches minimum. Strongest first.
-  const zones = [...findZones(htf, a * 4), ...findZones(m5, a)].filter((z) => z.touches >= 2);
-  if (!zones.length) return null;
-  // Confirmation is the last closed M1. A wick is not enough.
-  const conf = m1.length >= 3 ? m1 : m5;
-  const last = conf[conf.length - 1];
-  const prev = conf[conf.length - 2];
-  const near = (price: number, z: Zone) => price >= z.low - 0.25 * a && price <= z.high + 0.25 * a;
-  const touched = zones.find((z) => near(prev.low, z) || near(prev.high, z) || near(last.low, z) || near(last.high, z));
-  if (!touched) return null;
-  // Respect: reached the zone and closed back away. Reversal, only with the higher timeframe.
-  const respectBuy = last.close > touched.high && last.close > last.open && (bias === null || bias === "buy");
-  const respectSell = last.close < touched.low && last.close < last.open && (bias === null || bias === "sell");
-  // Disrespect: closed through the zone and the next candle confirms. Continuation.
-  const brokeUp = prev.close > touched.high && last.close > touched.high && last.close > last.open;
-  const brokeDown = prev.close < touched.low && last.close < touched.low && last.close < last.open;
-  const breakBuy = brokeUp && (bias === null || bias === "buy");
-  const breakSell = brokeDown && (bias === null || bias === "sell");
-  const stopCap = 3 * a;
-  if (respectBuy || breakBuy) {
-    const stop = Math.max(touched.low - 0.1 * a, last.close - stopCap);
-    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: 0, reason: respectBuy ? "Eagle Way respect BUY" : "Eagle Way break BUY", stop };
-  }
-  if (respectSell || breakSell) {
-    const stop = Math.min(touched.high + 0.1 * a, last.close + stopCap);
-    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: 0, reason: respectSell ? "Eagle Way respect SELL" : "Eagle Way break SELL", stop };
-  }
-  return null;
-}
-
-/** Buy only in the lower half of the recent range, sell only in the upper half (SMC premium/discount). */
-function inValue(candles: Candle[], side: "buy" | "sell"): boolean {
-  if (candles.length < 20) return true;
-  const recent = candles.slice(-40);
-  const hi = Math.max(...recent.map((c) => c.high)), lo = Math.min(...recent.map((c) => c.low));
-  if (!(hi > lo)) return true;
-  const eq = (hi + lo) / 2, last = recent[recent.length - 1].close;
-  return side === "buy" ? last <= eq : last >= eq;
-}
-
-/** Liquidity sweep: price ran the recent high/low then closed back inside (AMD manipulation / stop hunt). */
-function swept(candles: Candle[], side: "buy" | "sell"): boolean {
-  if (candles.length < 16) return false;
-  const look = candles.slice(-16, -1), last = candles[candles.length - 1];
-  if (side === "buy") { const low = Math.min(...look.map((c) => c.low)); return last.low < low && last.close > low; }
-  const high = Math.max(...look.map((c) => c.high));
-  return last.high > high && last.close < high;
-}
-
-/**
- * Confluence stack. Every PDF is a vote, not a separate entry button.
- * Eagle Way / break-retest / supply-demand flip  40
- * Higher-timeframe structure bias                 20
- * Liquidity sweep (AMD manipulation)              15
- * Premium / discount                              10
- * Fair value gap in the same direction            10
- * Impulse faster than the pullback (momentum)     10
- * Against the higher-timeframe bias              -40
- * A trade needs 50 or more. One idea alone is not enough.
- */
-
-
-function stageFromVote(vote: string): string {
-  const m = vote.match(/^(\d+) up, (\d+) down/);
-  if (!m) return "Scanning";
-  const up = Number(m[1]), down = Number(m[2]), lead = Math.max(up, down);
-  if (up === down) return "Scanning";
-  if (lead >= 8) return "Sniper detector";
-  return "Searching";
-}
-
-let smtCache: { at: number; line: string } | null = null;
-async function withSmt(vote: string): Promise<string> {
-  const now = Date.now();
-  if (smtCache && now - smtCache.at < 60_000) return smtCache.line ? `${vote} · SMT ${smtCache.line}` : vote;
-  try {
-    const id = tickwireConfig().accountId;
-    const names = await tw.symbols(id, 6_000);
-    const find = (base: string) => names.find((s) => s.toUpperCase().startsWith(base)) || null;
-    const aName = find("US100") || find("NAS100"), bName = find("US30") || find("US500");
-    if (!aName || !bName) { smtCache = { at: now, line: "" }; return vote; }
-    const [a, b] = await Promise.all([
-      tw.candles(id, aName, "15m", 40, 6_000),
-      tw.candles(id, bName, "15m", 40, 6_000),
-    ]);
-    const side = smtSide(a.map(toC), b.map(toC));
-    smtCache = { at: now, line: side || "" };
-    return side ? `${vote} · SMT ${side}` : vote;
-  } catch {
-    smtCache = { at: now, line: "" };
-    return vote;
-  }
-}
-
-
-/**
- * Sniper entry. The liquidity is already taken. The last closed candle ran the
- * stops and closed back inside, so the market has no reason to come back there.
- * Stop sits just beyond that swept wick, not far.
- */
-export function sniperEntry(c1: Candle[], c5: Candle[], side: "buy" | "sell"): SetupCandidate | null {
-  if (c1.length < 16) return null;
-  const a = atrSeries(c1, 14).at(-1);
-  if (!a || !(a > 0)) return null;
-  const last = c1[c1.length - 1];
-  const recent = c1.slice(-3);
-  const look = c1.slice(-10, -3);
-  if (look.length < 4) return null;
-  const priorLow = Math.min(...look.map((c) => c.low));
-  const priorHigh = Math.max(...look.map((c) => c.high));
-  const buf = Math.max(a * 0.05, (last.high - last.low) * 0.05);
-  // A sweep in the last three candles counts. The liquidity is already filled.
-  const sweptLow = recent.some((c) => c.low < priorLow && c.close > priorLow);
-  const sweptHigh = recent.some((c) => c.high > priorHigh && c.close < priorHigh);
-  if (side === "buy" && sweptLow && last.close > last.open) {
-    const wick = Math.min(...recent.map((c) => c.low));
-    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: wick - buf, reason: "Sniper · sell-side liquidity filled" };
-  }
-  if (side === "sell" && sweptHigh && last.close < last.open) {
-    const wick = Math.max(...recent.map((c) => c.high));
-    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: wick + buf, reason: "Sniper · buy-side liquidity filled" };
-  }
-  // Eagle Way zone in the same direction is also an entry. It is the main strategy.
-  const eagle = eagleWay(c5.length >= 12 ? c5 : c1, c5.length >= 12 ? c5 : c1);
-  if (eagle && eagle.direction === side) return { ...eagle, reason: `Sniper · ${eagle.reason}` };
-  // Vote has a side and the last candle closed that way. Stop sits beyond the recent swing.
-  const swing = c1.slice(-6, -1);
-  if (side === "buy" && last.close > last.open && last.close > c1[c1.length - 2].close) {
-    return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: Math.min(...swing.map((c) => c.low), last.low) - buf, reason: "Sniper · vote buy, candle confirmed" };
-  }
-  if (side === "sell" && last.close < last.open && last.close < c1[c1.length - 2].close) {
-    return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: last.close, stop: Math.max(...swing.map((c) => c.high), last.high) + buf, reason: "Sniper · vote sell, candle confirmed" };
-  }
-  return null;
-}
-
-/** Vote line for the activity log. Counts every PDF strategy. */
-export function strategyVote(c1: Candle[], c5: Candle[], htf: Candle[] = []): string {
-  const votes = allVotes(c1, c5, htf.length ? htf : c5);
-  const last = c1[c1.length - 1];
-  const stamp = last ? new Date(last.timeMs).toISOString().slice(11, 16) : "";
-  return votes.length ? voteLine(votes, stamp) : "No candle from the broker yet";
-}
-
-/** Only Eagle Way. Every other strategy is paused. */
-export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
-  const frame = htf.length ? htf : c5;
-  const entry = eagleWay(c5.length >= 12 ? c5 : c1, frame, c1);
-  if (!entry) return null;
-  return { ...entry, reason: `Eagle Way only · ${entry.reason}` };
-}
-
-/** Impulse moved faster than the pullback back to the zone (Momentum PDF). */
-function momentumAgrees(c1: Candle[], side: "buy" | "sell"): boolean {
-  if (c1.length < 12) return false;
-  const recent = c1.slice(-12);
-  const mid = Math.floor(recent.length / 2);
-  const first = recent.slice(0, mid), second = recent.slice(mid);
-  const range = (xs: Candle[]) => Math.max(...xs.map((c) => c.high)) - Math.min(...xs.map((c) => c.low));
-  const a = range(first), b = range(second);
-  if (!(a > 0) || !(b > 0)) return false;
-  // First half is the impulse, second half is the pullback. Impulse should cover more ground.
-  return side === "buy" ? a >= b : a >= b;
-}
-
-function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
-
-/** Closed candles only, cached 20s so 5s ticks never re-download the same candle series. */
-export function getClosedCandles(symbol: string, tf: "1m" | "5m" | "15m" | "1h", limit: number): Promise<Candle[]> {
-  const id = tickwireConfig().accountId;
-  return cachedLoad(`tw:candles:${symbol}:${tf}`, 20_000, () => tw.candles(id, symbol, tf, limit, 7_000).then((rows) => rows.map(toC).sort((a, b) => a.timeMs - b.timeMs)), { timeoutMs: 8_000, staleForMs: 90_000 })
-    .then((all) => {
-      const span = tf === "1m" ? 60_000 : tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : 3_600_000, now = Date.now();
-      const closed = all.filter((c) => Number.isFinite(c.timeMs) && c.timeMs + span <= now - 250);
-      return closed.slice(-limit);
-    });
-}
-
-/** Scale-invariant lot growth cap: steps 0.01 -> 0.02 -> 0.04 as equity grows above start equity. */
-export function growthLotCap(minLot: number, equity: number, baselineEquity: number | null): number {
-  if (!baselineEquity || baselineEquity <= 0 || equity <= baselineEquity) return minLot;
-  const ratio = equity / baselineEquity;
-  const mult = ratio >= 8 ? 16 : ratio >= 4 ? 8 : ratio >= 2.2 ? 4 : ratio >= 1.35 ? 2 : 1;
-  return Number((minLot * mult).toFixed(6));
-}
-
-export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: { atr?: number; forRobot?: boolean; stop?: number } = {}) {
+export async function planTrade(
+  base: TickwireBase,
+  side: "buy" | "sell",
+  opts: { atr?: number; forRobot?: boolean; stop?: number; draft?: EagleSignalDraft; zones?: Zone[]; refPrice?: number } = {},
+) {
   const s = await safeSettings();
   const m = await getMarketCached(base, 1_500);
   if (!m.symbol || !m.quote || !m.spec) return { ok: false as const, error: m.error || `No price for ${base}.` };
@@ -473,190 +267,146 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   const equity = info?.equity ?? 0;
   if (!equity || equity <= 0) return { ok: false as const, error: "Account equity unavailable from broker." };
 
-  let atr = opts.atr;
-  if (!atr) atr = atrSeries(await getClosedCandles(m.symbol, "1m", 60), 14).at(-1) ?? undefined;
-  if (!atr || !Number.isFinite(atr) || atr <= 0) return { ok: false as const, error: "Not enough candle data to size the stop." };
-
   const spec = m.spec;
   const bid = Number(m.quote.bid), ask = Number(m.quote.ask);
   const spreadPrice = Math.max(0, ask - bid);
-  // Floor so a scalp is not stopped by the spread in the first seconds.
-  // Gold needs at least 1.5. Bitcoin needs at least 40. Always at least 4x the spread.
-  const symbolFloor = base === "XAUUSD" ? 1.5 : base === "BTCUSD" ? 40 : base.startsWith("US") ? 8 : spec.point * 50;
-  const minDist = Math.max(spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, spreadPrice * 4, symbolFloor);
+  let atr = opts.atr;
+  if (!atr) atr = atrSeries(await getClosedCandles(m.symbol, "1m", 60).catch(() => []), 14).at(-1) ?? undefined;
+  if (!atr || !Number.isFinite(atr) || atr <= 0) return { ok: false as const, error: "Not enough candle data to size the stop." };
+
   const entry = side === "buy" ? ask : bid;
-  const structural = opts.stop != null && Number.isFinite(opts.stop)
-    ? (side === "buy" ? entry - opts.stop : opts.stop - entry)
-    : NaN;
-  const sd = Number.isFinite(structural) && structural > 0
-    ? Math.min(Math.max(structural, minDist), 3 * atr)
-    : Math.max(Number(s.slAtrMult || 1.5) * atr, minDist);
-  const sl = side === "buy" ? entry - sd : entry + sd;
-  const tpDist = Math.max(sd * Number(s.tpStopMult || 1.5), minDist * 1.5);
-  const tp = side === "buy" ? entry + tpDist : entry - tpDist;
+  if (opts.forRobot && opts.refPrice != null && Math.abs(entry - opts.refPrice) > 0.8 * atr) {
+    return { ok: false as const, error: `Price moved ${Math.abs(entry - opts.refPrice).toFixed(spec.digits)} away from signal close (chase guard).` };
+  }
+
+  // Index prefixes like US100 must never be confused with USDJPY. Symbol floor in price units:
+  const symbolFloor = base === "XAUUSD" ? 0.6 : base === "BTCUSD" ? 20 : base === "USDJPY" ? 0.05 : 8;
+  let sl: number, tp: number, rewardRatio: number | null = null;
+
+  if (opts.forRobot && opts.draft) {
+    const lv = planEagleLevels({
+      side, entry, point: spec.point, digits: spec.digits, stopsLevel: spec.stopsLevel, spread: spreadPrice,
+      atrM5: atr, draft: opts.draft, zones: opts.zones || [opts.draft.zone],
+      tpStopMult: Number(s.tpStopMult) || 1.5, symbolFloor,
+    });
+    if (!lv.ok) return { ok: false as const, error: lv.error || "Eagle Way level plan rejected." };
+    sl = lv.stopLoss; tp = lv.takeProfit; rewardRatio = lv.rewardRatio;
+  } else if (opts.forRobot) {
+    const sdMin = Math.max(spreadPrice * 4, (spec.stopsLevel || 0) * spec.point * 1.25, symbolFloor, 0.6 * atr);
+    let sd = opts.stop != null ? (side === "buy" ? entry - opts.stop : opts.stop - entry) : 1.5 * atr;
+    if (!Number.isFinite(sd) || sd <= 0) return { ok: false as const, error: "Structural stop is on the wrong side of price." };
+    if (sd > 2.8 * atr) return { ok: false as const, error: `Structural stop ${sd.toFixed(spec.digits)} exceeds 2.8 ATR cap; setup too wide.` };
+    sd = Math.max(sd, sdMin);
+    sl = Number((side === "buy" ? entry - sd : entry + sd).toFixed(spec.digits));
+    const tpDist = Math.abs(entry - sl) * (Number(s.tpStopMult) || 1.5);
+    tp = Number((side === "buy" ? entry + tpDist : entry - tpDist).toFixed(spec.digits));
+  } else {
+    const sdMin = Math.max(spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, spreadPrice * 4);
+    const structural = opts.stop != null && Number.isFinite(opts.stop) ? (side === "buy" ? entry - opts.stop : opts.stop - entry) : NaN;
+    const sd = Number.isFinite(structural) && structural > 0 ? Math.max(structural, sdMin) : Math.max(Number(s.slAtrMult || 1.5) * atr, sdMin);
+    sl = Number((side === "buy" ? entry - sd : entry + sd).toFixed(spec.digits));
+    const tpDist = sd * (Number(s.tpStopMult) || 1.5);
+    tp = Number((side === "buy" ? entry + tpDist : entry - tpDist).toFixed(spec.digits));
+  }
 
   const tickValue = m.tickValue;
   if (!tickValue || !spec.tickSize) return { ok: false as const, error: "Broker tick value unavailable; cannot size lot safely." };
-  const lossPerLot = (sd / spec.tickSize) * tickValue;
-  const riskBudget = equity * (opts.forRobot ? DEMO_BOT_LIMITS.riskPerTradePct : Number(s.maxBasketRiskPct) || 2) / 100;
-  const maxCap = Math.min(spec.maxVolume, opts.forRobot ? DEMO_BOT_LIMITS.maxLotSize : Number(s.maxLotSize) || spec.minVolume);
-  const step = spec.volumeStep || 0.01;
-  const dec = Math.max(0, (String(step).split(".")[1] || "").length);
-  const floorStep = (v: number) => Math.floor(v / step + 1e-9) * step;
+  const sdFinal = Math.abs(entry - sl);
+  const dec = Math.max(0, (String(spec.volumeStep || 0.01).split(".")[1] || "").length);
 
-  // Robot is fixed at 0.02 for now. Five of these make one basket.
-  let lot = opts.forRobot ? 0.02 : Math.min(floorStep(Math.max(floorStep(riskBudget / lossPerLot), spec.minVolume)), maxCap);
-  const minLotRisk = lossPerLot * spec.minVolume;
-  const out = {
-    symbol: m.symbol, side, entry,
-    stopLoss: sl.toFixed(spec.digits), takeProfit: tp.toFixed(spec.digits), currency: info?.currency || "",
-    riskBudget: Number(riskBudget.toFixed(2)), minLotRisk: Number(minLotRisk.toFixed(2)), stopDistance: Number(sd.toFixed(spec.digits)),
-  };
-  if (lot < spec.minVolume - 1e-9 && opts.forRobot && minLotRisk <= equity * DEMO_BOT_LIMITS.minLotMaxRiskPct / 100) lot = spec.minVolume;
-  if (lot < spec.minVolume - 1e-9) {
-    return { ok: false as const, ...out, volume: spec.minVolume.toFixed(dec), error: `Risk cap too tight for ${m.symbol} (min-lot SL risk ${minLotRisk.toFixed(2)} > budget ${riskBudget.toFixed(2)}).` };
+  let lot: number, risk: number, minLotRisk: number;
+  if (opts.forRobot) {
+    const lotCap = Math.min(DEMO_BOT_LIMITS.maxLotSize, Number(s.lotSize) > 0 ? Number(s.lotSize) : DEMO_BOT_LIMITS.maxLotSize);
+    const sz = sizeScalpPosition({
+      equity, minVolume: spec.minVolume, volumeStep: spec.volumeStep || 0.01, maxVolume: spec.maxVolume,
+      tickSize: spec.tickSize, tickValue, stopDistance: sdFinal, maxLotCap: lotCap,
+      riskPerTradePct: DEMO_BOT_LIMITS.riskPerTradePct, minLotMaxRiskPct: DEMO_BOT_LIMITS.minLotMaxRiskPct,
+    });
+    if (!sz.ok) {
+      return { ok: false as const, symbol: m.symbol, error: sz.error || "Position size rejected by scalp risk budget.", minLotRisk: sz.minLotRisk, riskBudget: sz.riskBudget, stopDistance: sdFinal };
+    }
+    lot = sz.volume; risk = sz.risk; minLotRisk = sz.minLotRisk;
+  } else {
+    const riskBudget = equity * (Number(s.maxBasketRiskPct) || 2) / 100;
+    const lossPerLot = (sdFinal / spec.tickSize) * tickValue;
+    const maxCap = Math.min(spec.maxVolume, Number(s.maxLotSize) || spec.minVolume);
+    lot = Math.min(maxCap, Math.floor((riskBudget / lossPerLot) / (spec.volumeStep || 0.01) + 1e-9) * (spec.volumeStep || 0.01));
+    lot = Number(lot.toFixed(dec));
+    if (lot < spec.minVolume - 1e-9) return { ok: false as const, error: `Risk cap too tight for min lot on ${m.symbol}.` };
+    risk = lossPerLot * lot; minLotRisk = lossPerLot * spec.minVolume;
   }
+
   return {
-    ok: true as const, ...out, volume: lot.toFixed(dec), risk: Number((lossPerLot * lot).toFixed(2)),
+    ok: true as const, symbol: m.symbol, side, entry,
+    stopLoss: sl.toFixed(spec.digits), takeProfit: tp.toFixed(spec.digits), volume: lot.toFixed(dec),
+    currency: info?.currency || "", riskBudget: Number((equity * DEMO_BOT_LIMITS.riskPerTradePct / 100).toFixed(2)),
+    minLotRisk: Number(minLotRisk.toFixed(2)), stopDistance: Number(sdFinal.toFixed(spec.digits)), risk, rewardRatio,
     prefetched: m.rawPrice ? { price: m.rawPrice, spec, at: Date.now() } : undefined,
   };
 }
 
-async function aiAgrees(base: TickwireBase, dir: "buy" | "sell"): Promise<{ ok: boolean; note: string }> {
-  if (!(await aiKeyAvailable())) return { ok: true, note: "rules only" };
-  if (aiFailUntil > Date.now()) return { ok: true, note: "AI paused" };
-  let a = aiCache.get(base);
-  if (!a || Date.now() - a.at > 10 * 60_000) {
-    const r = await Promise.race([
-      analyzeWithAi(base, { timeoutMs: 6_000 }),
-      new Promise<{ ok: false; error: string }>((resolve) => setTimeout(() => resolve({ ok: false, error: "AI slow" }), 7_000)),
-    ]).catch((e) => ({ ok: false as const, error: e instanceof Error ? e.message : "error" }));
-    if (!r.ok) { aiFailUntil = Date.now() + 5 * 60_000; return { ok: true, note: "AI skipped (rules only)" }; }
-    a = { at: Date.now(), bias: r.analysis.bias, confidence: r.analysis.confidence, model: r.underlyingModel || r.model };
-    aiCache.set(base, a);
-  }
-  const against = (dir === "buy" && a.bias === "bearish") || (dir === "sell" && a.bias === "bullish");
-  if (against && a.confidence >= 0.75) return { ok: false, note: `AI ${a.bias} veto` };
-  return { ok: true, note: `AI ${a.bias}` };
-}
+const protectTried = new Map<string, number>();
+const modifyTried = new Map<string, number>();
+const closeTried = new Map<string, number>();
 
-/** Close an early profitable scalp once costs are covered and price stalls; pure and unit-testable. */
-export function shouldEarlyProfitClose(ageMs: number, netProfit: number, timeExitMinutes: number): boolean {
-  if (netProfit <= 0) return false;
-  if (ageMs >= timeExitMinutes * 60_000) return true;
-  return ageMs >= 90_000 && netProfit > 0;
-}
-
-function bumpAttempt(base: TickwireBase, candle: number, now: number): number {
-  const prev = bot.attempts[base];
-  const count = prev && prev.candle === candle ? prev.count + 1 : 1;
-  bot.attempts[base] = { candle, count, lastAt: now };
-  return count;
-}
-
-async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<ReturnType<typeof safeSettings>>, now: number, candlesByBase: Map<TickwireBase, Candle[]>) {
-  for (const p of positions) {
-    const b = baseOfBrokerSymbol(p.symbol);
-    if (!b || !isBrokerSessionOpen(b)) continue;
+async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<ReturnType<typeof safeSettings>>, now: number) {
+  const botPositions = positions.filter(isBotManagedPosition);
+  for (const p of botPositions) {
+    const b = baseOfBrokerSymbol(p.symbol)!;
+    if (!isBrokerSessionOpen(b)) continue;
     const isSell = p.type.endsWith("SELL");
     const net = (Number(p.profit) || 0) + (Number(p.swap) || 0) + (Number(p.commission) || 0);
-    const ageMs = now - Date.parse(p.time);
+    const openedMs = Date.parse(p.time);
+    const ageMs = Number.isFinite(openedMs) ? now - openedMs : 0;
     const hasSl = p.stopLoss != null && p.stopLoss > 0, hasTp = p.takeProfit != null && p.takeProfit > 0;
 
-    // Missing SL/TP protection (throttled to once per 5 min per position).
-    if ((!hasSl || !hasTp) && (protectTried.get(p.id) ?? 0) <= now - 5 * 60_000) {
+    // 1) Repair missing SL/TP on bot positions quickly (checked once a minute per position).
+    if ((!hasSl || !hasTp) && now - (protectTried.get(p.id) || 0) >= 60_000) {
       protectTried.set(p.id, now);
       try {
         const [spec, price] = await Promise.all([getSpecCached(p.symbol), tw.price(id, p.symbol, 5_000)]);
-        const c1 = candlesByBase.get(b) || await getClosedCandles(p.symbol, "1m", 50).catch(() => []);
+        const c1 = await getClosedCandles(p.symbol, "1m", 50).catch(() => [] as Candle[]);
         const atr = atrSeries(c1, 14).at(-1);
         if (atr && Number.isFinite(atr)) {
-          const sd = Math.max(Number(s.slAtrMult || 1.5) * atr, spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, (price.ask - price.bid) * 2);
+          const sd = Math.max(Number(s.slAtrMult || 1.5) * atr, spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.3, (price.ask - price.bid) * 3.5);
           const slv = hasSl ? p.stopLoss! : Number((isSell ? price.ask + sd : price.bid - sd).toFixed(spec.digits));
-          const tpv = hasTp ? p.takeProfit! : Number((isSell ? price.bid - sd * Number(s.tpStopMult || 1.5) : price.ask + sd * Number(s.tpStopMult || 1.5)).toFixed(spec.digits));
-          const r = await modifyTickwirePosition(p.id, slv, tpv, `bot-protect-${p.id}-${Math.floor(now / 300_000)}`);
-          if (r.ok) addLog({ kind: "trade", symbol: p.symbol, text: `Added missing SL/TP protection to ${isSell ? "SELL" : "BUY"} ${p.volume}.` });
+          const tpv = hasTp ? p.takeProfit! : Number((isSell ? price.ask - sd * (Number(s.tpStopMult) || 1.5) : price.bid + sd * (Number(s.tpStopMult) || 1.5)).toFixed(spec.digits));
+          const r = await modifyTickwirePosition(p.id, slv, tpv, `bot-protect-${p.id}-${Math.floor(now / 60_000)}`);
+          if (r.ok) addLog({ kind: "trade", symbol: p.symbol, text: `Restored missing SL/TP on bot ${isSell ? "SELL" : "BUY"} ${p.volume}.` });
         }
-      } catch { /* next tick */ }
+      } catch { /* retry next window */ }
     }
 
-    // Time exit & small-profit exit for bot positions.
-    if (isBotComment(p.comment)) {
-      if (ageMs < 60_000) continue;
-      const timeUp = ageMs >= s.timeExitMinutes * 60_000;
-      const c1 = candlesByBase.get(b);
-      let stalledInProfit = false;
-      if (!timeUp && ageMs >= 120_000 && net > 0 && c1 && c1.length >= 4) {
-        const last3 = c1.slice(-3);
-        const stall = isSell ? last3.every((c) => c.close >= c.open - 1e-9) : last3.every((c) => c.close <= c.open + 1e-9);
-        stalledInProfit = stall && shouldEarlyProfitClose(ageMs, net, s.timeExitMinutes);
-      }
-      if (timeUp || stalledInProfit) {
-        const r = await closeTickwirePosition(p.id, `bot-exit-${p.id}`).catch(() => null);
-        if (r?.ok) {
-          addLog({ kind: "trade", symbol: p.symbol, text: `Closed ${isSell ? "SELL" : "BUY"} with ${net >= 0 ? "+" : ""}${net.toFixed(2)} (${timeUp ? "time exit" : "profit stall exit"}).` });
-          continue;
-        }
-      }
-      // Individual trail removed. The basket trail below moves SL and TP together.
-    }
-  }
-  // One SL and one TP for every leg of the same pair and side.
-  const groups = new Map<string, TwPosition[]>();
-  for (const p of positions) {
-    if (!isBotComment(p.comment) || !baseOfBrokerSymbol(p.symbol)) continue;
-    const key = `${p.symbol}:${p.type.endsWith("SELL") ? "sell" : "buy"}`;
-    const arr = groups.get(key) || [];
-    arr.push(p);
-    groups.set(key, arr);
-  }
-  for (const [key, legs] of groups) {
-    const youngest = Math.min(...legs.map((p) => now - Date.parse(p.openTime || "") || 0));
-    if (Number.isFinite(youngest) && youngest < 15_000) continue;
-    if (trailTried.get(key) && now - (trailTried.get(key) || 0) < 15_000) continue;
-    const isSell = key.endsWith("sell");
-    const net = legs.reduce((s, p) => s + (Number(p.profit) || 0) + (Number(p.swap) || 0) + (Number(p.commission) || 0), 0);
-    if (net < 5) continue;
+    // 2) R-based scalp exit / trail (evaluated every 15s per position).
+    if (ageMs < 15_000 || now - (modifyTried.get(p.id) || 0) < 15_000) continue;
     try {
-      const sample = legs[0];
-      const [spec, price] = await Promise.all([getSpecCached(sample.symbol), tw.price(id, sample.symbol, 4_000)]);
-      const entry = legs.reduce((s, p) => s + p.openPrice, 0) / legs.length;
-      const current = isSell ? price.bid : price.ask;
-      const move = isSell ? entry - current : current - entry;
-      if (move <= 0) continue;
-      // Hybrid trail: money ladder is the floor, ATR trail is the distance.
-      //   R5  tighten
-      //   R10 break-even
-      //   R15 lock 20%  or 1 ATR behind, whichever is safer
-      //   R20 lock 40%
-      //   R25 lock 55%
-      //   R30 lock 70%
-      // Simple trail. From R8 the stop is at break-even. Above that it follows price and locks profit.
-      const lockFrac = net >= 40 ? 0.6 : net >= 20 ? 0.4 : net >= 12 ? 0.2 : net >= 8 ? 0 : -0.4;
-      const moneySl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
-      const spread = Math.max(price.ask - price.bid, spec.point * 10);
-      const trailDist = Math.max(spread * 4, move * 0.25);
-      const followSl = isSell ? current + trailDist : current - trailDist;
-      const rawSl = isSell ? Math.min(moneySl, followSl) : Math.max(moneySl, followSl);
-      const minDist = Math.max(spec.point * 20, (spec.stopsLevel || 0) * spec.point, spread * 2);
-      const tightened = isSell ? Math.max(rawSl, current + minDist) : Math.min(rawSl, current - minDist);
-      const newSl = Number(tightened.toFixed(spec.digits));
-      const worstSl = legs.reduce((w, p) => isSell ? Math.max(w, p.stopLoss || 0) : Math.min(w, p.stopLoss || Infinity), isSell ? 0 : Infinity);
-      const better = isSell ? newSl < worstSl - spec.point * 5 : newSl > worstSl + spec.point * 5;
-      const avgTp = legs.reduce((s, p) => s + (p.takeProfit || 0), 0) / legs.length;
-      let newTp: number | null = avgTp || null;
-      let tpMoved = false;
-      if (net >= 12 && avgTp) {
-        const closer = isSell ? Math.max(avgTp, current - move * 0.4) : Math.min(avgTp, current + move * 0.4);
-        const tpOk = isSell ? closer < current && closer > avgTp : closer > current && closer < avgTp;
-        if (tpOk) { newTp = Number(closer.toFixed(spec.digits)); tpMoved = true; }
+      const [spec, price, c1] = await Promise.all([
+        getSpecCached(p.symbol), tw.price(id, p.symbol, 4_500),
+        getClosedCandles(p.symbol, "1m", 40).catch(() => [] as Candle[]),
+      ]);
+      const atrM1 = atrSeries(c1, 14).at(-1) || 0;
+      if (!(atrM1 > 0)) continue;
+      const currentPrice = isSell ? price.ask : price.bid; // executable close price
+      const spread = Math.max(0, price.ask - price.bid);
+      const minStopDist = Math.max((spec.stopsLevel || 0) * spec.point * 1.3, spec.point * 12, spread * 3.5);
+      const dec = evaluateScalpExit({
+        isSell, openPrice: p.openPrice, currentPrice, stopLoss: p.stopLoss ?? null, takeProfit: p.takeProfit ?? null,
+        netProfit: net, ageMs, atrM1, spreadPrice: spread, minStopDist, point: spec.point, digits: spec.digits,
+        timeExitMinutes: Number(s.timeExitMinutes) > 0 ? Math.min(Number(s.timeExitMinutes), 30) : 20,
+        maxHoldMinutes: DEMO_BOT_LIMITS.maxHoldMinutes, tpStopMult: Number(s.tpStopMult) || 1.5,
+      });
+      modifyTried.set(p.id, now);
+      if (dec.action === "close") {
+        if (now - (closeTried.get(p.id) || 0) < 45_000) continue;
+        closeTried.set(p.id, now);
+        const r = await closeTickwirePosition(p.id, `bot-exit-${p.id}-${Math.floor(now / 60_000)}`);
+        if (r.ok) addLog({ kind: "trade", symbol: p.symbol, text: `Closed scalp ${isSell ? "SELL" : "BUY"} ${p.volume}: ${dec.reason} (P&L ${net >= 0 ? "+" : ""}${net.toFixed(2)}).` });
+      } else if (dec.action === "modify" && dec.stopLoss) {
+        const r = await modifyTickwirePosition(p.id, dec.stopLoss, p.takeProfit ?? null, `bot-trail-${p.id}-${Math.floor(now / 15_000)}`).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : "modify failed" }));
+        if (r.ok) addLog({ kind: "trade", symbol: p.symbol, text: `SL ${dec.reason} → ${dec.stopLoss} on ${p.volume} ${isSell ? "SELL" : "BUY"}.` });
+        else addLog({ kind: "error", symbol: p.symbol, text: `Trail rejected by broker: ${r.message}`.slice(0, 150) });
       }
-      if (!better && !tpMoved) continue;
-      trailTried.set(key, now);
-      const results = await Promise.all(legs.map((p) => modifyTickwirePosition(p.id, better ? newSl : (p.stopLoss ?? newSl), newTp, `bot-basket-${p.id}-${Math.floor(now / 20_000)}`).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : "modify failed" }))));
-      const failed = results.find((r) => !r.ok);
-      addLog({ kind: failed ? "error" : "trade", symbol: sample.symbol, text: failed ? `Trail rejected: ${failed.message || "broker refused the stop"}` : `Trail ${isSell ? "SELL" : "BUY"} basket +${net.toFixed(2)}: stop moved to ${newSl} on ${legs.length} orders${tpMoved ? ", TP pulled closer" : ""}.` });
-    } catch (e) { addLog({ kind: "error", text: `Trail error: ${e instanceof Error ? e.message : "failed"}`.slice(0, 140) }); }
+    } catch { /* transient read — retry next tick */ }
   }
 }
 
@@ -668,6 +418,7 @@ export async function tick() {
     const s = await safeSettings();
     const now = Date.now();
     bot.lastTickAt = new Date(now).toISOString();
+    await hydrateDayLock();
 
     const [positions, infoV] = await Promise.all([
       getPositionsCached(2_500),
@@ -675,132 +426,145 @@ export async function tick() {
     ]);
     if (infoV?.ok && infoV.info && bot.baselineEquity == null) bot.baselineEquity = infoV.info.equity;
 
-    const managedPositions = positions.filter((p) => baseOfBrokerSymbol(p.symbol) !== null);
-    const floating = computeFloatingProfit(managedPositions);
-    bot.floatingProfit = floating;
+    const managedAll = positions.filter((p) => baseOfBrokerSymbol(p.symbol) !== null);
+    const botPositions = positions.filter(isBotManagedPosition);
+    bot.floatingProfit = computeFloatingProfit(botPositions);
 
-    // Daily target: floating profit reaching target (or today's net closed+floating) stops the robot cleanly.
-    if (bot.target > 0) {
-      let todayNet: number | null = null;
-      try {
-        const deals = await getTodayDealsCached(20_000);
-        const realized = deals.reduce((sum, d) => (d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL") ? sum + (d.profit || 0) + (d.commission || 0) + (d.swap || 0) : sum, 0);
-        todayNet = realized + floating;
-      } catch { /* floating still checked */ }
-      if (floating >= bot.target || (todayNet !== null && todayNet >= bot.target)) {
-        bot.targetHit = true;
-        const hitVal = Math.max(floating, todayNet ?? -Infinity);
-        for (const pos of managedPositions) {
-          await closeTickwirePosition(pos.id, `target-hit-${pos.id}-${Math.floor(now / 60_000)}`).catch(() => undefined);
+    // Daily target & loss lock evaluation (latched in KV for the Johannesburg trading day).
+    if (infoV?.info || scalpDayLockState.current?.lossLocked) {
+      const info = infoV?.info;
+      const realized = await computeTodayRealized();
+      const dayStartEquity = info && realized != null ? Math.max(1, info.balance - realized) : (bot.baselineEquity ?? null);
+      const prevLock = scalpDayLockState.current;
+      const nextLock = evaluateScalpDayLock({
+        startEquity: dayStartEquity, equity: info?.equity ?? null, target: bot.target,
+        todayNet: realized != null ? realized + computeFloatingProfit(botPositions) : null,
+        dailyLossPct: DEMO_BOT_LIMITS.dailyLossPct, existing: prevLock,
+      });
+      if (JSON.stringify(nextLock) !== JSON.stringify(prevLock)) commitDayLock(nextLock);
+      bot.targetHit = nextLock.targetLocked;
+      if (nextLock.lossLocked || nextLock.targetLocked) {
+        // Close bot-owned positions on daily lock (never touch manual positions).
+        for (const p of botPositions) {
+          if (now - (closeTried.get(p.id) || 0) < 45_000) continue;
+          closeTried.set(p.id, now);
+          await closeTickwirePosition(p.id, `lock-close-${p.id}-${Math.floor(now / 60_000)}`).catch(() => undefined);
         }
-        await stopBot(`Target hit: +${hitVal.toFixed(2)} reached (target ${bot.target}). All open trades closed. Set a new target and press Start to trade again.`);
+        invalidateCache("tw:positions");
+        if (bot.running) await stopBot(nextLock.reason || "Daily lock reached — robot stopped until tomorrow.");
+        bot.status = { ...bot.status, account: nextLock.lossLocked ? "Daily loss lock" : "Daily target reached" };
         return;
       }
     }
 
-    const candlesByBase = new Map<TickwireBase, Candle[]>();
-    await protectAndManage(id, positions, s, now, candlesByBase);
-
+    await protectAndManage(id, positions, s, now);
     if (!bot.running) return;
-    for (const base of ALL_BASES) {
+
+    // Sequential scan + sequential single-order placement (never parallel order bursts).
+    for (const base of SCAN_BASES) {
       const selected = bot.symbols.includes(base);
-      if (!isBrokerSessionOpen(base)) {
-        bot.status[base] = "Market closed";
-        continue;
-      }
-      if (!selected) {
-        bot.status[base] = "Not selected";
+      if (!selected) { bot.status[base] = "Not selected"; continue; }
+      if (!isBrokerSessionOpen(base)) { bot.status[base] = "Market closed"; continue; }
+      if (scalpDayLockState.current?.lossLocked || scalpDayLockState.current?.targetLocked) {
+        bot.status[base] = scalpDayLockState.current.lossLocked ? "Daily loss lock" : "Target reached";
         continue;
       }
       try {
+        const freshPos = await getPositionsCached(1_500).catch(() => positions);
         const m = await getMarketCached(base, 3_000);
-        if (!m.symbol) { bot.status[base] = "Pair unavailable on broker"; continue; }
-        if (m.quote?.marketOpen === false) { bot.status[base] = "Market closed"; continue; }
-        if (!m.quote || m.quote.stale) { bot.status[base] = "Paused · stale quote"; continue; }
+        if (!m.symbol || !m.spec || !m.quote) { bot.status[base] = "Pair unavailable"; continue; }
+        const openExact = freshPos.filter((p) => p.symbol === m.symbol).length;
+        if (m.quote.marketOpen === false) { bot.status[base] = "Market closed"; continue; }
+        if (m.quote.stale) { bot.status[base] = "Paused · stale quote"; continue; }
+        if (openExact >= 1) { bot.status[base] = "In trade · managing scalp"; continue; }
+        if (freshPos.length >= DEMO_BOT_LIMITS.maxPositions) { bot.status[base] = `Position cap (${DEMO_BOT_LIMITS.maxPositions}) reached`; continue; }
+        if (now - (bot.lastScanAt[base] || 0) < SCAN_INTERVAL_MS) continue;
+        bot.lastScanAt[base] = now;
 
-        const openManaged = positions.filter((p) => baseOfBrokerSymbol(p.symbol) !== null).length;
-        const bigLotOpen = positions.some((p) => baseOfBrokerSymbol(p.symbol) !== null && Number(p.volume) >= 0.5);
-        const maxOpenNow = bigLotOpen ? 1 : DEMO_BOT_LIMITS.maxPositions;
-        if (openManaged >= maxOpenNow) { bot.status[base] = "In trade"; continue; }
-        const openHere = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base).length;
-        if (openHere >= DEMO_BOT_LIMITS.maxPerSymbol) { bot.status[base] = "In trade"; continue; }
-
-        const [r1, r5raw, r15, r1h] = await Promise.all([
-          getClosedCandles(m.symbol, "1m", 80),
-          getClosedCandles(m.symbol, "5m", 70).catch(() => [] as Candle[]),
-          getClosedCandles(m.symbol, "15m", 60).catch(() => [] as Candle[]),
-          getClosedCandles(m.symbol, "1h", 80).catch(() => [] as Candle[]),
+        const [c1, c5raw, c15, c1h, c4h, c1d] = await Promise.all([
+          getClosedCandles(m.symbol, "1m", 90),
+          getClosedCandles(m.symbol, "5m", 140).catch(() => [] as Candle[]),
+          getClosedCandles(m.symbol, "15m", 120).catch(() => [] as Candle[]),
+          getClosedCandles(m.symbol, "1h", 160).catch(() => [] as Candle[]),
+          getClosedCandles(m.symbol, "4h", 160).catch(() => [] as Candle[]),
+          getClosedCandles(m.symbol, "1d", 160).catch(() => [] as Candle[]),
         ]);
-        const c1 = r1;
-        const c5 = r5raw.length >= 30 ? r5raw : groupM5(c1).slice(-50);
-        candlesByBase.set(base, c1);
-        const htf = r1h.length >= 20 ? r1h : r15;
+        const c5 = c5raw.length >= 30 ? c5raw : groupM5(c1);
+        const zones = buildZoneMap({ d1: c1d, h4: c4h, h1: c1h, m15: c15, m5: c5 }, 10);
+        const bias = computeHtfBias(c1d, c4h, c1h);
+        const ev = evaluateEagleSignal({
+          m1: c1, m5: c5, zones, bias, point: m.spec.point, digits: m.spec.digits,
+          spreadPrice: Number(m.quote.ask) - Number(m.quote.bid), stopsLevel: m.spec.stopsLevel,
+          tpStopMult: Number(s.tpStopMult) || 1.5,
+        });
+        const brief = (z: Zone | null): ZoneBrief | null => z ? { low: z.low, high: z.high, touches: z.touches, timeframe: z.timeframe, confluence: z.confluenceTfs } : null;
+        bot.diagnostics[base] = {
+          bias: ev.bias, note: ev.note, atrM5: ev.atrM5, zoneCount: zones.length,
+          support: brief(ev.support), resistance: brief(ev.resistance),
+          topZones: zones.slice(0, 4).map((z) => brief(z)!).filter(Boolean), updatedAt: new Date(now).toISOString(),
+        };
 
-        const cand = chooseSignal(c1, c5, htf);
-        if (!cand) {
-          const bias = htfBias(htf);
-          const note = `Eagle Way only · looking for a zone on ${m.symbol}. Trend ${bias ?? "unknown"}.`;
-          bot.status[base] = "Eagle Way";
-          if (bot.lastSkipNote[base] !== note) { bot.lastSkipNote[base] = note; addLog({ kind: "skip", symbol: m.symbol, text: note }); }
+        if (!ev.signal) {
+          bot.status[base] = ev.bias ? `Watching ${ev.bias === "range" ? "zones" : ev.bias} · ${zones.length} zones` : "Watching zones";
+          if (bot.lastSkipNote[base] !== ev.note) {
+            bot.lastSkipNote[base] = ev.note;
+            addLog({ kind: "skip", symbol: m.symbol, text: `${ev.note} [bias ${ev.bias}, ${zones.length} active rectangles]` });
+          }
           continue;
         }
-        bot.status[base] = cand.direction === "buy" ? "Buying" : "Selling";
+        const cand = ev.signal;
+        if ((bot.cooldownUntil[base] || 0) > now) {
+          bot.status[base] = "Cooldown after last scalp";
+          continue;
+        }
         if (bot.lastCandle[base] === cand.candleTimeMs) {
-          bot.status[base] = `${openHere > 0 ? `${openHere} open · ` : ""}Analysing ${m.symbol}`;
+          bot.status[base] = "Trigger checked · waiting next M1 close";
+          continue;
+        }
+        // Never enter on a stale confirmation candle (>2.5 min after its open).
+        if (now - cand.candleTimeMs > 150_000) {
+          bot.lastCandle[base] = cand.candleTimeMs;
           continue;
         }
         const prevAtt = bot.attempts[base];
         const attemptsUsed = prevAtt && prevAtt.candle === cand.candleTimeMs ? prevAtt.count : 0;
-        if (attemptsUsed >= 3) { bot.status[base] = `Retry limit reached on last signal`; continue; }
-        if (attemptsUsed > 0 && now - (prevAtt?.lastAt || 0) < 12_000) { bot.status[base] = "Analysing…"; continue; }
+        if (attemptsUsed >= 2) { bot.lastCandle[base] = cand.candleTimeMs; bot.status[base] = "Attempt limit on signal"; continue; }
+        if (attemptsUsed > 0 && now - (prevAtt?.lastAt || 0) < 20_000) { bot.status[base] = "Order retry cooling down"; continue; }
 
-        if (bot.useAi) {
-          const a = await aiAgrees(base, cand.direction);
-          if (!a.ok) {
-            bot.attempts[base] = { candle: cand.candleTimeMs, count: 3, lastAt: now };
-            bot.status[base] = `Skipped ${cand.direction} · ${a.note}`;
-            addLog({ kind: "skip", symbol: m.symbol, text: `Skipped ${cand.direction.toUpperCase()}: ${a.note}.` });
-            continue;
-          }
-        }
-
-        const plan = await planTrade(base, cand.direction, { atr: cand.atr, forRobot: true, stop: cand.stop });
+        const plan = await planTrade(base, cand.direction, { atr: cand.atr, forRobot: true, draft: cand, zones, refPrice: c1[c1.length - 1].close });
         if (!plan.ok) {
-          bumpAttempt(base, cand.candleTimeMs, now);
-          bot.status[base] = `Skipped · ${plan.error.slice(0, 48)}`;
-          if (bot.lastSkipNote[base] !== plan.error || attemptsUsed === 0) {
-            bot.lastSkipNote[base] = plan.error;
-            addLog({ kind: "skip", symbol: m.symbol, text: `Skipped ${cand.direction.toUpperCase()}: ${plan.error}` });
-          }
+          bot.attempts[base] = { candle: cand.candleTimeMs, count: attemptsUsed + 1, lastAt: now };
+          const errMsg = String(plan.error || "Trade plan rejected.");
+          bot.status[base] = `Plan skipped · ${errMsg.slice(0, 40)}`;
+          addLog({ kind: "skip", symbol: m.symbol, text: `Skipped ${cand.direction.toUpperCase()}: ${errMsg}` });
           continue;
         }
 
-        // One basket only: if this pair already has orders, do not add re-entries.
-        if (openHere > 0) {
+        // Signal price freshness guard: one single market order with SL + TP and idempotency key.
+        const r = await placeTickwireOrder({
+          base, side: cand.direction, volume: plan.volume, stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
+          idempotencyKey: `ew-${base}-${cand.candleTimeMs}`, source: "engine", prefetched: plan.prefetched,
+        });
+        invalidateCache("tw:positions");
+        if (r.ok) {
           bot.lastCandle[base] = cand.candleTimeMs;
-          bot.status[base] = `${openHere} open · basket managing`;
-          continue;
-        }
-        const slots = Math.min(5, DEMO_BOT_LIMITS.maxPositions - openManaged);
-        if (slots < 1) { bot.status[base] = "Basket full"; continue; }
-        // Same level for every leg: one SL, one TP, sent together.
-        const results = await Promise.all(Array.from({ length: slots }, (_, i) => placeTickwireOrder({
-          base, side: cand.direction, volume: "0.05",
-          stopLoss: plan.stopLoss, takeProfit: plan.takeProfit,
-          idempotencyKey: `bot-${base}-${cand.candleTimeMs}-b${i + 1}`,
-          source: "engine",
-          prefetched: plan.prefetched,
-        })));
-        const filled = results.filter((r) => r.ok).length;
-        bot.lastCandle[base] = cand.candleTimeMs;
-        delete bot.attempts[base];
-        if (filled) {
-          bot.status[base] = `Basket ${filled} × 0.05 ${cand.direction.toUpperCase()}`;
-          addLog({ kind: "trade", symbol: m.symbol, text: `Basket ${filled}/${slots} ${cand.direction.toUpperCase()} 0.05 at the same level · SL ${plan.stopLoss} · TP ${plan.takeProfit}. ${cand.reason}.` });
+          delete bot.attempts[base];
+          bot.cooldownUntil[base] = now + 5 * 60_000;
+          bot.status[base] = `Opened ${cand.direction.toUpperCase()} ${plan.volume} · SL set`;
+          addLog({
+            kind: "trade", symbol: m.symbol,
+            text: `Opened ${cand.direction.toUpperCase()} ${plan.volume} ${plan.symbol} @ ~${plan.entry.toFixed(m.spec!.digits)} · SL ${plan.stopLoss} · TP ${plan.takeProfit} (risk ${plan.riskBudget} cap, RR ${plan.rewardRatio?.toFixed(2) ?? "—"}). ${cand.reason}`,
+          });
         } else {
-          bot.status[base] = "Basket not filled";
-          const fail = results.find((r) => !r.ok);
-          if (fail) addLog({ kind: "skip", symbol: m.symbol, text: `Basket not placed: ${fail.message}` });
+          bot.status[base] = `Blocked · ${(r.code || "order").slice(0, 24)}`;
+          addLog({ kind: r.state === "unknown" ? "error" : "skip", symbol: m.symbol, text: `Order ${r.state === "unknown" ? "OUTCOME UNKNOWN (not retried)" : "not placed"}: ${r.message}` });
+          if (r.state === "unknown" || r.code === "RISK_BLOCKED") {
+            // Unknown outcome is NEVER resent. Risk-blocked signal waits for a fresh candle.
+            bot.lastCandle[base] = cand.candleTimeMs;
+            delete bot.attempts[base];
+          } else {
+            bot.attempts[base] = { candle: cand.candleTimeMs, count: attemptsUsed + 1, lastAt: now };
+          }
         }
       } catch (e) {
         bot.status[base] = "Reconnecting feed…";
@@ -818,22 +582,23 @@ let started = false;
 export function startTickwireBotLoop() {
   if (started) return;
   started = true;
+  void hydrateDayLock();
   getKv<{ running: boolean; symbols: TickwireBase[]; useAi: boolean; startedAt: string | null; target?: number }>("tw_bot").then((v) => {
     if (v?.running) {
-      bot.running = true;
-      bot.symbols = v.symbols?.length ? v.symbols : bot.symbols;
-      bot.useAi = v.useAi === true;
+      // Restore a running server bot after restart (never auto-start on browser refresh).
+      const safeSyms = (v.symbols || []).filter((x): x is TickwireBase => (EAGLE_ROBOT_BASES as readonly string[]).includes(x));
+      bot.symbols = safeSyms.length ? safeSyms : bot.symbols;
+      bot.useAi = false;
       bot.startedAt = v.startedAt || new Date().toISOString();
       bot.target = v.target || 0;
-      addLog({ kind: "info", text: "Resumed robot state after server restart." });
+      if (!scalpDayLockState.current?.lossLocked && !scalpDayLockState.current?.targetLocked) bot.running = true;
+      addLog({ kind: "info", text: "Restored Eagle Way robot state after server restart (AI veto off, daily lock verified)." });
     }
   }).catch(() => undefined);
   const t = setInterval(() => void tick(), TICK_MS);
   t.unref?.();
 }
 
-
-/** Permanent session reset: everything before this moment is ignored forever. */
 export async function resetSession() {
   const at = new Date().toISOString();
   bot.log = [];
@@ -841,14 +606,16 @@ export async function resetSession() {
   bot.targetHit = false;
   bot.lastSkipNote = {};
   bot.attempts = {};
+  bot.diagnostics = {};
   let seen: string[] = [];
   try {
     const deals = await getTodayDealsCached(0);
     seen = deals.map((d) => String(d.id)).filter(Boolean);
-  } catch { /* still stamp the time */ }
+  } catch { /* still stamp */ }
   await setKv("tw_session", { at, seenIds: seen }).catch(() => undefined);
-  addLog({ kind: "info", text: "Session reset. Trades, P&L and win rate are zero until new trades after this reset." });
-  await setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: bot.useAi, startedAt: bot.startedAt, target: bot.target }).catch(() => undefined);
+  // Resetting desk stats never clears a safety loss lock.
+  addLog({ kind: "info", text: "Desk stats reset from this moment. Open trades unchanged; daily loss safety lock unchanged." });
+  void persist();
   return { ok: true as const, sessionStartedAt: at, ignoredDeals: seen.length };
 }
 

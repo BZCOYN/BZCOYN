@@ -13,8 +13,8 @@ Source of truth: https://tickwire.io/docs/ and https://tickwire.io/openapi.json.
 
 ## Safety rules (code-enforced, no override)
 1. Orders are sent only when the terminal reports `type = ACCOUNT_TRADE_MODE_DEMO`, the login equals `TICKWIRE_EXPECTED_LOGIN`, the server equals `TICKWIRE_EXPECTED_SERVER`, the terminal is CONNECTED, trading is allowed and it is not an investor login. There is no live-money switch.
-2. Only XAUUSD and BTCUSD (broker suffixes are resolved automatically from the account's own symbol list, e.g. JustMarkets `XAUUSD.m` / `BTCUSD.m`; the integration is not tied to any broker).
-3. Every new order goes through the existing `evaluateRiskGate` (lot cap, one position per symbol, daily trade/loss caps, spread, stale quote, margin, basket risk, emergency stop, mandatory SL on the correct side). Missing data (deals, margin, tick value) blocks the order.
+2. Desk robot auto-trades **XAUUSD, BTCUSD and USDJPY** only (broker suffixes resolved automatically, e.g. JustMarkets `XAUUSD.m`, `BTCUSD.m`, `USDJPY.m`; `resolveAllowed` always permits these three Eagle bases when the broker lists them, even if `TICKWIRE_SYMBOLS` omits USDJPY). Legacy US100/US30/US500 positions remain visible/closeable but are never auto-opened.
+3. Every new order goes through `evaluateRiskGate` with hard robot overrides: 0.01 lot cap, 1 position per symbol / 2 total, daily trade cap 16, daily loss 3% + latched KV lock, `skipNews: true` (high-impact calendar cached from ForexFactory feed, fail-safe block if unavailable), spread, stale quote, margin, aggregate SL risk ≤3%, mandatory SL and TP. Missing data (deals, margin, tick value) blocks robot orders.
 4. Stop loss is mandatory on open and modify; it can be moved but never removed.
 5. Each order carries an `Idempotency-Key`; repeating the key returns the first result without re-sending.
 
@@ -25,7 +25,8 @@ Source of truth: https://tickwire.io/docs/ and https://tickwire.io/openapi.json.
 
 ## Desk routes (`/api/desk/*`) and performance
 - Public (rate-limited): `POST /api/desk/unlock {code}` (uses `ADMIN_ACCESS_CODE`, or optional `DESK_ACCESS_CODE` override), `GET /api/desk/session`, `POST /api/desk/lock`. `GET /api/desk/session` is instant (no broker calls).
-- Guarded by 90-day desk cookie or `x-bzcoyn-desk-token` header: `GET /api/desk/state`, `POST /api/desk/bot/start`, `POST /api/desk/bot/stop`, `POST /api/desk/bot/target`, `POST /api/desk/positions/close`.
+- Guarded by 90-day desk cookie or `x-bzcoyn-desk-token` header: `GET /api/desk/state`, `POST /api/desk/bot/start`, `POST /api/desk/bot/stop`, `POST /api/desk/bot/target`, `POST /api/desk/bot/reset`, `POST /api/desk/positions/close`, `POST /api/desk/backtest` (real broker-candle Eagle Way simulation).
+- Preview-only endpoints (work **only** when `TICKWIRE_API_KEY`/`TICKWIRE_ACCOUNT_ID` are NOT set on the server; `/preview` returns 403 on any linked-broker deployment): `GET /api/desk/session` returns `previewAvailable: true`, and `POST /api/desk/preview` issues a session for the read-only preview desk (all broker figures show `—`, Start disabled).
 - `GET /api/desk/state` returns account figures, positions, BOTH market scan pairs (XAUUSD + BTCUSD), real closed-deal stats (trades today / win rate), and robot state in ONE request. It uses stale-while-revalidate caching (2.5s TTL) so warm responses take milliseconds instead of chaining broker calls.
 - Broker read caches + single-flight dedupe: demo verification 10s, positions 2.5s, quotes 2.5s, specs 5m, today's deals 15s, closed candles 20s. `setKv` is memory-first with a 60s DB circuit breaker so an unreachable MySQL/TiDB never blocks Start, Close, or orders. HTML `/sw.js` and `/manifest.webmanifest` are served `no-cache`/`no-store` so deploys load without manual cache clearing.
 - Old `/api/tickwire/*` admin routes remain available; the home desk does not call them or public `/api/tickwire/health`.
