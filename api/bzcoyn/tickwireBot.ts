@@ -615,7 +615,7 @@ export function startTickwireBotLoop() {
 }
 
 
-/** Fresh session: stats and log start from now. Open MT5 trades are not closed. */
+/** Permanent session reset: everything before this moment is ignored forever. */
 export async function resetSession() {
   const at = new Date().toISOString();
   bot.log = [];
@@ -623,12 +623,23 @@ export async function resetSession() {
   bot.targetHit = false;
   bot.lastSkipNote = {};
   bot.attempts = {};
-  await setKv("tw_session_start", at).catch(() => undefined);
-  addLog({ kind: "info", text: "Session reset. Trades, P&L and win rate start fresh from now." });
+  let seen: string[] = [];
+  try {
+    const deals = await getTodayDealsCached(0);
+    seen = deals.map((d) => String(d.id)).filter(Boolean);
+  } catch { /* still stamp the time */ }
+  await setKv("tw_session", { at, seenIds: seen }).catch(() => undefined);
+  addLog({ kind: "info", text: "Session reset. Trades, P&L and win rate are zero until new trades after this reset." });
   await setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: bot.useAi, startedAt: bot.startedAt, target: bot.target }).catch(() => undefined);
-  return { ok: true as const, sessionStartedAt: at };
+  return { ok: true as const, sessionStartedAt: at, ignoredDeals: seen.length };
 }
 
-export async function getSessionStart(): Promise<string | null> {
-  return getKv<string>("tw_session_start").catch(() => null);
+export async function getSession(): Promise<{ at: string; seenIds: string[] } | null> {
+  const v = await getKv<{ at: string; seenIds?: string[] } | string>("tw_session").catch(() => null);
+  if (!v) {
+    const old = await getKv<string>("tw_session_start").catch(() => null);
+    return old ? { at: old, seenIds: [] } : null;
+  }
+  if (typeof v === "string") return { at: v, seenIds: [] };
+  return { at: v.at, seenIds: v.seenIds || [] };
 }

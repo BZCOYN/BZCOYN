@@ -9,7 +9,7 @@ import { baseOfBrokerSymbol, tickwireConfig } from "../bzcoyn/tickwire";
 import {
   closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
 } from "../bzcoyn/tickwireTrading";
-import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSessionStart } from "../bzcoyn/tickwireBot";
+import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
 import type { TickwireBase } from "../bzcoyn/tickwire";
 
@@ -111,13 +111,26 @@ async function buildSnapshot() {
   // Market scan ALWAYS contains both pairs, even while quotes are still warming up.
   const market: MarketRow[] = [mkMarket("XAUUSD", xauR), mkMarket("BTCUSD", btcR)];
 
-  const floatingNet = positions.reduce((s, p) => s + p.netProfit, 0);
-
-  const sessionStart = await getSessionStart().catch(() => null);
+  const session = await getSession().catch(() => null);
   const rawDeals = dealsR.status === "fulfilled" ? dealsR.value : null;
-  const deals = rawDeals && sessionStart
-    ? rawDeals.filter((d) => !d.time || Date.parse(d.time) >= Date.parse(sessionStart))
+  const seen = new Set(session?.seenIds || []);
+  const startMs = session ? Date.parse(session.at) : NaN;
+  const deals = rawDeals && session
+    ? rawDeals.filter((d) => {
+        if (seen.has(String(d.id))) return false;
+        if (!d.time) return false;
+        const t = Date.parse(d.time);
+        return Number.isFinite(t) && Number.isFinite(startMs) && t >= startMs;
+      })
     : rawDeals;
+  // Open P&L only counts positions opened after the reset.
+  const countedPositions = session
+    ? positions.filter((p) => {
+        const t = Date.parse(p.openedAt || "");
+        return Number.isFinite(t) && Number.isFinite(startMs) && t >= startMs;
+      })
+    : positions;
+  const floatingNet = countedPositions.reduce((s, p) => s + p.netProfit, 0);
   let realizedToday: number | null = null;
   let closedToday: number | null = null;
   let winRate: number | null = null;
@@ -168,7 +181,7 @@ async function buildSnapshot() {
       floatingProfit: Number(floatingNet.toFixed(2)),
       realizedToday,
       todayNetProfit: realizedToday != null ? Number((realizedToday + floatingNet).toFixed(2)) : null,
-      closedToday, winRate, openCount: positions.length,
+      closedToday, winRate, openCount: countedPositions.length,
       dealsAvailable: deals !== null,
     },
     market,
