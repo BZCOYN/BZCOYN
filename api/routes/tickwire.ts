@@ -12,14 +12,12 @@ function fail(e: unknown) {
   return { status: 500 as 400, body: { error: "Unexpected Tickwire error.", code: "INTERNAL" } };
 }
 
-// Public, secret-free health check of the integration.
 route.get("/health", async (c) => {
   const rl = checkRate(`twh:${clientIp(c)}`, 30, 60_000);
   if (!rl.ok) return c.json({ error: "Too many requests." }, 429);
   return c.json(await publicTickwireStatus());
 });
 
-// Everything below is admin-only (account figures and trading).
 route.use("/*", async (c, next) => {
   if (!isAdmin(c)) return c.json({ error: "Admin access required.", code: "ADMIN_REQUIRED" }, 401);
   if (!tickwireConfigured()) return c.json({ error: "TICKWIRE_API_KEY and TICKWIRE_ACCOUNT_ID must be set.", code: "TICKWIRE_NOT_CONFIGURED" }, 503);
@@ -85,10 +83,10 @@ route.post("/ai/analyze", async (c) => {
 
 route.get("/bot", (c) => c.json(publicBot()));
 route.post("/bot/start", async (c) => {
-  const b = await c.req.json().catch(() => ({})) as { symbols?: string[]; useAi?: boolean };
+  const b = await c.req.json().catch(() => ({})) as { symbols?: string[]; useAi?: boolean; target?: number };
   const symbols = [...new Set((b.symbols || []).map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD").filter((x) => (tickwireConfig().symbols as string[]).includes(x));
   if (!symbols.length) return c.json({ error: "Pick at least one pair (XAUUSD or BTCUSD)." }, 400);
-  try { const r = await startBot(symbols, b.useAi !== false); return c.json(r.ok ? publicBot() : { error: r.error }, r.ok ? 200 : 422); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
+  try { const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0); return c.json(r.ok ? publicBot() : { error: r.error }, r.ok ? 200 : 422); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
 });
 route.post("/bot/stop", async (c) => { await stopBot(); return c.json(publicBot()); });
 route.get("/plan", async (c) => {
