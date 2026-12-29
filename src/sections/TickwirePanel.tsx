@@ -48,71 +48,6 @@ export interface TickwirePanelProps {
 }
 
 
-type Bar = { open: number; high: number; low: number; close: number };
-
-function TerminalChart({ symbol }: { symbol: string }) {
-  const [tf, setTf] = useState<"1m" | "5m" | "15m" | "1h">("1m");
-  const [bars, setBars] = useState<Bar[]>([]);
-  const [err, setErr] = useState<string | null>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    let stop = false;
-    async function load() {
-      try {
-        const res = await apiFetch(`/api/tickwire/candles?symbol=${symbol}&timeframe=${tf}&limit=80`);
-        const rows = Array.isArray(res?.candles) ? res.candles : [];
-        if (!stop) { setBars(rows.map((c: Bar) => ({ open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) })).filter((c: Bar) => Number.isFinite(c.close))); setErr(null); }
-      } catch (e) { if (!stop) setErr(e instanceof Error ? e.message : "Chart unavailable"); }
-    }
-    void load();
-    const id = window.setInterval(load, 15000);
-    return () => { stop = true; window.clearInterval(id); };
-  }, [symbol, tf]);
-
-  useEffect(() => {
-    const el = canvas.current;
-    if (!el || bars.length < 2) return;
-    const dpr = window.devicePixelRatio || 1;
-    const w = el.clientWidth, h = el.clientHeight;
-    el.width = Math.floor(w * dpr); el.height = Math.floor(h * dpr);
-    const ctx = el.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    const hi = Math.max(...bars.map((b) => b.high)), lo = Math.min(...bars.map((b) => b.low));
-    const span = hi - lo || 1, pad = 8, slot = (w - pad * 2) / bars.length;
-    bars.forEach((b, i) => {
-      const x = pad + i * slot + slot / 2;
-      const y = (v: number) => pad + ((hi - v) / span) * (h - pad * 2);
-      const up = b.close >= b.open;
-      ctx.strokeStyle = up ? "#00F48E" : "#ff5d6d";
-      ctx.fillStyle = up ? "#00F48E" : "#ff5d6d";
-      ctx.beginPath(); ctx.moveTo(x, y(b.high)); ctx.lineTo(x, y(b.low)); ctx.stroke();
-      const top = y(Math.max(b.open, b.close)), bot = y(Math.min(b.open, b.close));
-      ctx.fillRect(x - Math.max(1, slot * 0.3), top, Math.max(2, slot * 0.6), Math.max(1, bot - top));
-    });
-  }, [bars]);
-
-  return (
-    <section className="panel mt-3 rounded-3xl p-4">
-      <div className="flex items-center justify-between">
-        <h2 className="font-display text-base font-semibold text-white">Terminal chart</h2>
-        <span className="font-mono-num text-[11px] text-[#8fb3a0]">{symbol}</span>
-      </div>
-      <div className="mt-2 flex gap-1.5">
-        {(["1m", "5m", "15m", "1h"] as const).map((t) => (
-          <button key={t} type="button" onClick={() => setTf(t)} className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${tf === t ? "border-[#00F48E]/50 bg-[#00F48E]/15 text-[#00F48E]" : "border-white/10 text-[#8fb3a0]"}`}>{t}</button>
-        ))}
-      </div>
-      <div className="mt-3 h-40 overflow-hidden rounded-2xl border border-white/10 bg-black">
-        {err ? <p className="px-3 py-4 text-xs text-[#ff5d6d]">{err}</p> : bars.length < 2 ? <p className="px-3 py-4 text-xs text-[#8fb3a0]">Loading {tf} candles…</p> : <canvas ref={canvas} className="h-full w-full" />}
-      </div>
-      <p className="mt-2 text-[10px] leading-relaxed text-[#6fa88b]">The robot reads these same candles as numbers, timeframe by timeframe. It does not look at a picture. 1m and 5m are the entry. 15m and 1h set the direction.</p>
-    </section>
-  );
-}
-
 export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onRefresh, onBotChange, onLocked }: TickwirePanelProps) {
   const bot = snapshot?.bot ?? null;
   const live = Boolean(bot?.running);
@@ -509,7 +444,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           </div>
         </section>
 
-        <TerminalChart symbol={pick[0] || "XAUUSD"} />
 
         {/* Live trades */}
         <section className="panel mt-3 rounded-3xl p-4">
