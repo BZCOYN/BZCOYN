@@ -410,7 +410,10 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
   const spec = m.spec;
   const bid = Number(m.quote.bid), ask = Number(m.quote.ask);
   const spreadPrice = Math.max(0, ask - bid);
-  const minDist = Math.max(spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, spreadPrice * 2);
+  // Floor so a scalp is not stopped by the spread in the first seconds.
+  // Gold needs at least 1.5. Bitcoin needs at least 40. Always at least 4x the spread.
+  const symbolFloor = base === "XAUUSD" ? 1.5 : base === "BTCUSD" ? 40 : spec.point * 50;
+  const minDist = Math.max(spec.point * 10, (spec.stopsLevel || 0) * spec.point * 1.5, spreadPrice * 4, symbolFloor);
   const entry = side === "buy" ? ask : bid;
   const structural = opts.stop != null && Number.isFinite(opts.stop)
     ? (side === "buy" ? entry - opts.stop : opts.stop - entry)
@@ -509,6 +512,7 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
 
     // Time exit & small-profit exit for bot positions.
     if (isBotComment(p.comment)) {
+      if (ageMs < 60_000) continue;
       const timeUp = ageMs >= s.timeExitMinutes * 60_000;
       const c1 = candlesByBase.get(b);
       let stalledInProfit = false;
@@ -537,6 +541,8 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
     groups.set(key, arr);
   }
   for (const [key, legs] of groups) {
+    const youngest = Math.min(...legs.map((p) => now - Date.parse(p.openTime || "") || 0));
+    if (youngest < 60_000) continue;
     if (trailTried.get(key) && now - (trailTried.get(key) || 0) < 30_000) continue;
     const isSell = key.endsWith("sell");
     const net = legs.reduce((s, p) => s + (Number(p.profit) || 0) + (Number(p.swap) || 0) + (Number(p.commission) || 0), 0);
