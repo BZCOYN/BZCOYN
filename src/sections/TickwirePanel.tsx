@@ -52,11 +52,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [closingId, setClosingId] = useState<string | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const [accountMode, setAccountMode] = useState<"login" | "signup">("signup");
-  const [accountEmail, setAccountEmail] = useState("");
-  const [accountPassword, setAccountPassword] = useState("");
-  const [accountBusy, setAccountBusy] = useState(false);
-  const [accountMsg, setAccountMsg] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const pick = overrides.pick ?? (bot?.symbols?.length ? bot.symbols : initialPrefs.pick);
@@ -95,8 +90,8 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   };
 
   const floating = stats?.floatingProfit ?? null;
-  const profitColor = floating == null || floating === 0 ? "text-white" : floating > 0 ? "text-[#00F48E]" : "text-[#ff5d6d]";
-  const winRateColor = stats?.winRate == null ? "text-white" : stats.winRate >= 50 ? "text-[#00F48E]" : "text-[#ff5d6d]";
+  const profitColor = floating == null || floating === 0 ? "text-white" : floating > 0 ? "text-[#4da3ff]" : "text-[#ff5d6d]";
+  const winRateColor = stats?.winRate == null ? "text-white" : stats.winRate >= 50 ? "text-white" : "text-[#ff5d6d]";
   const closedTrades = stats?.closedToday ?? null;
 
   function togglePair(base: string) {
@@ -125,22 +120,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
     }
   }
 
-
-  async function submitAccount(e: React.FormEvent) {
-    e.preventDefault();
-    if (accountBusy) return;
-    setAccountBusy(true); setAccountMsg(null);
-    try {
-      const r = await apiFetch<{ ok: boolean; message?: string }>(accountMode === "signup" ? "/api/auth/signup" : "/api/auth/login", {
-        method: "POST", body: JSON.stringify({ email: accountEmail, password: accountPassword }), timeoutMs: 12_000,
-      });
-      setAccountMsg(accountMode === "signup" ? (r.message || "Account created. You can log in now.") : "Logged in.");
-      setAccountPassword("");
-      if (accountMode === "signup") setAccountMode("login");
-    } catch (err) {
-      setAccountMsg(err instanceof Error ? err.message : "Could not reach the account service.");
-    } finally { setAccountBusy(false); }
-  }
 
   async function toggleBot() {
     if (busyBot) return;
@@ -230,63 +209,50 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
 
   return (
     <div className="min-h-100dvh w-full">
-      <div className="mx-auto min-h-100dvh w-full max-w-[640px] border-[#00F48E]/10 px-2 pb-8 pt-4 sm:px-3 sm:pt-5">
+      <div className="mx-auto min-h-100dvh w-full max-w-[640px] border-white/10 px-2 pb-8 pt-4 sm:px-3 sm:pt-5">
         <header className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2.5">
+          <a href="/" className="flex items-center gap-2.5">
             <img src="/brand/bzcoyn-logo-transparent.svg" alt="BZCOYN" className="h-8 w-8 rounded-full object-contain" />
             <div className="leading-tight">
-              <p className="font-display text-sm font-bold tracking-wide text-white">BZCOYN <span className="text-[#00F48E]">AI</span></p>
-              <p className="font-mono-num text-[9px] uppercase tracking-[0.2em] text-[#6fa88b]">Intelligence in motion</p>
+              <p className="font-display text-sm font-bold tracking-wide text-white">BZCOYN <span className="text-white">AI</span></p>
+              <p className="font-mono-num text-[9px] uppercase tracking-[0.2em] text-[#8a8a8a]">Intelligence in motion</p>
             </div>
-          </div>
-          <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono-num text-[10px] ${!fresh ? "border-[#00F48E]/20 text-[#8fb3a0]" : syncing ? "border-[#00F48E]/30 text-[#7dffc2]" : "border-[#00F48E]/25 text-[#8fb3a0]"}`}>
-            <span className={`h-1.5 w-1.5 rounded-full ${!fresh || syncing ? "bg-[#00F48E] dot-live" : "bg-[#00F48E]"}`} />
+          </a>
+          <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono-num text-[10px] ${!fresh ? "border-white/20 text-[#9a9a9a]" : syncing ? "border-white/30 text-[#7dffc2]" : "border-white/25 text-[#9a9a9a]"}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${!fresh || syncing ? "bg-white dot-live" : "bg-white"}`} />
             {!fresh ? "Updating…" : dataError ? "Reconnecting" : "Synced"}
           </span>
         </header>
 
-
-        <section className="panel mt-3 rounded-3xl p-4">
-          <div className="grid grid-cols-2 gap-2">
-            <button type="button" onClick={() => { setAccountMode("signup"); setAccountMsg(null); }} className={`min-h-[40px] rounded-xl text-xs font-semibold ${accountMode === "signup" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>Sign up</button>
-            <button type="button" onClick={() => { setAccountMode("login"); setAccountMsg(null); }} className={`min-h-[40px] rounded-xl text-xs font-semibold ${accountMode === "login" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>Log in</button>
-          </div>
-          <form onSubmit={submitAccount} className="mt-3 space-y-2">
-            <input type="email" value={accountEmail} onChange={(e) => setAccountEmail(e.target.value)} required placeholder="Email" className="w-full rounded-xl border border-white/10 bg-black/50 px-3 py-3 text-sm text-white" />
-            <input type="password" value={accountPassword} onChange={(e) => setAccountPassword(e.target.value)} required minLength={6} placeholder="Password" className="w-full rounded-xl border border-white/10 bg-black/50 px-3 py-3 text-sm text-white" />
-            <button type="submit" disabled={accountBusy} className="btn-primary flex min-h-[46px] w-full items-center justify-center rounded-2xl text-sm font-bold">{accountBusy ? "Working…" : accountMode === "signup" ? "Create account" : "Log in"}</button>
-          </form>
-          {accountMsg && <p className="mt-2 text-xs text-[#8fb3a0]">{accountMsg}</p>}
-        </section>
 
         {/* Top three status cards */}
         <section className="mt-4 grid grid-cols-3 gap-2.5" aria-label="Desk status">
           <div className="panel rounded-2xl p-3">
             <div className="flex items-center justify-between">
               <p className="label-tech text-[9px]">AI agents</p>
-              <Cpu className="h-3.5 w-3.5 text-[#00F48E]" />
+              <Cpu className="h-3.5 w-3.5 text-white" />
             </div>
             <p className="font-display mt-2 text-xl font-bold text-white">4</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">In your team</p>
+            <p className="mt-0.5 text-[10px] text-[#9a9a9a]">In your team</p>
           </div>
           <div className="panel panel-green rounded-2xl p-3">
             <div className="flex items-center justify-between">
               <p className="label-tech text-[9px]">HF engine</p>
-              <Zap className="h-3.5 w-3.5 text-[#00F48E]" />
+              <Zap className="h-3.5 w-3.5 text-white" />
             </div>
-            <p className={`font-display mt-2 text-xl font-bold ${live ? "text-[#00F48E]" : "text-white"}`}>{live ? "Running" : "MT5"}</p>
-            <p className="mt-0.5 flex items-center gap-1 text-[10px] text-[#8fb3a0]">
-              <span className={`h-1.5 w-1.5 rounded-full ${broker?.connected ? "bg-[#00F48E]" : "bg-white/30"}`} />
+            <p className={`font-display mt-2 text-xl font-bold ${live ? "text-white" : "text-white"}`}>{live ? "Running" : "MT5"}</p>
+            <p className="mt-0.5 flex items-center gap-1 text-[10px] text-[#9a9a9a]">
+              <span className={`h-1.5 w-1.5 rounded-full ${broker?.connected ? "bg-white" : "bg-white/30"}`} />
               {broker?.connected == null ? "Checking" : broker.connected ? "Connected" : "Offline"}
             </p>
           </div>
           <div className="panel rounded-2xl p-3">
             <div className="flex items-center justify-between">
               <p className="label-tech text-[9px]">Access</p>
-              <ShieldCheck className="h-3.5 w-3.5 text-[#00F48E]" />
+              <ShieldCheck className="h-3.5 w-3.5 text-white" />
             </div>
-            <p className="font-display mt-2 text-xl font-bold text-[#00F48E]">Active</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Lifetime desk</p>
+            <p className="font-display mt-2 text-xl font-bold text-white">Active</p>
+            <p className="mt-0.5 text-[10px] text-[#9a9a9a]">Lifetime desk</p>
           </div>
         </section>
 
@@ -294,23 +260,23 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         <section className={`panel mt-3 rounded-3xl p-4 ${live ? "panel-green" : ""}`}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Zap className="h-4 w-4 text-[#00F48E]" />
+              <Zap className="h-4 w-4 text-white" />
               <h1 className="font-display text-[17px] font-bold tracking-wide text-white">HFT AI Bot</h1>
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => void resetDesk()} disabled={busyBot} className="rounded-full border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-[#8fb3a0] hover:border-[#00F48E]/40 hover:text-[#00F48E]">
+              <button type="button" onClick={() => void resetDesk()} disabled={busyBot} className="rounded-full border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-[#9a9a9a] hover:border-white/40 hover:text-white">
                 Reset
               </button>
-              <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${live ? "border-[#00F48E]/50 bg-[#00F48E]/[0.12] text-[#00F48E]" : "border-[#00F48E]/20 bg-white/[0.02] text-[#8fb3a0]"}`}>
-                <span className={`h-2 w-2 rounded-full ${live ? "bg-[#00F48E] dot-live" : "bg-[#6fa88b]"}`} />
+              <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${live ? "border-white/50 bg-white/[0.12] text-white" : "border-white/20 bg-white/[0.02] text-[#9a9a9a]"}`}>
+                <span className={`h-2 w-2 rounded-full ${live ? "bg-white dot-live" : "bg-[#6fa88b]"}`} />
                 {live ? "Live" : "Idle"}
               </span>
             </div>
           </div>
 
 
-          <div className="mt-3.5 rounded-2xl border border-[#00F48E]/15 bg-black/40 px-3 py-2.5">
-            <p className="truncate font-mono-num text-[10px] text-[#8fb3a0]">
+          <div className="mt-3.5 rounded-2xl border border-white/15 bg-black/40 px-3 py-2.5">
+            <p className="truncate font-mono-num text-[10px] text-[#9a9a9a]">
               {broker?.login ? `MT5 #${broker.login}` : "MT5 account"} · {broker?.server || "Linked server"}{broker?.isDemo ? " · Demo" : ""}
             </p>
             <div className="mt-1.5 grid grid-cols-[1fr_1fr_auto] items-center gap-3">
@@ -320,7 +286,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               </div>
               <div>
                 <p className="label-tech text-[9px]">Equity</p>
-                <p className="font-mono-num mt-0.5 text-sm font-bold text-[#00F48E]">{formatMoney(figures?.equity)}</p>
+                <p className="font-mono-num mt-0.5 text-sm font-bold text-white">{formatMoney(figures?.equity)}</p>
               </div>
               <button type="button" onClick={() => setConfirmDisconnect(true)} className="btn-danger flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold">
                 <LogOut className="h-3.5 w-3.5" /> Disconnect
@@ -336,29 +302,29 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                 type="button"
                 onClick={() => setHideNumbers((h) => !h)}
                 aria-label={hideNumbers ? "Show profit values" : "Hide profit values"}
-                className="-m-1 flex h-7 w-7 items-center justify-center rounded-lg text-[#8fb3a0] hover:text-[#00F48E]"
+                className="-m-1 flex h-7 w-7 items-center justify-center rounded-lg text-[#9a9a9a] hover:text-white"
               >
                 {hideNumbers ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
             </div>
             <p className={`font-mono-num mt-2 text-lg font-bold tracking-tight ${profitColor}`}>{formatMoney(floating, true)}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Open P&amp;L</p>
+            <p className="mt-0.5 text-[10px] text-[#9a9a9a]">Open P&amp;L</p>
           </div>
           <div className="panel rounded-2xl p-3">
             <p className="label-tech text-[9px]">Trades</p>
             <p className="font-mono-num mt-2 text-lg font-bold text-white">{closedTrades != null && stats?.dealsAvailable ? closedTrades : positions.length}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">{positions.length} open</p>
+            <p className="mt-0.5 text-[10px] text-[#9a9a9a]">{positions.length} open</p>
           </div>
           <div className="panel rounded-2xl p-3">
             <p className="label-tech text-[9px]">Win rate</p>
             <p className={`font-mono-num mt-2 text-lg font-bold ${winRateColor}`}>{stats?.winRate != null ? `${stats.winRate}%` : "—"}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Closed today</p>
+            <p className="mt-0.5 text-[10px] text-[#9a9a9a]">Closed today</p>
           </div>
           </div>
 
           <div className="mt-4 flex items-center justify-between text-[11px]">
-            <span className="text-[#8fb3a0]">Trading pairs</span>
-            {live && <span className="text-[10px] text-[#6fa88b]">Stop robot to change pairs</span>}
+            <span className="text-[#9a9a9a]">Trading pairs</span>
+            {live && <span className="text-[10px] text-[#8a8a8a]">Stop robot to change pairs</span>}
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
             {PAIRS.map((base) => {
@@ -370,13 +336,13 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                   disabled={live}
                   aria-pressed={on}
                   onClick={() => togglePair(base)}
-                  className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors ${on ? "border-[#00F48E]/55 bg-[#00F48E]/[0.12] text-white" : "border-white/10 bg-black/50 text-[#7d988a]"}`}
+                  className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors ${on ? "border-white/55 bg-white/[0.12] text-white" : "border-white/10 bg-black/50 text-[#8a8a8a]"}`}
                 >
                   <span className="flex items-center gap-2">
                     <img src={pairLogo(base)} alt="" className="h-5 w-5 rounded-full object-contain" />
                     {base}
                   </span>
-                  <span className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9px] ${on ? "border-[#00F48E] bg-[#00F48E] text-black" : "border-white/20"}`}>{on ? "✓" : ""}</span>
+                  <span className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9px] ${on ? "border-white bg-white text-black" : "border-white/20"}`}>{on ? "✓" : ""}</span>
                 </button>
               );
             })}
@@ -388,7 +354,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             type="button"
             onClick={() => void toggleBot()}
             disabled={busyBot || (!live && pick.length === 0)}
-            className={`mt-3 flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold ${live ? "btn-ghost !border-[#00F48E]/40 !bg-[#00F48E]/10 !text-[#00F48E]" : "btn-primary"}`}
+            className={`mt-3 flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold ${live ? "btn-ghost !border-white/40 !bg-white/10 !text-white" : "btn-primary"}`}
           >
             {busyBot ? <><span className="spinner" /> {live ? "Stopping…" : "Starting engine…"}</> : live ? <><Square className="h-4 w-4" /> Stop robot</> : <><Play className="h-4 w-4 fill-current" /> Start robot</>}
           </button>
@@ -398,14 +364,14 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         <section className="panel mt-3 rounded-3xl p-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display flex items-center gap-2 text-sm font-semibold text-white">
-              <Target className="h-4 w-4 text-[#00F48E]" /> Daily target
+              <Target className="h-4 w-4 text-white" /> Daily target
             </h2>
-            <span className="font-mono-num text-xs text-[#8fb3a0]">
+            <span className="font-mono-num text-xs text-[#9a9a9a]">
               {hideNumbers ? "••••" : `${formatMoney(Math.max(0, floating ?? 0))} / ${targetNum > 0 ? formatMoney(targetNum) : "off"}`}
             </span>
           </div>
-          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[#00F48E]/10" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} aria-label="Profit target progress">
-            <div className="h-full rounded-full bg-[#00F48E] transition-[width] duration-300" style={{ width: `${progress}%` }} />
+          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} aria-label="Profit target progress">
+            <div className="h-full rounded-full bg-white transition-[width] duration-300" style={{ width: `${progress}%` }} />
           </div>
           <div className="mt-3 flex gap-2">
             <input
@@ -425,7 +391,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               {busyTarget ? "Saving…" : targetDirty ? "Save" : "Saved"}
             </button>
           </div>
-          <p className={`mt-2 text-[11px] leading-relaxed ${bot?.targetHit ? "font-semibold text-[#00F48E]" : "text-[#8fb3a0]"}`}>
+          <p className={`mt-2 text-[11px] leading-relaxed ${bot?.targetHit ? "font-semibold text-white" : "text-[#9a9a9a]"}`}>
             {bot?.targetHit
               ? "Target reached — robot stopped automatically. Set a new target and press Start to go again."
               : `Robot stops when floating or today's net profit (${currency}) reaches your target. Today's net: ${stats?.todayNetProfit != null ? formatMoney(stats.todayNetProfit, true) : "—"}.`}
@@ -436,36 +402,36 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         <section className="panel mt-3 rounded-3xl p-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-base font-semibold text-white">Live trades</h2>
-            <span className="rounded-full border border-[#00F48E]/25 bg-[#00F48E]/10 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-[#00F48E]">{positions.length}</span>
+            <span className="rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-white">{positions.length}</span>
           </div>
 
           {!positions.length && (
-            <div className="mt-3 rounded-2xl border border-dashed border-[#00F48E]/20 bg-[#00F48E]/[0.03] px-3.5 py-4 text-center">
+            <div className="mt-3 rounded-2xl border border-dashed border-white/20 bg-white/[0.03] px-3.5 py-4 text-center">
               <p className="text-xs leading-relaxed text-[#a8cbb8]">
                 {live
                   ? "Robot is live and looking for entries. Filled positions appear here straight from MT5."
                   : "No open trades. Press Start robot — analysis begins immediately."}
               </p>
-              {live && lastSkip && <p className="mt-2 rounded-lg bg-black/50 px-2.5 py-2 text-left text-[11px] leading-relaxed text-[#8fb3a0]">Latest note: {lastSkip.text}</p>}
+              {live && lastSkip && <p className="mt-2 rounded-lg bg-black/50 px-2.5 py-2 text-left text-[11px] leading-relaxed text-[#9a9a9a]">Latest note: {lastSkip.text}</p>}
             </div>
           )}
 
           <div className="mt-2 max-h-[340px] space-y-1.5 overflow-y-auto pr-1">
             {positions.map((p: DeskPosition) => {
               const sell = p.side === "sell";
-              const pnlCls = p.netProfit > 0 ? "text-[#00F48E]" : p.netProfit < 0 ? "text-[#ff5d6d]" : "text-white";
+              const pnlCls = p.netProfit > 0 ? "text-[#4da3ff]" : p.netProfit < 0 ? "text-[#ff5d6d]" : "text-white";
               return (
-                <div key={p.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-2xl border border-[#00F48E]/10 bg-black/55 px-3 py-2">
+                <div key={p.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-2xl border border-white/10 bg-black/55 px-3 py-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <img src={pairLogo(p.base || p.symbol)} alt="" className="h-7 w-7 shrink-0 rounded-full object-contain" />
                     <div className="min-w-0 leading-tight">
                       <p className="font-mono-num truncate text-xs font-bold text-white">{p.base || p.symbol}</p>
-                      <p className="font-mono-num text-[10px] text-[#6fa88b]">{p.volume} lot</p>
+                      <p className="font-mono-num text-[10px] text-[#8a8a8a]">{p.volume} lot</p>
                     </div>
                   </div>
                   <div className="text-right leading-tight">
-                    <p className={`font-mono-num text-xs font-bold tracking-wide ${sell ? "text-[#ff5d6d]" : "text-[#00F48E]"}`}>{sell ? "SELL" : "BUY"}</p>
-                    <p className="mt-0.5 flex items-center justify-end gap-1 text-[10px] font-medium text-[#00F48E]/85"><span className="h-1 w-1 rounded-full bg-[#00F48E]" />Trading</p>
+                    <p className={`font-mono-num text-xs font-bold tracking-wide ${sell ? "text-[#ff5d6d]" : "text-[#4da3ff]"}`}>{sell ? "SELL" : "BUY"}</p>
+                    <p className="mt-0.5 flex items-center justify-end gap-1 text-[10px] font-medium text-white/85"><span className="h-1 w-1 rounded-full bg-white" />Trading</p>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className={`font-mono-num min-w-[58px] text-right text-xs font-bold ${pnlCls}`}>{hideNumbers ? "••••" : formatMoney(p.netProfit, true)}</span>
@@ -475,7 +441,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                       disabled={closingId !== null}
                       aria-label={`Close ${p.side.toUpperCase()} ${p.symbol}`}
                       title={`Close ${p.volume} ${p.symbol} (SL ${p.stopLoss ?? "—"} · TP ${p.takeProfit ?? "—"})`}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#00F48E]/15 bg-[#00F48E]/5 text-[#8fb3a0] transition-colors hover:border-[#ff4d5e]/40 hover:bg-[#ff4d5e]/10 hover:text-[#ff8b96] disabled:opacity-40"
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/5 text-[#9a9a9a] transition-colors hover:border-[#ff4d5e]/40 hover:bg-[#ff4d5e]/10 hover:text-[#ff8b96] disabled:opacity-40"
                     >
                       {closingId === p.id ? <span className="spinner !border-t-[#00F48E]" /> : <X className="h-4 w-4" />}
                     </button>
@@ -489,17 +455,17 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         {/* Activity log with clear skip reasons */}
         <section className="panel mt-3 rounded-3xl p-4">
           <button type="button" onClick={() => setLogsOpen((o) => !o)} aria-expanded={logsOpen} className="flex min-h-[32px] w-full items-center justify-between text-left">
-            <span className="font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#8fb3a0]">Bot activity ({logs.length})</span>
-            <span className="flex items-center gap-1 text-[11px] text-[#00F48E]">{logsOpen ? "Show less" : "Show all"} {logsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</span>
+            <span className="font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#9a9a9a]">Bot activity ({logs.length})</span>
+            <span className="flex items-center gap-1 text-[11px] text-white">{logsOpen ? "Show less" : "Show all"} {logsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</span>
           </button>
           {shownLogs.length === 0 ? (
-            <p className="mt-2 text-xs text-[#6fa88b]">Press Start to see live engine decisions and skip reasons here.</p>
+            <p className="mt-2 text-xs text-[#8a8a8a]">Press Start to see live engine decisions and skip reasons here.</p>
           ) : (
             <ul className="mt-2.5 max-h-[260px] space-y-1.5 overflow-y-auto pr-1">
               {shownLogs.map((l, i) => (
                 <li key={`${l.at}-${i}`} className="flex gap-2.5 rounded-lg bg-black/40 px-2.5 py-2 text-[11px] leading-snug">
                   <span className="font-mono-num shrink-0 text-[10px] text-[#5d806e]">{new Date(l.at).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
-                  <span className={l.kind === "error" ? "text-[#ff9aa4]" : l.kind === "trade" ? "text-[#00F48E]" : l.kind === "skip" ? "text-[#b9d9c7]" : "text-[#8fb3a0]"}>{l.text}</span>
+                  <span className={l.kind === "error" ? "text-[#ff9aa4]" : l.kind === "trade" ? "text-white" : l.kind === "skip" ? "text-[#b9d9c7]" : "text-[#9a9a9a]"}>{l.text}</span>
                 </li>
               ))}
             </ul>
@@ -507,9 +473,9 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         </section>
 
         {(actionErr || dataError) && (
-          <div role="status" className="mt-3 flex items-start justify-between gap-3 rounded-2xl border border-[#00F48E]/25 bg-[#00F48E]/[0.08] px-3.5 py-3 text-xs leading-relaxed text-[#b9d9c7]">
+          <div role="status" className="mt-3 flex items-start justify-between gap-3 rounded-2xl border border-white/25 bg-white/[0.08] px-3.5 py-3 text-xs leading-relaxed text-[#b9d9c7]">
             <span>{actionErr || `Live sync paused: ${dataError}`}</span>
-            {actionErr && <button type="button" onClick={() => setActionErr(null)} className="text-[#00F48E] underline">Dismiss</button>}
+            {actionErr && <button type="button" onClick={() => setActionErr(null)} className="text-white underline">Dismiss</button>}
           </div>
         )}
       </div>
@@ -517,9 +483,9 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       {confirmDisconnect && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget && !disconnecting) setConfirmDisconnect(false); }}>
           <div role="dialog" aria-modal="true" aria-label="Disconnect this device" className="panel panel-green w-full max-w-sm rounded-3xl p-5">
-            <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#00F48E]/25 bg-[#00F48E]/10 text-[#00F48E]"><Lock className="h-5 w-5" /></span>
+            <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-white/25 bg-white/10 text-white"><Lock className="h-5 w-5" /></span>
             <h3 className="font-display mt-4 text-lg font-semibold text-white">Disconnect this device?</h3>
-            <p className="mt-2 text-xs leading-relaxed text-[#8fb3a0]">
+            <p className="mt-2 text-xs leading-relaxed text-[#9a9a9a]">
               The robot will stop opening new trades and this device will lock back to the access-code screen. Open trades stay protected at MT5 by their stop losses.
             </p>
             <div className="mt-5 grid grid-cols-2 gap-2.5">
