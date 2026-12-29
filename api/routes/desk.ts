@@ -9,7 +9,7 @@ import { baseOfBrokerSymbol, tickwireConfig } from "../bzcoyn/tickwire";
 import {
   closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
 } from "../bzcoyn/tickwireTrading";
-import { publicBot, startBot, stopBot, updateBotTarget } from "../bzcoyn/tickwireBot";
+import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSessionStart } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
 import type { TickwireBase } from "../bzcoyn/tickwire";
 
@@ -113,7 +113,11 @@ async function buildSnapshot() {
 
   const floatingNet = positions.reduce((s, p) => s + p.netProfit, 0);
 
-  const deals = dealsR.status === "fulfilled" ? dealsR.value : null;
+  const sessionStart = await getSessionStart().catch(() => null);
+  const rawDeals = dealsR.status === "fulfilled" ? dealsR.value : null;
+  const deals = rawDeals && sessionStart
+    ? rawDeals.filter((d) => !d.time || Date.parse(d.time) >= Date.parse(sessionStart))
+    : rawDeals;
   let realizedToday: number | null = null;
   let closedToday: number | null = null;
   let winRate: number | null = null;
@@ -197,6 +201,12 @@ route.post("/bot/stop", async (c) => {
   await stopBot(typeof b.reason === "string" && b.reason.trim() ? b.reason.trim().slice(0, 140) : undefined);
   invalidateCache("desk:");
   return c.json(publicBot());
+});
+
+route.post("/bot/reset", async (c) => {
+  const r = await resetSession();
+  invalidateCache("desk:snapshot");
+  return c.json(r);
 });
 
 route.post("/bot/target", async (c) => {

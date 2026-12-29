@@ -112,6 +112,21 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
     });
   }
 
+  
+  async function resetDesk() {
+    if (!window.confirm("Reset this session? Open trades stay open. Trades, P&L and win rate start fresh from now.")) return;
+    setBusyBot(true);
+    setActionErr(null);
+    try {
+      await apiFetch("/api/desk/bot/reset", { method: "POST", body: "{}" });
+      await onRefresh();
+    } catch (e) {
+      setActionErr(e instanceof Error ? e.message : "Reset failed");
+    } finally {
+      setBusyBot(false);
+    }
+  }
+
   async function toggleBot() {
     if (busyBot) return;
     setActionErr(null);
@@ -253,10 +268,15 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               <Zap className="h-4 w-4 text-[#00F48E]" />
               <h1 className="font-display text-[17px] font-bold tracking-wide text-white">HF AI Bot</h1>
             </div>
-            <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${live ? "border-[#00F48E]/50 bg-[#00F48E]/[0.12] text-[#00F48E]" : "border-[#00F48E]/20 bg-white/[0.02] text-[#8fb3a0]"}`}>
-              <span className={`h-2 w-2 rounded-full ${live ? "bg-[#00F48E] dot-live" : "bg-[#6fa88b]"}`} />
-              {live ? "Live" : "Idle"}
-            </span>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => void resetDesk()} disabled={busyBot} className="rounded-full border border-white/15 px-2.5 py-1 text-[11px] font-semibold text-[#8fb3a0] hover:border-[#00F48E]/40 hover:text-[#00F48E]">
+                Reset
+              </button>
+              <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${live ? "border-[#00F48E]/50 bg-[#00F48E]/[0.12] text-[#00F48E]" : "border-[#00F48E]/20 bg-white/[0.02] text-[#8fb3a0]"}`}>
+                <span className={`h-2 w-2 rounded-full ${live ? "bg-[#00F48E] dot-live" : "bg-[#6fa88b]"}`} />
+                {live ? "Live" : "Idle"}
+              </span>
+            </div>
           </div>
 
           <div className="mt-3.5 flex flex-wrap gap-2" aria-label="AI models">

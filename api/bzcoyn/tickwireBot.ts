@@ -405,24 +405,40 @@ async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<
           continue;
         }
       }
-      // Breakeven / profit-lock stop move once per 5-min bucket (only tightens SL, never loosens).
+      // Money-based trail (account currency). Protect profit instead of giving it back.
+      // Stages (ZAR / account currency on the open P&L of this trade):
+      //   >= 5  : tighten so remaining loss is about half the original risk
+      //   >= 10 : move to near breakeven
+      //   >= 20 : lock about 25% of the open profit
+      //   >= 25 : lock about 60% of the open profit
+      // TP is also pulled closer once the trade is clearly in profit.
       const lastMove = trailTried.get(p.id) ?? 0;
-      if (ageMs >= 60_000 && hasSl && now - lastMove >= 5 * 60_000) {
-        const c1 = candlesByBase.get(b);
-        const atr = c1 ? atrSeries(c1, 14).at(-1) : undefined;
-        if (c1 && atr && Number.isFinite(atr)) {
-          const lastClose = c1[c1.length - 1].close;
-          const buyLock = !isSell && lastClose >= p.openPrice + 0.9 * atr && (p.stopLoss || 0) < p.openPrice;
-          const sellLock = isSell && lastClose <= p.openPrice - 0.9 * atr && (p.stopLoss || 0) > p.openPrice;
-          if (buyLock || sellLock) {
-            trailTried.set(p.id, now);
-            const spec = await getSpecCached(p.symbol).catch(() => null);
-            if (spec) {
-              const newSl = Number(((isSell ? p.openPrice - 0.1 * atr : p.openPrice + 0.1 * atr)).toFixed(spec.digits));
-              void modifyTickwirePosition(p.id, newSl, p.takeProfit ?? null, `bot-trail-${p.id}-${Math.floor(now / 300_000)}`).catch(() => undefined);
+      if (ageMs >= 20_000 && hasSl && now - lastMove >= 30_000) {
+        try {
+          const [spec, price] = await Promise.all([getSpecCached(p.symbol), tw.price(id, p.symbol, 4_000)]);
+          const entry = p.openPrice;
+          const current = isSell ? price.bid : price.ask;
+          const move = isSell ? entry - current : current - entry;
+          if (move > 0 && net >= 5) {
+            const lockFrac = net >= 25 ? 0.6 : net >= 20 ? 0.25 : net >= 10 ? 0.05 : 0;
+            const rawSl = isSell ? entry - lockFrac * move : entry + lockFrac * move;
+            const minDist = Math.max(spec.point * 5, (spec.stopsLevel || 0) * spec.point, (price.ask - price.bid) * 1.2);
+            const tightened = isSell ? Math.min(rawSl, current + minDist) : Math.max(rawSl, current - minDist);
+            const better = isSell ? tightened < (p.stopLoss || Infinity) : tightened > (p.stopLoss || 0);
+            let newTp: number | null = p.takeProfit ?? null;
+            if (net >= 15 && p.takeProfit) {
+              const closer = isSell ? Math.max(p.takeProfit, current - move * 0.35) : Math.min(p.takeProfit, current + move * 0.35);
+              const tpOk = isSell ? closer < current : closer > current;
+              if (tpOk) newTp = Number(closer.toFixed(spec.digits));
+            }
+            if (better || (newTp != null && newTp !== p.takeProfit)) {
+              trailTried.set(p.id, now);
+              const newSl = Number(tightened.toFixed(spec.digits));
+              const r = await modifyTickwirePosition(p.id, newSl, newTp, `bot-trail-${p.id}-${Math.floor(now / 30_000)}`);
+              if (r.ok) addLog({ kind: "trade", symbol: p.symbol, text: `Trail on ${isSell ? "SELL" : "BUY"}: SL moved to lock ~${Math.round(lockFrac * 100)}% of +${net.toFixed(2)}.` });
             }
           }
-        }
+        } catch { /* next tick */ }
       }
     }
   }
@@ -582,4 +598,23 @@ export function startTickwireBotLoop() {
   }).catch(() => undefined);
   const t = setInterval(() => void tick(), TICK_MS);
   t.unref?.();
+}
+
+
+/** Fresh session: stats and log start from now. Open MT5 trades are not closed. */
+export async function resetSession() {
+  const at = new Date().toISOString();
+  bot.log = [];
+  bot.baselineEquity = null;
+  bot.targetHit = false;
+  bot.lastSkipNote = {};
+  bot.attempts = {};
+  await setKv("tw_session_start", at).catch(() => undefined);
+  addLog({ kind: "info", text: "Session reset. Trades, P&L and win rate start fresh from now." });
+  await setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: bot.useAi, startedAt: bot.startedAt, target: bot.target }).catch(() => undefined);
+  return { ok: true as const, sessionStartedAt: at };
+}
+
+export async function getSessionStart(): Promise<string | null> {
+  return getKv<string>("tw_session_start").catch(() => null);
 }
