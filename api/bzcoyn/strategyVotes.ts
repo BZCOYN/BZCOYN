@@ -1,7 +1,7 @@
 import type { Candle } from "./indicators";
 
 export type Side = "buy" | "sell";
-export type Vote = { name: string; side: Side };
+export type Vote = { name: string; side: Side | null };
 
 function last(c: Candle[]): Candle { return c[c.length - 1]; }
 function range(c: Candle[]): { hi: number; lo: number; mid: number } {
@@ -64,39 +64,39 @@ export function allVotes(c1: Candle[], c5: Candle[], htf: Candle[]): Vote[] {
   const exec = c5.length >= 12 ? c5 : c1;
   const frame = htf.length >= 16 ? htf : exec;
   const out: Vote[] = [];
-  const add = (name: string, side: Side | null) => { if (side) out.push({ name, side }); };
+  const add = (name: string, side: Side | null) => { out.push({ name, side }); };
 
-  const trend = structure(frame) || structure(exec) || structure(c1);
-  const sweep = swept(c1) || swept(exec);
-  const brk = broke(exec) || broke(frame) || broke(c1);
+  const trend = structure(frame);
+  const sweep = swept(c1);
+  const brk = broke(exec);
   add("Eagle Way", trend);
-  add("Break and Retest", brk || trend);
-  add("Supply Demand flip", brk || trend);
-  add("Understanding Liquidity", sweep || trend);
-  add("AMD", sweep || trend);
-  add("SMC premium discount", inDiscount(frame) ? "buy" : "sell");
-  add("Market Structure", structure(frame) || trend);
-  add("Market Structure Basic", structure(exec) || trend);
-  add("Momentum", structure(c1) || trend);
-  add("Order Blocks", sweep || trend);
-  add("Smart Money Concept", trend);
-  add("Smart money entry types", sweep || brk || trend);
-  add("ICT structure", structure(frame) || trend);
-  add("ICT Snipers", sweep || trend);
-  add("Liquidity Trader Zed", sweep || trend);
-  add("Marco Trades liquidity", swept(c5.length ? c5 : c1) || trend);
-  add("Fibo AMD", retrace(frame, 0.5, 0.62) || trend);
-  add("Alchemist MSNR", brk || trend);
-  add("Trendline break", brk || trend);
-  add("Candle range", broke(c1) || trend);
-  add("Measured move", structure(exec) || trend);
-  add("OTE Trader Mayne", retrace(frame, 0.62, 0.79) || trend);
-  add("SMT divergence", trend);
-  add("Nasdaq ICT order flow", structure(frame) || trend);
-  add("Nasdaq open failure", structure(c1) || trend);
+  add("Break and Retest", brk);
+  add("Supply Demand flip", brk);
+  add("Understanding Liquidity", sweep);
+  add("AMD", sweep);
+  add("SMC premium discount", inDiscount(frame) ? "buy" : inPremium(frame) ? "sell" : null);
+  add("Market Structure", structure(frame));
+  add("Market Structure Basic", structure(exec));
+  add("Momentum", structure(c1));
+  add("Order Blocks", sweep);
+  add("Smart Money Concept", trend && (inDiscount(frame) || inPremium(frame)) ? trend : null);
+  add("Smart money entry types", sweep || brk);
+  add("ICT structure", structure(frame));
+  add("ICT Snipers", sweep);
+  add("Liquidity Trader Zed", sweep);
+  add("Marco Trades liquidity", swept(c5.length ? c5 : c1));
+  add("Fibo AMD", retrace(frame, 0.5, 0.62));
+  add("Alchemist MSNR", brk);
+  add("Trendline break", brk);
+  add("Candle range", broke(c1));
+  add("Measured move", structure(exec));
+  add("OTE Trader Mayne", retrace(frame, 0.62, 0.79));
+  add("SMT divergence", null);
+  add("Nasdaq ICT order flow", structure(frame));
+  add("Nasdaq open failure", null);
   add("Vertex playbook", trend);
-  add("WWA", structure(c1) || trend);
-  add("Vertex story", structure(exec) || trend);
+  add("WWA", structure(c1));
+  add("Vertex story", structure(exec));
 
   return out;
 }
@@ -110,8 +110,9 @@ export function smtSide(a: Candle[], b: Candle[]): Side | null {
 }
 
 export function voteLine(votes: Vote[]): string {
-  const up = votes.filter((v) => v.side === "buy").length;
-  const down = votes.filter((v) => v.side === "sell").length;
-  const names = votes.map((v) => `${v.name} ${v.side === "buy" ? "up" : "down"}`).join(", ");
-  return `${up} up, ${down} down of ${votes.length} · ${names}`;
+  const up = votes.filter((v) => v.side === "buy");
+  const down = votes.filter((v) => v.side === "sell");
+  const quiet = votes.filter((v) => v.side === null);
+  const label = (v: Vote) => `${v.name} ${v.side === "buy" ? "up" : v.side === "sell" ? "down" : "no read"}`;
+  return `${up.length} up, ${down.length} down, ${quiet.length} no read of ${votes.length} · ${votes.map(label).join(", ")}`;
 }

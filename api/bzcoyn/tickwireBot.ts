@@ -399,6 +399,7 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
   const votes = allVotes(c1, c5, frame);
   const buys = votes.filter((v) => v.side === "buy");
   const sells = votes.filter((v) => v.side === "sell");
+  const quiet = votes.filter((v) => !v.side);
   const bias = htfBias(frame);
   let side: "buy" | "sell" | null = null;
   if (buys.length > sells.length && buys.length >= 8 && (bias === null || bias === "buy")) side = "buy";
@@ -413,7 +414,7 @@ export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): Se
     atr: entry.atr || 0,
     ema20: entry.ema20 || last.close,
     stop: entry.stop,
-    reason: `${entry.reason} | ${buys.length} up, ${sells.length} down of ${votes.length} | ${agreed}`,
+    reason: `${entry.reason} | ${buys.length} up, ${sells.length} down, ${quiet.length} no read of ${votes.length} | ${agreed}`,
   };
 }
 
