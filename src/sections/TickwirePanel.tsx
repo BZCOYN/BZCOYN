@@ -12,6 +12,8 @@ const MODELS = [
 ] as const;
 
 const PAIRS = ["XAUUSD", "BTCUSD", "US100", "US30", "US500"] as const;
+const CORE = ["XAUUSD", "BTCUSD"] as const;
+const INDEXES = ["US100", "US30", "US500"] as const;
 const PREFS_KEY = "bzcoyn_desk_prefs_v1";
 
 type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean };
@@ -408,7 +410,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           </p>
         </section>
 
-        {/* Market scan: ALWAYS both pairs with proper marks */}
+        {/* Market scan: gold and bitcoin. Indexes sit under bot activity. */}
         <section className="panel panel-green mt-3 rounded-3xl p-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display flex items-center gap-2 text-base font-semibold text-white">
@@ -419,7 +421,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </span>
           </div>
           <div className="mt-3 space-y-2.5">
-            {PAIRS.map((base) => {
+            {CORE.map((base) => {
               const m = marketByBase.get(base);
               const q = m?.quote || null;
               const selected = (bot ? bot.symbols.includes(base) : pick.includes(base));
@@ -461,7 +463,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>{live ? "Live" : "Idle"}</span>
           </div>
           <div className="mt-2 space-y-1.5">
-            {(bot?.symbols?.length ? bot.symbols : pick).map((base) => {
+            {CORE.map((base) => {
               const line = bot?.status?.[base] || (live ? "Scanning" : "Idle");
               const sell = /sell/i.test(line);
               const buy = /buy/i.test(line);
@@ -529,7 +531,24 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         </section>
 
         {/* Activity log with clear skip reasons */}
+        
         <section className="panel mt-3 rounded-3xl p-4">
+          <h2 className="font-display text-base font-semibold text-white">Indexes</h2>
+          <div className="mt-2 space-y-1.5">
+            {INDEXES.map((base) => {
+              const m = marketByBase.get(base);
+              const q = m?.quote || null;
+              return (
+                <div key={base} className="flex items-center justify-between rounded-xl border border-white/10 bg-black/40 px-3 py-2">
+                  <span className="font-mono-num text-[11px] font-bold text-white">{base}</span>
+                  <span className="font-mono-num text-[11px] text-[#8fb3a0]">{q ? `${q.bid} / ${q.ask}` : "Quote loading"}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+<section className="panel mt-3 rounded-3xl p-4">
           <button type="button" onClick={() => setLogsOpen((o) => !o)} aria-expanded={logsOpen} className="flex min-h-[32px] w-full items-center justify-between text-left">
             <span className="font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#8fb3a0]">Bot activity ({logs.length})</span>
             <span className="flex items-center gap-1 text-[11px] text-[#00F48E]">{logsOpen ? "Show less" : "Show all"} {logsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</span>

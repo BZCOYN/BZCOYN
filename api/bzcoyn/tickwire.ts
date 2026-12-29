@@ -156,14 +156,14 @@ export function resolveBrokerSymbol(base: string, brokerSymbols: string[]): stri
   const b = base.toUpperCase();
   if (!(TICKWIRE_ALLOWED_BASES as readonly string[]).includes(b)) return null;
   if (brokerSymbols.includes(b)) return b;
-  const cand = brokerSymbols.filter((s) => s.toUpperCase().startsWith(b) && /^[a-z.#_+-]{1,3}$/i.test(s.slice(b.length)));
+  const cand = brokerSymbols.filter((s) => s.toUpperCase().startsWith(b) && /^[a-z.#_+-]{1,6}$/i.test(s.slice(b.length)));
   return cand.sort((x, y) => x.length - y.length)[0] || null;
 }
 
 /** The allowed base for a broker symbol name, or null if it is not XAUUSD/BTCUSD. */
 export function baseOfBrokerSymbol(symbol: string): TickwireBase | null {
   const u = symbol.toUpperCase();
-  for (const b of TICKWIRE_ALLOWED_BASES) if (u === b || (u.startsWith(b) && /^[A-Z.#_+-]{1,3}$/.test(u.slice(b.length)))) return b;
+  for (const b of TICKWIRE_ALLOWED_BASES) if (u === b || (u.startsWith(b) && /^[A-Z.#_+-]{1,6}$/.test(u.slice(b.length)))) return b;
   return null;
 }
 
