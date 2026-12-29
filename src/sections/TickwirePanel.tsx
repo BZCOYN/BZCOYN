@@ -1,192 +1,557 @@
-import { useCallback, useEffect, useState } from "react";
-import { Activity, LogOut, Play, ShieldCheck, Square, Target } from "lucide-react";
-import { apiFetch, fmtNum, fmtSigned, pnlColor } from "@/lib/api";
-import { BrandLogo } from "@/components/BrandBits";
+import { useEffect, useRef, useState } from "react";
+import { Activity, ChevronDown, ChevronUp, Cpu, Eye, EyeOff, Lock, LogOut, Play, ShieldCheck, Square, Target, X, Zap } from "lucide-react";
+import { apiFetch, fmtNum } from "@/lib/api";
+import type { DeskBot, DeskMarket, DeskPosition, DeskSnapshot } from "@/lib/deskTypes";
 
-export interface TickwireHealth {
-  api: { ok: boolean; error?: string };
-  account?: { state: string | null; connectionStatus: string | null; health: string | null; connected: boolean | null; isDemo: boolean | null; loginMatches: boolean | null; serverMatches: boolean | null; tradeAllowed: boolean | null; verified: boolean; problems: string[] };
-  brokerSymbols?: Record<string, string | null>;
-  symbolsAllowed: string[];
-  ai?: { primary: { provider: string; modelId: string; label: string } | null; reviewer: { provider: string; modelId: string; label: string } | null; source: string; openRouterKeySet: boolean } | null;
-}
-interface Quote { base: string; symbol: string | null; quote: { bid: string; ask: string; spread: number | null; digits: number | null; stale: boolean } | null; error?: string }
-interface Position { id: string; type: string; symbol: string; openPrice: number; currentPrice?: number | null; volume: number; profit: number; stopLoss?: number | null; takeProfit?: number | null }
-interface Figures { currency: string; balance: number; equity: number; freeMargin: number; leverage: number }
-interface BotState { running: boolean; symbols: string[]; useAi: boolean; startedAt: string | null; lastTickAt: string | null; status: Record<string, string>; log: { at: string; symbol?: string; text: string; kind: string }[]; target?: number; targetHit?: boolean }
-
-const key = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
-
-export function useTickwireHealth() {
-  const [h, setH] = useState<TickwireHealth | null>(null);
-  const load = useCallback(() => apiFetch<TickwireHealth>("/api/tickwire/health").then(setH).catch(() => setH(null)), []);
-  useEffect(() => { void load(); }, [load]);
-  return { health: h, reload: load };
-}
 
 const MODELS = [
-  { id: "chatgpt", name: "ChatGPT", src: "/brand/chatgpt.svg", bg: "bg-emerald-500/20" },
-  { id: "grok", name: "Grok", src: "/brand/grok-x.svg", bg: "bg-black" },
-  { id: "claude", name: "Claude", src: "/brand/claude-spark.svg", bg: "bg-orange-500/15" },
-  { id: "gemini", name: "Gemini", src: "/brand/gemini-sparkle.svg", bg: "bg-sky-500/15" },
-];
+  { id: "chatgpt", name: "ChatGPT", src: "/brand/chatgpt.svg", role: "Technical structure & breakouts" },
+  { id: "grok", name: "Grok", src: "/brand/grok-x.svg", role: "Real-time structure & momentum" },
+  { id: "claude", name: "Claude", src: "/brand/claude-spark.svg", role: "Risk analysis & trade filtering" },
+  { id: "gemini", name: "Gemini", src: "/brand/gemini-sparkle.svg", role: "Fast market reads" },
+] as const;
 
-function symbolSrc(symbol: string) {
-  const u = symbol.toUpperCase();
-  if (u.includes("BTC")) return { src: "/brand/btc.svg", label: "BTC" };
-  if (u.includes("XAU") || u.includes("GOLD")) return { src: "/brand/xau.svg", label: "XAU" };
-  return { src: "/brand/btc.svg", label: u.slice(0, 3) };
+const PAIRS = ["XAUUSD", "BTCUSD"] as const;
+const PREFS_KEY = "bzcoyn_desk_prefs_v1";
+
+type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean };
+function loadPrefs(): Prefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<Prefs>;
+      const pick = Array.isArray(p.pick) ? p.pick.filter((x) => x === "XAUUSD" || x === "BTCUSD") : ["XAUUSD", "BTCUSD"];
+      return { pick: pick.length ? pick : ["XAUUSD", "BTCUSD"], useAi: Boolean(p.useAi), target: typeof p.target === "string" ? p.target : "100", hideNumbers: Boolean(p.hideNumbers) };
+    }
+  } catch { /* ignore */ }
+  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "100", hideNumbers: false };
 }
 
-export default function TickwirePanel({ health, onUseFxapis }: { health: TickwireHealth; onUseFxapis: () => void }) {
-  const a = health.account;
-  const [admin, setAdmin] = useState<boolean | null>(null);
-  const [code, setCode] = useState(""), [err, setErr] = useState<string | null>(null), [busy, setBusy] = useState(false);
-  const [quotes, setQuotes] = useState<Quote[]>([]), [positions, setPositions] = useState<Position[]>([]), [fig, setFig] = useState<Figures | null>(null);
-  const [botS, setBotS] = useState<BotState | null>(null), [pick, setPick] = useState<string[]>(["XAUUSD", "BTCUSD"]), [useAi, setUseAi] = useState(false), [botBusy, setBotBusy] = useState(false);
-  const [target, setTarget] = useState(() => { try { return localStorage.getItem("bzcoyn_target") || "100"; } catch { return "100"; } });
+function pairLogo(base: string): string {
+  return base.toUpperCase().includes("BTC") ? "/brand/btc.svg" : "/brand/xau.svg";
+}
 
-  useEffect(() => { apiFetch<{ authenticated: boolean }>("/api/admin/session").then((s) => setAdmin(s.authenticated)).catch(() => setAdmin(false)); }, []);
-  const refresh = useCallback(async () => {
-    try {
-      const [q, p, s, b] = await Promise.all([apiFetch<{ data: Quote[] }>("/api/tickwire/market"), apiFetch<{ data: Position[] }>("/api/tickwire/positions"), apiFetch<{ figures: Figures | null }>("/api/tickwire/status"), apiFetch<BotState>("/api/tickwire/bot")]);
-      setQuotes(q.data); setPositions(p.data); setFig(s.figures); setBotS((prev) => { if (!prev && b.running) { setPick(b.symbols); setUseAi(b.useAi); } return b; }); setErr(null);
-    } catch (e) { setErr(e instanceof Error ? e.message : "Desk data was slow. Retrying."); }
-  }, []);
-  useEffect(() => { if (!admin) return; void refresh(); const t = setInterval(() => void refresh(), 5000); return () => clearInterval(t); }, [admin, refresh]);
+function moneySymbol(currency?: string | null): string {
+  if (currency === "ZAR") return "R";
+  if (currency === "USD") return "$";
+  return currency ? `${currency} ` : "";
+}
 
-  async function unlock(e: React.FormEvent) { e.preventDefault(); setErr(null); setBusy(true); try { await apiFetch("/api/admin/unlock", { method: "POST", body: JSON.stringify({ code }) }); setAdmin(true); } catch (e2) { setErr(e2 instanceof Error ? e2.message : "Sign-in failed."); } finally { setCode(""); setBusy(false); } }
-  async function toggleBot() {
-    setErr(null); setBotBusy(true);
-    try {
-      const body = botS?.running ? {} : { symbols: pick, useAi, target: Number(target) || 0 };
-      const r = await apiFetch<BotState>(botS?.running ? "/api/tickwire/bot/stop" : "/api/tickwire/bot/start", { method: "POST", body: JSON.stringify(body) });
-      setBotS(r);
-      try { localStorage.setItem("bzcoyn_target", target); } catch { /* ignore */ }
-    } catch (e2) { setErr(e2 instanceof Error ? e2.message : "Start was slow. The desk will retry."); }
-    finally { setBotBusy(false); }
-  }
-  async function close(id: string) { setErr(null); try { await apiFetch("/api/tickwire/positions/close", { method: "POST", body: JSON.stringify({ positionId: id, idempotencyKey: key() }) }); void refresh(); } catch (e2) { setErr(e2 instanceof Error ? e2.message : "Close failed."); } }
-  async function disconnect() {
-    if (botS?.running) { try { await apiFetch("/api/tickwire/bot/stop", { method: "POST", body: "{}" }); } catch { /* leave */ } }
-    onUseFxapis();
-  }
+export interface TickwirePanelProps {
+  snapshot: DeskSnapshot | null;
+  fresh: boolean;
+  syncing: boolean;
+  dataError: string | null;
+  onRefresh: () => Promise<void>;
+  onBotChange: (bot: DeskBot) => void;
+  onLocked: () => void;
+}
 
-  const floating = positions.reduce((sum, p) => sum + Number(p.profit || 0), 0);
-  const wins = positions.filter((p) => Number(p.profit) > 0).length;
-  const winRate = positions.length ? Math.round((wins / positions.length) * 100) : null;
-  const cur = fig?.currency || "ZAR";
-  const money = (n: number | null | undefined) => n == null ? "\u2014" : cur === "ZAR" ? `R${fmtNum(n)}` : `${fmtNum(n)} ${cur}`;
+export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onRefresh, onBotChange, onLocked }: TickwirePanelProps) {
+  const bot = snapshot?.bot ?? null;
+  const live = Boolean(bot?.running);
+  const [initialPrefs] = useState<Prefs>(loadPrefs);
+  const [overrides, setOverrides] = useState<Partial<Prefs>>({});
+  const [hideNumbers, setHideNumbers] = useState<boolean>(() => loadPrefs().hideNumbers);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+  const [busyBot, setBusyBot] = useState(false);
+  const [busyTarget, setBusyTarget] = useState(false);
+  const [closingId, setClosingId] = useState<string | null>(null);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const pick = overrides.pick ?? (bot?.symbols?.length ? bot.symbols : initialPrefs.pick);
+  const useAi = overrides.useAi ?? bot?.useAi ?? initialPrefs.useAi;
+  const target = overrides.target ?? (bot && bot.target > 0 ? String(bot.target) : initialPrefs.target);
+
+  useEffect(() => {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ pick, useAi, target, hideNumbers } satisfies Prefs)); } catch { /* ignore */ }
+  }, [pick, useAi, target, hideNumbers]);
+
+
+
+  useEffect(() => {
+    if (!confirmDisconnect) return;
+    cancelRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !disconnecting) setConfirmDisconnect(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmDisconnect, disconnecting]);
+
+  const broker = snapshot?.broker ?? null;
+  const figures = snapshot?.figures ?? null;
+  const stats = snapshot?.stats ?? null;
+  const positions = snapshot?.positions ?? [];
+  const currency = figures?.currency || "ZAR";
+  const sym = moneySymbol(currency);
   const targetNum = Number(target) || 0;
-  const pct = targetNum > 0 ? Math.max(0, Math.min(100, (floating / targetNum) * 100)) : 0;
-  const live = Boolean(botS?.running);
+  const progress = targetNum > 0 ? Math.max(0, Math.min(100, (Math.max(0, stats?.floatingProfit ?? 0) / targetNum) * 100)) : 0;
+  const targetDirty = snapshot ? Number(target || 0) !== Number(snapshot.bot.target || 0) : false;
 
-  if (admin === false) {
-    return (
-      <div className="mx-auto flex min-h-100dvh w-full max-w-[430px] flex-col bg-black px-4 py-6">
-        <BrandLogo showTag />
-        <form onSubmit={unlock} className="panel panel-blue mt-8 rounded-3xl p-5">
-          <p className="text-[11px] uppercase tracking-[0.16em] text-[#6fb1ff]">Owner desk</p>
-          <h1 className="font-display mt-1 text-2xl font-semibold">Unlock the desk</h1>
-          <p className="mt-2 text-xs text-[#9aa4b2]">The demo account is already linked. Enter the access code to open the bot.</p>
-          <input type="password" className="input-dark mt-4" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Access code" />
-          <button disabled={busy || !code} className="btn-primary mt-3 min-h-12 w-full rounded-2xl text-sm">Open bot</button>
-          {err && <p className="mt-3 text-xs text-red-200">{err}</p>}
-        </form>
-      </div>
-    );
+  const formatMoney = (n: number | null | undefined, signed = false) => {
+    if (hideNumbers || n == null || !Number.isFinite(n)) return hideNumbers ? "••••" : "—";
+    const abs = `${sym}${fmtNum(Math.abs(n))}`;
+    if (signed) return n > 0 ? `+${abs}` : n < 0 ? `-${abs}` : abs;
+    return abs;
+  };
+
+  const floating = stats?.floatingProfit ?? null;
+  const profitColor = floating == null || floating === 0 ? "text-white" : floating > 0 ? "text-[#00F48E]" : "text-[#ff5d6d]";
+  const winRateColor = stats?.winRate == null ? "text-white" : stats.winRate >= 50 ? "text-[#00F48E]" : "text-[#ff5d6d]";
+  const closedTrades = stats?.closedToday ?? null;
+
+  function togglePair(base: string) {
+    if (live) return;
+    setOverrides((o) => {
+      const prev = o.pick ?? (bot?.symbols?.length ? bot.symbols : initialPrefs.pick);
+      const on = prev.includes(base);
+      if (on && prev.length === 1) return { ...o, pick: prev }; // keep at least one pair selected
+      const nextPick = on ? prev.filter((x) => x !== base) : [...prev, base];
+      return { ...o, pick: nextPick };
+    });
   }
+
+  async function toggleBot() {
+    if (busyBot) return;
+    setActionErr(null);
+    setBusyBot(true);
+    try {
+      if (live) {
+        const updated = await apiFetch<DeskBot>("/api/desk/bot/stop", {
+          method: "POST",
+          body: JSON.stringify({ reason: "Robot stopped by you. Open trades keep their SL/TP." }),
+          timeoutMs: 12_000,
+        });
+        onBotChange(updated);
+      } else {
+        const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
+          method: "POST",
+          body: JSON.stringify({ symbols: pick, useAi, target: Number(target) || 0 }),
+          timeoutMs: 16_000,
+        });
+        onBotChange(updated);
+      }
+      await onRefresh();
+    } catch (e) {
+      setActionErr(e instanceof Error ? e.message : "Bot request failed. Refreshing state…");
+      try { await onRefresh(); } catch { /* ignore */ }
+    } finally {
+      setBusyBot(false);
+    }
+  }
+
+  async function saveTarget() {
+    if (busyTarget || !targetDirty) return;
+    setActionErr(null);
+    setBusyTarget(true);
+    try {
+      const updated = await apiFetch<DeskBot>("/api/desk/bot/target", {
+        method: "POST",
+        body: JSON.stringify({ target: Number(target) || 0 }),
+        timeoutMs: 10_000,
+      });
+      onBotChange(updated);
+    } catch (e) {
+      setActionErr(e instanceof Error ? e.message : "Could not update target.");
+    } finally {
+      setBusyTarget(false);
+    }
+  }
+
+  async function closePosition(id: string) {
+    if (closingId) return;
+    setActionErr(null);
+    setClosingId(id);
+    try {
+      await apiFetch("/api/desk/positions/close", {
+        method: "POST",
+        body: JSON.stringify({ positionId: id, idempotencyKey: crypto.randomUUID() }),
+        timeoutMs: 25_000,
+      });
+      await onRefresh();
+    } catch (e) {
+      setActionErr(e instanceof Error ? e.message : "Could not close position.");
+      await onRefresh().catch(() => undefined);
+    } finally {
+      setClosingId(null);
+    }
+  }
+
+  async function disconnect() {
+    if (disconnecting) return;
+    setDisconnecting(true);
+    try {
+      if (live) {
+        await apiFetch("/api/desk/bot/stop", { method: "POST", body: JSON.stringify({ reason: "Device disconnected; robot stopped." }), timeoutMs: 8_000 }).catch(() => undefined);
+      }
+      await apiFetch("/api/desk/lock", { method: "POST", body: "{}", timeoutMs: 6_000 }).catch(() => undefined);
+    } finally {
+      setConfirmDisconnect(false);
+      setDisconnecting(false);
+      onLocked();
+    }
+  }
+
+  const marketByBase = new Map<string, DeskMarket>((snapshot?.market || []).map((m) => [m.base, m]));
+  const logs = bot?.log || [];
+  const shownLogs = logsOpen ? logs : logs.slice(0, 4);
+  const lastSkip = logs.find((l) => l.kind === "skip" || l.kind === "error");
 
   return (
-    <div className="mx-auto min-h-100dvh w-full max-w-[430px] bg-black px-4 pb-28 pt-5">
-      <header className="flex items-center justify-between">
-        <BrandLogo showTag />
-        <span className={`rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wider ${live ? "border-[#4ade80]/40 text-[#4ade80]" : "border-white/15 text-[#9aa4b2]"}`}>{live ? "Live" : "Idle"}</span>
-      </header>
+    <div className="min-h-100dvh w-full">
+      <div className="mx-auto min-h-100dvh w-full max-w-[430px] border-[#00F48E]/10 px-3.5 pb-44 pt-4 sm:border-x sm:px-4 sm:pt-5">
+        <header className="flex items-center justify-between px-1">
+          <div className="flex items-center gap-2.5">
+            <img src="/brand/bzcoyn-logo-transparent.svg" alt="BZCOYN" className="h-8 w-8 rounded-full object-contain" />
+            <div className="leading-tight">
+              <p className="font-display text-sm font-bold tracking-wide text-white">BZCOYN <span className="text-[#00F48E]">AI</span></p>
+              <p className="font-mono-num text-[9px] uppercase tracking-[0.2em] text-[#6fa88b]">Intelligence in motion</p>
+            </div>
+          </div>
+          <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono-num text-[10px] ${!fresh ? "border-[#00F48E]/20 text-[#8fb3a0]" : syncing ? "border-[#00F48E]/30 text-[#7dffc2]" : "border-[#00F48E]/25 text-[#8fb3a0]"}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${!fresh || syncing ? "bg-[#00F48E] dot-live" : "bg-[#00F48E]"}`} />
+            {!fresh ? "Updating…" : dataError ? "Reconnecting" : "Synced"}
+          </span>
+        </header>
 
-      <section className="mt-4 grid grid-cols-3 gap-2">
-        <div className="panel panel-blue rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">AI agents</p><p className="font-display mt-2 text-sm font-semibold text-[#7eb6ff]">4</p><p className="mt-1 text-[10px] text-[#8c96a5]">In the desk</p></div>
-        <div className="panel rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">HF engine</p><p className={`font-display mt-2 text-sm font-semibold ${live ? "text-[#4ade80]" : "text-white"}`}>{live ? "Running" : "MT5"}</p><p className="mt-1 flex items-center gap-1 text-[10px] text-[#8c96a5]"><Activity className="h-3.5 w-3.5 text-[#4ade80]" /> {a?.connected ? "Connected" : "Waiting"}</p></div>
-        <div className="panel rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">Access</p><p className="font-display mt-2 text-sm font-semibold text-[#7eb6ff]">Active</p><p className="mt-1 flex items-center gap-1 text-[10px] text-[#8c96a5]"><ShieldCheck className="h-3.5 w-3.5 text-[#1E7BFF]" /> Demo</p></div>
-      </section>
+        {/* Top three status cards */}
+        <section className="mt-4 grid grid-cols-3 gap-2.5" aria-label="Desk status">
+          <div className="panel rounded-2xl p-3">
+            <div className="flex items-center justify-between">
+              <p className="label-tech text-[9px]">AI agents</p>
+              <Cpu className="h-3.5 w-3.5 text-[#00F48E]" />
+            </div>
+            <p className="font-display mt-2 text-xl font-bold text-white">4</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">In your team</p>
+          </div>
+          <div className="panel panel-green rounded-2xl p-3">
+            <div className="flex items-center justify-between">
+              <p className="label-tech text-[9px]">HF engine</p>
+              <Zap className="h-3.5 w-3.5 text-[#00F48E]" />
+            </div>
+            <p className={`font-display mt-2 text-xl font-bold ${live ? "text-[#00F48E]" : "text-white"}`}>{live ? "Running" : "MT5"}</p>
+            <p className="mt-0.5 flex items-center gap-1 text-[10px] text-[#8fb3a0]">
+              <span className={`h-1.5 w-1.5 rounded-full ${broker?.connected ? "bg-[#00F48E]" : "bg-white/30"}`} />
+              {broker?.connected == null ? "Checking" : broker.connected ? "Connected" : "Offline"}
+            </p>
+          </div>
+          <div className="panel rounded-2xl p-3">
+            <div className="flex items-center justify-between">
+              <p className="label-tech text-[9px]">Access</p>
+              <ShieldCheck className="h-3.5 w-3.5 text-[#00F48E]" />
+            </div>
+            <p className="font-display mt-2 text-xl font-bold text-[#00F48E]">Active</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Lifetime desk</p>
+          </div>
+        </section>
 
-      <section className="panel panel-blue mt-4 rounded-3xl p-4">
-        <div className="flex items-center justify-between"><p className="font-display text-sm font-semibold">BZCOYN AI</p><span className={`text-[11px] ${live ? "text-[#4ade80]" : "text-[#8c96a5]"}`}>{live ? "Live" : "Idle"}</span></div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {MODELS.map((m) => (
-            <span key={m.id} className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/60 px-2 py-1 text-[11px] font-semibold">
-              <span className={`flex h-5 w-5 items-center justify-center rounded-full ${m.bg}`}><img src={m.src} alt="" className="h-3.5 w-3.5 object-contain" /></span>
-              {m.name}
+        {/* Bot card: title, Live/Idle badge, model chips, pairs and Start/Stop */}
+        <section className={`panel mt-3 rounded-3xl p-4 ${live ? "panel-green" : ""}`}>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Zap className="h-4 w-4 text-[#00F48E]" />
+              <h1 className="font-display text-[17px] font-bold tracking-wide text-white">HF AI Bot</h1>
+            </div>
+            <span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${live ? "border-[#00F48E]/50 bg-[#00F48E]/[0.12] text-[#00F48E]" : "border-[#00F48E]/20 bg-white/[0.02] text-[#8fb3a0]"}`}>
+              <span className={`h-2 w-2 rounded-full ${live ? "bg-[#00F48E] dot-live" : "bg-[#6fa88b]"}`} />
+              {live ? "Live" : "Idle"}
             </span>
-          ))}
-        </div>
-      </section>
+          </div>
 
-      <section className="panel mt-4 rounded-3xl p-4">
-        <div className="flex items-center justify-between"><h2 className="font-display flex items-center gap-2 text-base font-semibold"><Target className="h-4 w-4 text-[#1E7BFF]" /> Daily target</h2><span className="font-mono-num text-xs text-[#8c96a5]">{fmtSigned(floating)} / {targetNum || "\u2014"}</span></div>
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[#1E7BFF]" style={{ width: `${pct}%` }} /></div>
-        <input className="input-dark mt-3 font-mono-num" inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value.replace(/[^0-9.]/g, ""))} placeholder="Target, e.g. 100" disabled={live} />
-        <p className="mt-2 text-[11px] text-[#8c96a5]">{botS?.targetHit ? "Target hit. Set a new target and start again." : "When floating profit hits this, the robot stops."}</p>
-      </section>
+          <div className="mt-3.5 flex flex-wrap gap-2" aria-label="AI models">
+            {MODELS.map((m) => (
+              <span
+                key={m.id}
+                title={m.role}
+                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-semibold text-white/90 ${live ? "model-chip-live border-[#00F48E]/40 bg-[#00F48E]/[0.08]" : "border-[#00F48E]/20 bg-black/70"}`}
+              >
+                <img src={m.src} alt="" className="h-5 w-5 rounded-full object-contain" />
+                {m.name}
+                <span className={`ml-0.5 h-1.5 w-1.5 rounded-full ${live ? "bg-[#00F48E] dot-live" : "bg-[#00F48E]/45"}`} />
+              </span>
+            ))}
+          </div>
 
-      <section className="mt-4">
-        <div className="flex gap-2">
-          {["XAUUSD", "BTCUSD"].map((s) => {
-            const on = pick.includes(s), mark = symbolSrc(s);
-            return <button key={s} type="button" disabled={live} onClick={() => setPick(on ? pick.filter((x) => x !== s) : [...pick, s])} className={`flex flex-1 items-center justify-center gap-2 rounded-xl border px-2 py-2 text-xs ${on ? "border-[#1E7BFF] bg-[#1E7BFF]/15" : "border-white/10 text-[#8c96a5]"}`}><img src={mark.src} alt="" className="h-5 w-5 rounded-full" />{health.brokerSymbols?.[s] || s}</button>;
-          })}
-        </div>
-        <label className="mt-2 flex items-center gap-2 text-[11px] text-[#9aa4b2]"><input type="checkbox" checked={useAi} disabled={live} onChange={(e) => setUseAi(e.target.checked)} /> Use AI as a filter. A slow AI call will not block a trade.</label>
-        <button type="button" onClick={() => void toggleBot()} disabled={botBusy || (!live && pick.length === 0)} className={`mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${live ? "border border-[#ff4d5e] bg-[#ff4d5e]/15 text-[#ff8b96]" : "btn-primary"}`}>{live ? <><Square className="h-4 w-4" />Stop robot</> : <><Play className="h-4 w-4" />Start robot</>}</button>
-      </section>
+          <div className="mt-4 flex items-center justify-between text-[11px]">
+            <span className="text-[#8fb3a0]">Trading pairs</span>
+            {live && <span className="text-[10px] text-[#6fa88b]">Stop robot to change pairs</span>}
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {PAIRS.map((base) => {
+              const on = pick.includes(base);
+              return (
+                <button
+                  key={base}
+                  type="button"
+                  disabled={live}
+                  aria-pressed={on}
+                  onClick={() => togglePair(base)}
+                  className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors ${on ? "border-[#00F48E]/55 bg-[#00F48E]/[0.12] text-white" : "border-white/10 bg-black/50 text-[#7d988a]"}`}
+                >
+                  <span className="flex items-center gap-2">
+                    <img src={pairLogo(base)} alt="" className="h-5 w-5 rounded-full object-contain" />
+                    {base}
+                  </span>
+                  <span className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9px] ${on ? "border-[#00F48E] bg-[#00F48E] text-black" : "border-white/20"}`}>{on ? "✓" : ""}</span>
+                </button>
+              );
+            })}
+          </div>
 
-      <section className="mt-4 grid grid-cols-3 gap-2">
-        <div className="panel panel-blue rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">Profit</p><p className={`font-mono-num mt-2 text-lg font-semibold ${pnlColor(floating)}`}>{fmtSigned(floating)}</p></div>
-        <div className="panel rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">Trades</p><p className="font-mono-num mt-2 text-lg font-semibold">{positions.length}</p></div>
-        <div className="panel rounded-2xl p-3"><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">Win rate</p><p className={`font-mono-num mt-2 text-lg font-semibold ${winRate == null ? "text-white" : winRate >= 50 ? "text-[#7eb6ff]" : "text-[#ff5d6d]"}`}>{winRate == null ? "\u2014" : `${winRate}%`}</p></div>
-      </section>
+          <label className="mt-3 flex min-h-[36px] cursor-pointer items-center justify-between rounded-xl border border-[#00F48E]/[0.12] bg-black/40 px-3 py-1.5">
+            <span className="text-[11px] text-[#a8cbb8]">AI filter <span className="text-[#6fa88b]">(optional · rules still trade)</span></span>
+            <input
+              type="checkbox"
+              checked={useAi}
+              disabled={live}
+              onChange={(e) => setOverrides((o) => ({ ...o, useAi: e.target.checked }))}
+              className="h-4 w-4 accent-[#00F48E]"
+            />
+          </label>
 
-      <section className="panel panel-blue mt-4 rounded-3xl p-4">
-        <div className="flex items-center justify-between"><h2 className="font-display text-base font-semibold">Market scan</h2><span className={`text-xs font-semibold ${live ? "text-[#7eb6ff]" : "text-[#8c96a5]"}`}>{live ? "Analysing\u2026" : "Stopped"}</span></div>
-        <div className="mt-3 space-y-3">
-          {(quotes.length ? quotes : [{ base: "XAUUSD", symbol: "XAUUSD.m", quote: null }, { base: "BTCUSD", symbol: "BTCUSD.m", quote: null }]).map((q) => {
-            const mark = symbolSrc(q.symbol || q.base);
-            return <div key={q.base} className="flex items-center gap-3"><img src={mark.src} alt="" className="h-10 w-10 rounded-full" /><div><p className="font-display text-base font-semibold">{q.symbol || q.base}</p><p className="font-mono-num text-[11px] text-[#8c96a5]">{q.quote ? `${q.quote.bid} / ${q.quote.ask}` : "Waiting for quote"}</p></div></div>;
-          })}
-        </div>
-      </section>
+          <button
+            type="button"
+            onClick={() => void toggleBot()}
+            disabled={busyBot || (!live && pick.length === 0)}
+            className={`mt-3 flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold ${live ? "btn-ghost !border-[#00F48E]/40 !bg-[#00F48E]/10 !text-[#00F48E]" : "btn-primary"}`}
+          >
+            {busyBot ? <><span className="spinner" /> {live ? "Stopping…" : "Starting engine…"}</> : live ? <><Square className="h-4 w-4" /> Stop robot</> : <><Play className="h-4 w-4 fill-current" /> Start robot</>}
+          </button>
+        </section>
 
-      <section className="panel mt-4 rounded-3xl p-4">
-        <h2 className="font-display text-base font-semibold">Live trades</h2>
-        {!positions.length && <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-[#8c96a5]">{live ? "Looking for a trade now." : "Start the robot. It looks for a trade the moment it starts."}</p>}
-        <div className="mt-2 space-y-2">
-          {positions.map((p) => {
-            const sell = p.type.endsWith("SELL"), mark = symbolSrc(p.symbol);
-            return (
-              <div key={p.id} className="grid grid-cols-[auto_1fr_auto_auto] items-center gap-2 rounded-xl border border-white/10 bg-black/50 px-3 py-2.5 text-xs">
-                <img src={mark.src} alt="" className="h-6 w-6 rounded-full" />
-                <strong className="font-mono-num">{p.symbol}</strong>
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${sell ? "bg-[#ff4d5e]" : "bg-[#1E7BFF]"}`}>{sell ? "SELL" : "BUY"}</span>
-                <span className="flex items-center gap-2">
-                  <span className={`font-mono-num ${pnlColor(p.profit)}`}>{fmtSigned(p.profit)}</span>
-                  <span className="text-[10px] text-[#7eb6ff]">Trading</span>
-                  <button type="button" onClick={() => void close(p.id)} className="text-[11px] text-red-300 underline">Close</button>
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </section>
+        {/* Profit / Trades / Win rate */}
+        <section className="mt-3 grid grid-cols-3 gap-2.5" aria-label="Performance">
+          <div className="panel panel-green rounded-2xl p-3">
+            <div className="flex items-center justify-between">
+              <p className="label-tech text-[9px]">Profit</p>
+              <button
+                type="button"
+                onClick={() => setHideNumbers((h) => !h)}
+                aria-label={hideNumbers ? "Show profit values" : "Hide profit values"}
+                className="-m-1 flex h-7 w-7 items-center justify-center rounded-lg text-[#8fb3a0] hover:text-[#00F48E]"
+              >
+                {hideNumbers ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            <p className={`font-mono-num mt-2 text-lg font-bold tracking-tight ${profitColor}`}>{formatMoney(floating, true)}</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Open P&amp;L</p>
+          </div>
+          <div className="panel rounded-2xl p-3">
+            <p className="label-tech text-[9px]">Trades</p>
+            <p className="font-mono-num mt-2 text-lg font-bold text-white">{closedTrades != null && stats?.dealsAvailable ? closedTrades : positions.length}</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">{positions.length} open</p>
+          </div>
+          <div className="panel rounded-2xl p-3">
+            <p className="label-tech text-[9px]">Win rate</p>
+            <p className={`font-mono-num mt-2 text-lg font-bold ${winRateColor}`}>{stats?.winRate != null ? `${stats.winRate}%` : "—"}</p>
+            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Closed today</p>
+          </div>
+        </section>
 
-      {err && <p className="mt-3 rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-200">{err}</p>}
+        {/* Daily target */}
+        <section className="panel mt-3 rounded-3xl p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display flex items-center gap-2 text-sm font-semibold text-white">
+              <Target className="h-4 w-4 text-[#00F48E]" /> Daily target
+            </h2>
+            <span className="font-mono-num text-xs text-[#8fb3a0]">
+              {hideNumbers ? "••••" : `${formatMoney(Math.max(0, floating ?? 0))} / ${targetNum > 0 ? formatMoney(targetNum) : "off"}`}
+            </span>
+          </div>
+          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[#00F48E]/10" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} aria-label="Profit target progress">
+            <div className="h-full rounded-full bg-[#00F48E] transition-[width] duration-300" style={{ width: `${progress}%` }} />
+          </div>
+          <div className="mt-3 flex gap-2">
+            <input
+              className="input-dark min-h-[44px] flex-1 py-2 font-mono-num text-sm"
+              inputMode="decimal"
+              value={target}
+              onChange={(e) => setOverrides((o) => ({ ...o, target: e.target.value.replace(/[^0-9.]/g, "") }))}
+              placeholder={`Target in ${currency}`}
+              aria-label={`Profit target in ${currency}`}
+            />
+            <button
+              type="button"
+              onClick={() => void saveTarget()}
+              disabled={!targetDirty || busyTarget}
+              className="btn-ghost min-h-[44px] rounded-xl px-3.5 text-xs font-semibold"
+            >
+              {busyTarget ? "Saving…" : targetDirty ? "Save" : "Saved"}
+            </button>
+          </div>
+          <p className={`mt-2 text-[11px] leading-relaxed ${bot?.targetHit ? "font-semibold text-[#00F48E]" : "text-[#8fb3a0]"}`}>
+            {bot?.targetHit
+              ? "Target reached — robot stopped automatically. Set a new target and press Start to go again."
+              : `Robot stops when floating or today's net profit (${currency}) reaches your target. Today's net: ${stats?.todayNetProfit != null ? formatMoney(stats.todayNetProfit, true) : "—"}.`}
+          </p>
+        </section>
 
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-white/10 bg-black/95 px-4 py-3">
-        <div className="mx-auto flex max-w-[430px] items-center justify-between gap-3">
-          <div><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">Account balance</p><p className="font-mono-num text-sm font-semibold">{money(fig?.balance)}</p></div>
-          <div><p className="text-[9px] uppercase tracking-[0.14em] text-[#8c96a5]">Equity</p><p className="font-mono-num text-sm font-semibold text-[#7eb6ff]">{money(fig?.equity)}</p></div>
-          <button type="button" onClick={() => void disconnect()} className="btn-danger flex min-h-11 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"><LogOut className="h-3.5 w-3.5" />Disconnect</button>
+        {/* Market scan: ALWAYS both pairs with proper marks */}
+        <section className="panel panel-green mt-3 rounded-3xl p-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display flex items-center gap-2 text-base font-semibold text-white">
+              <Activity className="h-4 w-4 text-[#00F48E]" /> Market scan
+            </h2>
+            <span className={`font-mono-num text-xs font-semibold ${live ? "text-[#00F48E]" : "text-[#8fb3a0]"}`}>
+              {live ? "Analysing…" : "Stopped"}
+            </span>
+          </div>
+          <div className="mt-3 space-y-2.5">
+            {PAIRS.map((base) => {
+              const m = marketByBase.get(base);
+              const q = m?.quote || null;
+              const selected = (bot ? bot.symbols.includes(base) : pick.includes(base));
+              const internalStatus = bot?.status?.[base] || "";
+              const closed = !internalStatus && q ? !q.marketOpen : internalStatus === "Market closed" || (q ? !q.marketOpen : false);
+              const statusText = closed
+                ? "Market closed"
+                : !q
+                  ? "Loading quote…"
+                  : q.stale
+                    ? "Quote delayed"
+                    : live && selected
+                      ? (internalStatus.startsWith("Opened") || internalStatus.startsWith("Skipped") || internalStatus.startsWith("Blocked") ? internalStatus.split("·")[0].trim() : "Analysing…")
+                      : selected ? "Ready" : "Not selected";
+              const statusCls = closed || !selected ? "text-[#7d988a]" : q?.stale ? "text-[#d6c57a]" : "text-[#00F48E]";
+              return (
+                <div key={base} className="flex items-center justify-between rounded-2xl border border-[#00F48E]/[0.12] bg-black/50 px-3 py-2.5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <img src={pairLogo(base)} alt={base === "BTCUSD" ? "Bitcoin" : "Gold"} className="h-10 w-10 shrink-0 rounded-full object-contain" />
+                    <div className="min-w-0">
+                      <p className="font-display text-sm font-bold text-white">{base}</p>
+                      <p className="font-mono-num truncate text-[10px] text-[#8fb3a0]">
+                        {q ? `${q.bid} / ${q.ask}` : (m?.symbol ? `Waiting for ${m.symbol}` : "Waiting for quote")}
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`font-mono-num shrink-0 text-xs font-semibold ${statusCls}`}>{statusText}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Live trades */}
+        <section className="panel mt-3 rounded-3xl p-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-base font-semibold text-white">Live trades</h2>
+            <span className="rounded-full border border-[#00F48E]/25 bg-[#00F48E]/10 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-[#00F48E]">{positions.length}</span>
+          </div>
+
+          {!positions.length && (
+            <div className="mt-3 rounded-2xl border border-dashed border-[#00F48E]/20 bg-[#00F48E]/[0.03] px-3.5 py-4 text-center">
+              <p className="text-xs leading-relaxed text-[#a8cbb8]">
+                {live
+                  ? "Robot is live and looking for entries. Filled positions appear here straight from MT5."
+                  : "No open trades. Press Start robot — analysis begins immediately."}
+              </p>
+              {live && lastSkip && <p className="mt-2 rounded-lg bg-black/50 px-2.5 py-2 text-left text-[11px] leading-relaxed text-[#8fb3a0]">Latest note: {lastSkip.text}</p>}
+            </div>
+          )}
+
+          <div className="mt-2 space-y-1.5">
+            {positions.map((p: DeskPosition) => {
+              const sell = p.side === "sell";
+              const pnlCls = p.netProfit > 0 ? "text-[#00F48E]" : p.netProfit < 0 ? "text-[#ff5d6d]" : "text-white";
+              return (
+                <div key={p.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2.5 rounded-2xl border border-[#00F48E]/10 bg-black/55 px-3 py-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <img src={pairLogo(p.base || p.symbol)} alt="" className="h-7 w-7 shrink-0 rounded-full object-contain" />
+                    <div className="min-w-0 leading-tight">
+                      <p className="font-mono-num truncate text-xs font-bold text-white">{p.base || p.symbol}</p>
+                      <p className="font-mono-num text-[10px] text-[#6fa88b]">{p.volume} lot</p>
+                    </div>
+                  </div>
+                  <div className="text-right leading-tight">
+                    <p className={`font-mono-num text-xs font-bold tracking-wide ${sell ? "text-[#ff5d6d]" : "text-[#00F48E]"}`}>{sell ? "SELL" : "BUY"}</p>
+                    <p className="mt-0.5 flex items-center justify-end gap-1 text-[10px] font-medium text-[#00F48E]/85"><span className="h-1 w-1 rounded-full bg-[#00F48E]" />Trading</p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`font-mono-num min-w-[58px] text-right text-xs font-bold ${pnlCls}`}>{hideNumbers ? "••••" : formatMoney(p.netProfit, true)}</span>
+                    <button
+                      type="button"
+                      onClick={() => void closePosition(p.id)}
+                      disabled={closingId !== null}
+                      aria-label={`Close ${p.side.toUpperCase()} ${p.symbol}`}
+                      title={`Close ${p.volume} ${p.symbol} (SL ${p.stopLoss ?? "—"} · TP ${p.takeProfit ?? "—"})`}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#00F48E]/15 bg-[#00F48E]/5 text-[#8fb3a0] transition-colors hover:border-[#ff4d5e]/40 hover:bg-[#ff4d5e]/10 hover:text-[#ff8b96] disabled:opacity-40"
+                    >
+                      {closingId === p.id ? <span className="spinner !border-t-[#00F48E]" /> : <X className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Activity log with clear skip reasons */}
+        <section className="panel mt-3 rounded-3xl p-4">
+          <button type="button" onClick={() => setLogsOpen((o) => !o)} aria-expanded={logsOpen} className="flex min-h-[32px] w-full items-center justify-between text-left">
+            <span className="font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#8fb3a0]">Bot activity ({logs.length})</span>
+            <span className="flex items-center gap-1 text-[11px] text-[#00F48E]">{logsOpen ? "Show less" : "Show all"} {logsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}</span>
+          </button>
+          {shownLogs.length === 0 ? (
+            <p className="mt-2 text-xs text-[#6fa88b]">Press Start to see live engine decisions and skip reasons here.</p>
+          ) : (
+            <ul className="mt-2.5 space-y-1.5">
+              {shownLogs.map((l, i) => (
+                <li key={`${l.at}-${i}`} className="flex gap-2.5 rounded-lg bg-black/40 px-2.5 py-2 text-[11px] leading-snug">
+                  <span className="font-mono-num shrink-0 text-[10px] text-[#5d806e]">{new Date(l.at).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+                  <span className={l.kind === "error" ? "text-[#ff9aa4]" : l.kind === "trade" ? "text-[#00F48E]" : l.kind === "skip" ? "text-[#b9d9c7]" : "text-[#8fb3a0]"}>{l.text}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {(actionErr || dataError) && (
+          <div role="status" className="mt-3 flex items-start justify-between gap-3 rounded-2xl border border-[#00F48E]/25 bg-[#00F48E]/[0.08] px-3.5 py-3 text-xs leading-relaxed text-[#b9d9c7]">
+            <span>{actionErr || `Live sync paused: ${dataError}`}</span>
+            {actionErr && <button type="button" onClick={() => setActionErr(null)} className="text-[#00F48E] underline">Dismiss</button>}
+          </div>
+        )}
+      </div>
+
+      {/* Fixed bottom dock: linked MT5 line + balance / equity / Disconnect */}
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#00F48E]/20 bg-[#020b05]">
+        <div className="mx-auto max-w-[430px] px-4 pt-2.5" style={{ paddingBottom: "max(0.65rem, env(safe-area-inset-bottom))" }}>
+          <p className="truncate font-mono-num text-[10px] text-[#8fb3a0]">
+            {broker?.login ? `MT5 #${broker.login}` : "MT5 account"} · {broker?.server || "Linked server"}
+            {broker?.isDemo ? " · Demo" : ""}
+          </p>
+          <div className="mt-1.5 grid grid-cols-[1fr_1fr_auto] items-center gap-3">
+            <div>
+              <p className="label-tech text-[9px]">Account balance</p>
+              <p className="font-mono-num mt-0.5 text-sm font-bold text-white">{formatMoney(figures?.balance)}</p>
+            </div>
+            <div>
+              <p className="label-tech text-[9px]">Equity</p>
+              <p className="font-mono-num mt-0.5 text-sm font-bold text-[#00F48E]">{formatMoney(figures?.equity)}</p>
+            </div>
+            <button type="button" onClick={() => setConfirmDisconnect(true)} className="btn-danger flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold">
+              <LogOut className="h-3.5 w-3.5" /> Disconnect
+            </button>
+          </div>
         </div>
       </div>
+
+      {confirmDisconnect && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget && !disconnecting) setConfirmDisconnect(false); }}>
+          <div role="dialog" aria-modal="true" aria-label="Disconnect this device" className="panel panel-green w-full max-w-sm rounded-3xl p-5">
+            <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#00F48E]/25 bg-[#00F48E]/10 text-[#00F48E]"><Lock className="h-5 w-5" /></span>
+            <h3 className="font-display mt-4 text-lg font-semibold text-white">Disconnect this device?</h3>
+            <p className="mt-2 text-xs leading-relaxed text-[#8fb3a0]">
+              The robot will stop opening new trades and this device will lock back to the access-code screen. Open trades stay protected at MT5 by their stop losses.
+            </p>
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
+              <button ref={cancelRef} type="button" disabled={disconnecting} onClick={() => setConfirmDisconnect(false)} className="btn-ghost min-h-[48px] rounded-xl text-sm font-semibold">Stay connected</button>
+              <button type="button" disabled={disconnecting} onClick={() => void disconnect()} className="btn-danger min-h-[48px] rounded-xl text-sm font-semibold">{disconnecting ? "Locking…" : "Disconnect"}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
