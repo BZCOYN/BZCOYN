@@ -12,6 +12,7 @@ import { csrfGuard } from "./bzcoyn/auth";
 import { brokerRoutes } from "./routes/broker";
 import { adminRoutes } from "./routes/admin";
 import { tickwireRoutes } from "./routes/tickwire";
+import { deskRoutes } from "./routes/desk";
 import { tickwireConfig } from "./bzcoyn/tickwire";
 import { handleTickwireWebhook } from "./bzcoyn/tickwireTrading";
 import { startBackgroundLoop } from "./bzcoyn/engine";
@@ -43,6 +44,7 @@ app.use("*", async (c, next) => {
     // c.header() called before dispatch is dropped on that path. Setting it on
     // the resolved c.res covers every route, including the tRPC one.
     c.res.headers.set(REQUEST_ID_HEADER, requestId);
+    if (c.req.path.startsWith("/api/")) c.res.headers.set("Cache-Control", "no-store");
     // Only /api/* is logged. In production serveStaticFiles() registers a
     // catch-all AFTER this middleware, so a page load pulls in every asset as
     // its own request — logging those would bury the API calls the agent reads
@@ -86,6 +88,8 @@ app.use("/api/broker/*", csrfGuard);
 app.use("/api/admin/*", csrfGuard);
 app.route("/api/broker", brokerRoutes);
 app.route("/api/admin", adminRoutes);
+app.use("/api/desk/*", csrfGuard);
+app.route("/api/desk", deskRoutes);
 app.use("/api/tickwire/*", csrfGuard);
 app.route("/api/tickwire", tickwireRoutes);
 

@@ -4,6 +4,9 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 
 const SID_COOKIE = "bzcoyn_sid";
 const ADMIN_COOKIE = "bzcoyn_admin";
+const DESK_COOKIE = "bzcoyn_desk";
+export const DESK_TOKEN_HEADER = "x-bzcoyn-desk-token";
+export const DESK_TTL_MS = 90 * 24 * 3600_000;
 const ephemeralSecret = crypto.randomBytes(32).toString("hex");
 
 function secret(): string {
@@ -118,4 +121,48 @@ export function verifyAccessCode(code: string): boolean {
   const expected = process.env.ADMIN_ACCESS_CODE || "";
   if (!expected) return false;
   return safeEqual(hmac(`code:${code}`), hmac(`code:${expected}`));
+}
+
+function readDeskToken(raw: string | undefined | null): { exp: number; token: string } | null {
+  if (!raw || raw.length > 220) return null;
+  const idx = raw.lastIndexOf(".");
+  if (idx <= 0) return null;
+  const body = raw.slice(0, idx);
+  const sig = raw.slice(idx + 1);
+  const dot = body.indexOf(".");
+  const exp = Number(dot > 0 ? body.slice(0, dot) : body);
+  if (!Number.isFinite(exp) || exp < Date.now()) return null;
+  if (!safeEqual(hmac(`desk:${body}`), sig)) return null;
+  return { exp, token: raw };
+}
+
+export function issueDeskSession(c: Context): { token: string; expiresAt: string } {
+  const exp = Date.now() + DESK_TTL_MS;
+  const body = `${exp}.${crypto.randomBytes(9).toString("base64url")}`;
+  const token = `${body}.${hmac(`desk:${body}`)}`;
+  setCookie(c, DESK_COOKIE, token, cookieOpts(c, DESK_TTL_MS / 1000));
+  return { token, expiresAt: new Date(exp).toISOString() };
+}
+
+/** Valid desk token from HttpOnly cookie or localStorage-backed header (interchangeable). */
+export function deskSessionToken(c: Context): { token: string; exp: number } | null {
+  const fromCookie = readDeskToken(getCookie(c, DESK_COOKIE));
+  if (fromCookie) return fromCookie;
+  const fromHeader = readDeskToken(c.req.header(DESK_TOKEN_HEADER));
+  if (fromHeader) return fromHeader;
+  return null;
+}
+
+export function isDeskAuthorized(c: Context): boolean {
+  return isAdmin(c) || Boolean(deskSessionToken(c));
+}
+
+export function clearDeskSession(c: Context): void {
+  deleteCookie(c, DESK_COOKIE, { path: "/" });
+}
+
+export function verifyDeskAccessCode(code: string): boolean {
+  const expected = process.env.DESK_ACCESS_CODE || process.env.ADMIN_ACCESS_CODE || "";
+  if (!expected) return false;
+  return safeEqual(hmac(`desk-code:${code}`), hmac(`desk-code:${expected}`));
 }

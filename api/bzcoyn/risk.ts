@@ -44,7 +44,7 @@ export function evaluateRiskGate(input: RiskInput): RiskDecision {
   else {
     const q = input.quote;
     if (q.status !== "ok" || q.bid == null || q.ask == null) reasons.push("Broker has no current bid/ask price for this symbol.");
-    if (q.stale || (q.ageMs != null && q.ageMs > 15_000)) reasons.push("Market quote is stale. New trades are blocked until fresh broker prices arrive.");
+    if (q.stale || (q.ageMs != null && q.ageMs > 20_000)) reasons.push("Market quote is stale. New trades are blocked until fresh broker prices arrive.");
     if (q.marketOpen === false || !isBrokerSessionOpen(input.symbol, new Date(now))) reasons.push("Market is closed for this symbol. The robot is paused and will not send orders.");
     if (s.skipWideSpread && q.spread != null && q.spread > s.maxSpreadPoints) reasons.push(`Spread (${q.spread} points) is wider than the limit (${s.maxSpreadPoints} points).`);
   }

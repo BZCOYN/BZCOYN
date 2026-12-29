@@ -1,28 +1,32 @@
 export const DEFAULT_SETTINGS = {
-  lotSize: "0.01", maxLotSize: "1.00", maxPositions: 20, maxPerSymbol: 10, maxDailyTrades: 10000,
-  dailyLossPct: "100", maxSpreadPoints: 35, slAtrMult: "1.5", tpStopMult: "1.5", timeExitMinutes: 15,
+  lotSize: "0.01", maxLotSize: "0.01", maxPositions: 3, maxPerSymbol: 1, maxDailyTrades: 40,
+  dailyLossPct: "3", maxSpreadPoints: 35, slAtrMult: "1.5", tpStopMult: "1.5", timeExitMinutes: 15,
   skipWideSpread: true, skipNews: true, symbols: ["XAUUSD", "BTCUSD"] as string[],
   dailyAiCapUsd: "5", commissionPerLot: "0",
   dailyTarget: "500", targetCurrency: "", dailyMaxLossAmount: "", lockClosePositions: false,
-  pyramidEnabled: false, pyramidMinProfitBuffer: "5", maxMarginUsagePct: "80", minFreeMarginPct: "10",
-  maxBasketRiskPct: "80", aiEnabled: false, aiIntervalHours: 2, monthlyAiBudgetUsd: "5",
+  pyramidEnabled: false, pyramidMinProfitBuffer: "5", maxMarginUsagePct: "30", minFreeMarginPct: "30",
+  maxBasketRiskPct: "2", aiEnabled: false, aiIntervalHours: 2, monthlyAiBudgetUsd: "5",
   aiDailyRequestCap: 12, aiMaxOutputTokens: 350, strongModelsOnly: true,
 };
 
 /**
- * Demo robot limits (Tickwire, demo account only).
- * The owner asked for no hard stops that freeze the robot. Lot, daily trade count,
- * and daily loss no longer block new robot orders. Open-position caps are high.
- * Live trading stays impossible.
+ * Demo robot limits (Tickwire, verified demo account only).
+ * Robot lot sizes come from risk-based sizing + an equity growth ladder, capped here —
+ * never hard-locked to the stored manual 0.01 lot preference. Every order still passes
+ * the deterministic risk gate (SL mandatory, margin buffer, aggregate basket risk,
+ * spread cap, market-open check, idempotency) and live-money trading stays impossible.
  */
 export const DEMO_BOT_LIMITS = {
-  maxPerSymbol: 10,         // robot may open up to 10 positions on the same pair
-  maxPositions: 20,         // total open positions across XAUUSD + BTCUSD
-  minLotMaxRiskPct: 50,     // on small balances use the broker minimum lot if its stop-loss risk is ≤ 50% of equity
-  maxBasketRiskPct: 90,     // total stop-loss risk of all open trades on a pair ≤ 90% of equity
-  dailyLossPct: 100,        // effectively off — robot does not stop on daily loss
-  maxDailyTrades: 10000,    // effectively off — robot does not stop on trade count
-  maxLotSize: 1.0,          // robot lot can grow; broker volumeMax is still the hard ceiling
+  maxPerSymbol: 4,
+  maxPositions: 8,
+  minLotMaxRiskPct: 20,     // allow broker minimum lot when its SL risk is <= 20% of equity
+  riskPerTradePct: 3,       // target SL risk budget per new robot entry (% of equity)
+  maxBasketRiskPct: 40,     // aggregate open stop-loss risk cap (% of equity)
+  dailyLossPct: 35,         // daily equity loss circuit breaker for the robot
+  maxDailyTrades: 400,      // high enough for active scalping; still bounded
+  maxLotSize: 1.0,          // absolute lot ceiling inside the risk gate
+  maxMarginUsagePct: 50,
+  minFreeMarginPct: 20,
 };
 
 /** Comment written on every BZCOYN order (visible in MT5). Older robot trades used "bzcoyn-bot". */
