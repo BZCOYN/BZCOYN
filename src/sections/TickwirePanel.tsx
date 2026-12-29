@@ -208,7 +208,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
 
   return (
     <div className="min-h-100dvh w-full">
-      <div className="mx-auto min-h-100dvh w-full max-w-[430px] border-[#00F48E]/10 px-3.5 pb-44 pt-4 sm:border-x sm:px-4 sm:pt-5">
+      <div className="mx-auto min-h-100dvh w-full max-w-[640px] border-[#00F48E]/10 px-2 pb-8 pt-4 sm:px-3 sm:pt-5">
         <header className="flex items-center justify-between px-1">
           <div className="flex items-center gap-2.5">
             <img src="/brand/bzcoyn-logo-transparent.svg" alt="BZCOYN" className="h-8 w-8 rounded-full object-contain" />
@@ -269,6 +269,26 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                 <span className={`h-2 w-2 rounded-full ${live ? "bg-[#00F48E] dot-live" : "bg-[#6fa88b]"}`} />
                 {live ? "Live" : "Idle"}
               </span>
+            </div>
+          </div>
+
+
+          <div className="mt-3.5 rounded-2xl border border-[#00F48E]/15 bg-black/40 px-3 py-2.5">
+            <p className="truncate font-mono-num text-[10px] text-[#8fb3a0]">
+              {broker?.login ? `MT5 #${broker.login}` : "MT5 account"} · {broker?.server || "Linked server"}{broker?.isDemo ? " · Demo" : ""}
+            </p>
+            <div className="mt-1.5 grid grid-cols-[1fr_1fr_auto] items-center gap-3">
+              <div>
+                <p className="label-tech text-[9px]">Account balance</p>
+                <p className="font-mono-num mt-0.5 text-sm font-bold text-white">{formatMoney(figures?.balance)}</p>
+              </div>
+              <div>
+                <p className="label-tech text-[9px]">Equity</p>
+                <p className="font-mono-num mt-0.5 text-sm font-bold text-[#00F48E]">{formatMoney(figures?.equity)}</p>
+              </div>
+              <button type="button" onClick={() => setConfirmDisconnect(true)} className="btn-danger flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold">
+                <LogOut className="h-3.5 w-3.5" /> Disconnect
+              </button>
             </div>
           </div>
 
@@ -457,29 +477,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             {actionErr && <button type="button" onClick={() => setActionErr(null)} className="text-[#00F48E] underline">Dismiss</button>}
           </div>
         )}
-      </div>
-
-      {/* Fixed bottom dock: linked MT5 line + balance / equity / Disconnect */}
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#00F48E]/20 bg-[#020b05]">
-        <div className="mx-auto max-w-[430px] px-4 pt-2.5" style={{ paddingBottom: "max(0.65rem, env(safe-area-inset-bottom))" }}>
-          <p className="truncate font-mono-num text-[10px] text-[#8fb3a0]">
-            {broker?.login ? `MT5 #${broker.login}` : "MT5 account"} · {broker?.server || "Linked server"}
-            {broker?.isDemo ? " · Demo" : ""}
-          </p>
-          <div className="mt-1.5 grid grid-cols-[1fr_1fr_auto] items-center gap-3">
-            <div>
-              <p className="label-tech text-[9px]">Account balance</p>
-              <p className="font-mono-num mt-0.5 text-sm font-bold text-white">{formatMoney(figures?.balance)}</p>
-            </div>
-            <div>
-              <p className="label-tech text-[9px]">Equity</p>
-              <p className="font-mono-num mt-0.5 text-sm font-bold text-[#00F48E]">{formatMoney(figures?.equity)}</p>
-            </div>
-            <button type="button" onClick={() => setConfirmDisconnect(true)} className="btn-danger flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold">
-              <LogOut className="h-3.5 w-3.5" /> Disconnect
-            </button>
-          </div>
-        </div>
       </div>
 
       {confirmDisconnect && (
