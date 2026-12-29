@@ -737,11 +737,11 @@ export async function tick() {
         const htf = r1h.length >= 20 ? r1h : r15;
 
         const cand = chooseSignal(c1, c5, htf);
-        const vote = await withSmt(strategyVote(c1, c5, htf));
         if (!cand) {
-          bot.status[base] = stageFromVote(vote);
-          const waiting = /\((1[0-9]|[5-9])\)/.test(vote) ? `${vote} · side ready, waiting for the sweep` : vote;
-          if (bot.lastSkipNote[base] !== waiting) { bot.lastSkipNote[base] = waiting; addLog({ kind: "skip", symbol: m.symbol, text: waiting }); }
+          const bias = htfBias(htf);
+          const note = `Eagle Way only · looking for a zone on ${m.symbol}. Trend ${bias ?? "unknown"}.`;
+          bot.status[base] = "Eagle Way";
+          if (bot.lastSkipNote[base] !== note) { bot.lastSkipNote[base] = note; addLog({ kind: "skip", symbol: m.symbol, text: note }); }
           continue;
         }
         bot.status[base] = cand.direction === "buy" ? "Buying" : "Selling";
