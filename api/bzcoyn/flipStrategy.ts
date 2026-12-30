@@ -241,7 +241,9 @@ export function computeMomentumSignal(closedM1: Candle[], forming: Candle | null
   }
   return {
     direction: null, ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown,
-    reason: ker < o.minKer ? `choppy/weak momentum (efficiency ${ker.toFixed(2)})` : "no directional M1 impulse",
+    reason: ker < o.minKer
+      ? `ranging · sitting out (efficiency ${ker.toFixed(2)})`
+      : "waiting for a breakout of the range",
   };
 }
 
