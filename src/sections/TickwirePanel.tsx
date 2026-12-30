@@ -16,14 +16,14 @@ function loadPrefs(): Prefs {
       const pick = Array.isArray(p.pick) ? p.pick.filter((x) => x === "XAUUSD" || x === "BTCUSD") : ["XAUUSD", "BTCUSD"];
       return {
         pick: pick.length ? pick : ["XAUUSD", "BTCUSD"], useAi: Boolean(p.useAi),
-        target: typeof p.target === "string" ? p.target : "100", hideNumbers: Boolean(p.hideNumbers),
-        lotSize: typeof p.lotSize === "string" && p.lotSize ? p.lotSize : "0.10",
+        target: "", hideNumbers: Boolean(p.hideNumbers),
+        lotSize: "0.01",
         orders: typeof p.orders === "string" && p.orders ? p.orders : "1",
-        basket: typeof p.basket === "string" ? p.basket : "",
+        basket: "1",
       };
     }
   } catch { /* ignore */ }
-  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "100", hideNumbers: false, lotSize: "0.10", orders: "1", basket: "" };
+  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "", hideNumbers: false, lotSize: "0.01", orders: "1", basket: "1" };
 }
 
 function pairLogo(base: string): string {
@@ -146,7 +146,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       } else {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode, lotSize: lotSize || "0.10", orders: Number(orders) || 1, basket: Number(basket) || 0 }),
+          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode, lotSize: lotSize || "0.01", orders: Number(orders) || 1, basket: Number(basket) || 0 }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -328,11 +328,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <p className="font-mono-num mt-2 text-lg font-bold text-white">{closedTrades != null && stats?.dealsAvailable ? closedTrades : positions.length}</p>
             <p className="mt-0.5 text-[10px] text-[#8fb3a0]">{positions.length} open</p>
           </div>
-          <div className="panel rounded-2xl p-3">
-            <p className="label-tech text-[9px]">Win rate</p>
-            <p className={`font-mono-num mt-2 text-lg font-bold ${winRateColor}`}>{stats?.winRate != null ? `${stats.winRate}%` : "—"}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Closed today</p>
-          </div>
+
           </div>
 
 

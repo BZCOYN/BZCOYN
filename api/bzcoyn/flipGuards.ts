@@ -47,6 +47,8 @@ export function getTwDailyLossState(
   deals: TwDeal[] | null,
   now = Date.now(),
 ): TwDailyLossState {
+  // Daily loss lock is paused. User runs with no daily limit.
+  return { halted: false, reason: null, realizedNet: 0, startEquity: info.equity, currentEquity: info.equity, peakEquity: info.equity };
   const fp = tickwireAccountFingerprint();
   const cached = lockResultMem.get(fp);
   if (cached && now - cached.at < 3_000) return cached.val;

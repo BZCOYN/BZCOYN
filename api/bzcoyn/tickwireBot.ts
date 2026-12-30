@@ -32,7 +32,7 @@ export const bot = {
   symbols: ["XAUUSD", "BTCUSD"] as TickwireBase[],
   useAi: true,
   mode: "scalp" as "scalp" | "hft",
-  lotSize: "0.10",
+  lotSize: "0.01",
   orders: 1,
   basket: 0,
   accountFp: null as string | null,
@@ -605,7 +605,7 @@ export function startTickwireBotLoop() {
       } else {
         // Never resume a saved robot onto a different account (or legacy un-fingerprinted state).
         bot.running = false;
-        void setKv("tw_bot", { running: false, symbols: bot.symbols, useAi: bot.useAi, mode: bot.mode, startedAt: null, target: 0, lotSize: "0.10", orders: 1, accountFp: curFp });
+        void setKv("tw_bot", { running: false, symbols: bot.symbols, useAi: bot.useAi, mode: bot.mode, startedAt: null, target: 0, lotSize: "0.01", orders: 1, accountFp: curFp });
         if (v.running || v.accountFp) addBotLog({ kind: "info", text: "Account configuration changed (or first run after upgrade) — old saved robot state was cleared and left stopped. Press Start to run on this account." });
       }
     }
