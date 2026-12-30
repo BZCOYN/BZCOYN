@@ -376,7 +376,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         </section>
 
 
-          <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+          <div className="mt-3.5 grid grid-cols-3 gap-2">
             <div>
               <label htmlFor="bzcoyn-lot-size" className="flex items-center justify-between text-[11px]">
                 <span className="text-[#8fb3a0]">Lot size</span>
