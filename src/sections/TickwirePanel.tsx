@@ -136,7 +136,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       } else {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0 }),
+          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -320,6 +320,16 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <p className={`font-mono-num mt-2 text-lg font-bold ${winRateColor}`}>{stats?.winRate != null ? `${stats.winRate}%` : "—"}</p>
             <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Closed today</p>
           </div>
+          </div>
+
+
+          <div className="mt-4 flex items-center justify-between text-[11px]">
+            <span className="text-[#8fb3a0]">Mode</span>
+            <span className="text-[10px] text-[#6fa88b]">{mode === "hft" ? "One-minute fast scalps" : "Normal scalping"}</span>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button type="button" disabled={live} onClick={() => setMode("scalp")} className={`min-h-[40px] rounded-xl text-xs font-semibold ${mode === "scalp" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>Scalping</button>
+            <button type="button" disabled={live} onClick={() => setMode("hft")} className={`min-h-[40px] rounded-xl text-xs font-semibold ${mode === "hft" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>HFT</button>
           </div>
 
           <div className="mt-4 flex items-center justify-between text-[11px]">

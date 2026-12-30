@@ -21,6 +21,7 @@ import { cachedLoad } from "./cache";
 export const BOT_COMMENT = ORDER_COMMENT;
 const isBotComment = (c?: string | null) => Boolean(c) && (c === BOT_COMMENT || c!.startsWith(BOT_COMMENT) || LEGACY_BOT_COMMENTS.includes(c!));
 const TICK_MS = 5_000;
+const HFT_TICK_MS = 1_000;
 const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
 
 export interface BotLog { at: string; symbol?: string; text: string; kind: "info" | "trade" | "skip" | "error" }
@@ -30,6 +31,7 @@ export const bot = {
   running: false,
   symbols: ["XAUUSD", "BTCUSD"] as TickwireBase[],
   useAi: false,
+  mode: "scalp" as "scalp" | "hft",
   startedAt: null as string | null,
   lastTickAt: null as string | null,
   status: {} as Record<string, string>,
@@ -55,7 +57,7 @@ function addLog(e: Omit<BotLog, "at">) {
   if (bot.log.length > 40) bot.log.length = 40;
 }
 function persist() {
-  return setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: bot.useAi, startedAt: bot.startedAt, target: bot.target });
+  return setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: bot.useAi, mode: bot.mode, startedAt: bot.startedAt, target: bot.target });
 }
 
 export function computeFloatingProfit(positions: Pick<TwPosition, "profit" | "swap" | "commission">[]): number {
@@ -67,6 +69,7 @@ export function publicBot() {
     running: bot.running,
     symbols: bot.symbols,
     useAi: bot.useAi,
+    mode: bot.mode,
     grokReady: Boolean(process.env.XAI_API_KEY),
     startedAt: bot.startedAt,
     lastTickAt: bot.lastTickAt,
@@ -85,7 +88,7 @@ function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T>
   ]);
 }
 
-export async function startBot(symbols: TickwireBase[], useAi: boolean, target = 0) {
+export async function startBot(symbols: TickwireBase[], useAi: boolean, target = 0, mode: "scalp" | "hft" = "scalp") {
   const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
   if (!cleanSymbols.length) return { ok: false as const, error: "Pick at least one pair (XAUUSD or BTCUSD)." };
   try {
@@ -95,6 +98,8 @@ export async function startBot(symbols: TickwireBase[], useAi: boolean, target =
     if (!wasRunning || !bot.baselineEquity) bot.baselineEquity = v.info?.equity ?? null;
     bot.symbols = cleanSymbols;
     bot.useAi = true; // AI filter always on
+    bot.mode = mode === "hft" ? "hft" : "scalp";
+    (globalThis as { __bzArm?: () => void }).__bzArm?.();
     bot.running = true;
     bot.startedAt = bot.startedAt && wasRunning ? bot.startedAt : new Date().toISOString();
     bot.target = Number.isFinite(Number(target)) && Number(target) > 0 ? Number(target) : 0;
@@ -105,7 +110,7 @@ export async function startBot(symbols: TickwireBase[], useAi: boolean, target =
     bot.lastSkipNote = {};
     addLog({
       kind: "info",
-      text: `${wasRunning ? "Robot settings updated" : "Robot started"} on ${cleanSymbols.join(", ")}${bot.target ? ` · target ${bot.target}` : ""}. Analysing now.`,
+      text: `${wasRunning ? "Robot settings updated" : "Robot started"} on ${cleanSymbols.join(", ")} · ${bot.mode === "hft" ? "HFT" : "scalping"}${bot.target ? ` · target ${bot.target}` : ""}. Analysing now.`,
     });
     void persist();
     void logAudit("admin", "tickwire_bot_start", cleanSymbols.join(","));
@@ -695,14 +700,14 @@ export async function tick() {
           if (bot.lastSkipNote[base] !== key) { bot.lastSkipNote[base] = key; addLog({ kind: "skip", symbol: m.symbol, text: scan }); }
           continue;
         }
-        if (bot.lastCandle[base] === cand.candleTimeMs) {
+        if (bot.mode !== "hft" && bot.lastCandle[base] === cand.candleTimeMs) {
           bot.status[base] = `${openHere > 0 ? `${openHere} open · ` : ""}Analysing ${m.symbol}`;
           continue;
         }
         const prevAtt = bot.attempts[base];
         const attemptsUsed = prevAtt && prevAtt.candle === cand.candleTimeMs ? prevAtt.count : 0;
         if (attemptsUsed >= 3) { bot.status[base] = `Retry limit reached on last signal`; continue; }
-        if (attemptsUsed > 0 && now - (prevAtt?.lastAt || 0) < 12_000) { bot.status[base] = "Analysing…"; continue; }
+        if (attemptsUsed > 0 && now - (prevAtt?.lastAt || 0) < (bot.mode === "hft" ? 2_000 : 12_000)) { bot.status[base] = "Analysing…"; continue; }
 
         let aiModel: string | undefined;
         if (bot.useAi) {
@@ -767,18 +772,25 @@ let started = false;
 export function startTickwireBotLoop() {
   if (started) return;
   started = true;
-  getKv<{ running: boolean; symbols: TickwireBase[]; useAi: boolean; startedAt: string | null; target?: number }>("tw_bot").then((v) => {
+  getKv<{ running: boolean; symbols: TickwireBase[]; useAi: boolean; mode?: "scalp" | "hft"; startedAt: string | null; target?: number }>("tw_bot").then((v) => {
     if (v?.running) {
       bot.running = true;
       bot.symbols = v.symbols?.length ? v.symbols : bot.symbols;
       bot.useAi = v.useAi === true;
+      bot.mode = v.mode === "hft" ? "hft" : "scalp";
       bot.startedAt = v.startedAt || new Date().toISOString();
       bot.target = v.target || 0;
       addLog({ kind: "info", text: "Resumed robot state after server restart." });
     }
   }).catch(() => undefined);
-  const t = setInterval(() => void tick(), TICK_MS);
-  t.unref?.();
+  let tickTimer: ReturnType<typeof setInterval> | null = null;
+  const arm = () => {
+    if (tickTimer) clearInterval(tickTimer);
+    tickTimer = setInterval(() => void tick(), bot.mode === "hft" ? HFT_TICK_MS : TICK_MS);
+    tickTimer.unref?.();
+  };
+  arm();
+  (globalThis as { __bzArm?: () => void }).__bzArm = arm;
 }
 
 
@@ -797,7 +809,7 @@ export async function resetSession() {
   } catch { /* still stamp the time */ }
   await setKv("tw_session", { at, seenIds: seen }).catch(() => undefined);
   addLog({ kind: "info", text: "Session reset. Trades, P&L and win rate are zero until new trades after this reset." });
-  await setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: bot.useAi, startedAt: bot.startedAt, target: bot.target }).catch(() => undefined);
+  await setKv("tw_bot", { running: bot.running, symbols: bot.symbols, useAi: bot.useAi, mode: bot.mode, startedAt: bot.startedAt, target: bot.target }).catch(() => undefined);
   return { ok: true as const, sessionStartedAt: at, ignoredDeals: seen.length };
 }
 

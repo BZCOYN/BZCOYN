@@ -9,6 +9,7 @@ export interface DeskBot {
   running: boolean;
   symbols: string[];
   useAi: boolean;
+  mode?: "scalp" | "hft";
   grokReady?: boolean;
   startedAt: string | null;
   lastTickAt: string | null;
