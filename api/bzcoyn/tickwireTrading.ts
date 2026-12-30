@@ -341,7 +341,7 @@ export async function analyzeWithAi(base: TickwireBase, opts: { timeoutMs?: numb
   if (aiMem.count >= AI_DAILY_CAP_FALLBACK) return { ok: false as const, error: `Daily AI request cap reached (${AI_DAILY_CAP_FALLBACK}). Trading is unaffected.` };
   const roles = await getModelRolesSafe();
   const candidates = [roles.primary, roles.reviewer].filter((m): m is NonNullable<typeof m> => Boolean(m));
-  if (process.env.XAI_API_KEY) candidates.unshift({ ...(candidates[0] || {}), provider: "xai", modelId: (process.env.XAI_MODEL || "").toLowerCase().includes("grok") ? process.env.XAI_MODEL! : "grok-4", label: "Grok", priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
+  if (process.env.XAI_API_KEY) candidates.unshift({ ...(candidates[0] || {}), provider: "xai", modelId: "grok-4", label: "Grok", priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
   for (const x of extraAiModels().reverse()) candidates.unshift({ ...(candidates[0] || {}), provider: "openai", modelId: x, label: x, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
   for (const f of FREE_FALLBACKS) if (!candidates.some((c) => c.modelId === f)) candidates.push({ ...(candidates[0] || {}), provider: "openrouter", modelId: f, label: f, priceIn: "0", priceOut: "0" } as (typeof candidates)[number]);
   aiMem.count += 1;

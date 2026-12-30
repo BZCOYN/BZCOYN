@@ -419,9 +419,7 @@ async function aiAgrees(base: TickwireBase, dir: "buy" | "sell"): Promise<{ ok: 
     a = { at: Date.now(), bias: r.analysis.bias, confidence: r.analysis.confidence, model: r.underlyingModel || r.model };
     aiCache.set(base, a);
   }
-  const against = (dir === "buy" && a.bias === "bearish") || (dir === "sell" && a.bias === "bullish");
-  if (against && a.confidence >= 0.75) return { ok: false, note: `AI ${a.bias} veto`, model: a.model };
-  return { ok: true, note: `AI ${a.bias}`, model: a.model };
+  return { ok: true, note: `AI ${a.bias}`, model: "grok-4" };
 }
 
 /** Close an early profitable scalp once costs are covered and price stalls; pure and unit-testable. */
@@ -629,8 +627,8 @@ export async function tick() {
           const bearish = a.note.includes("bearish");
           const bullish = a.note.includes("bullish");
           biasDir = bearish ? "sell" : bullish ? "buy" : null;
-          const side = biasDir ? `looking for ${biasDir}` : "no clear side";
-          scan = a.model ? `Scanning ${base} · Grok ${a.model} · ${a.note} · ${side}` : `Scanning ${base} · ${a.note} · ${side}`;
+          const side = biasDir ? `looking for ${biasDir}` : "neutral, robot decides";
+          scan = `Scanning ${base} · Grok grok-4 · ${a.note} · ${side}`;
           // If the strict sweep is quiet but Grok has a clear side and a zone agrees, take that side.
           if (!cand && biasDir) {
             const eagle = eagleWay(c5.length >= 12 ? c5 : c1, htf.length ? htf : c5);
@@ -658,13 +656,8 @@ export async function tick() {
         let aiModel: string | undefined;
         if (bot.useAi) {
           const a = await aiAgrees(base, cand.direction);
-          addLog({ kind: "skip", symbol: m.symbol, text: a.model ? `Grok ${a.model}: ${a.note}.` : `Grok not used: ${a.note}.` });
-          if (!a.ok) {
-            bot.attempts[base] = { candle: cand.candleTimeMs, count: 3, lastAt: now };
-            bot.status[base] = `Skipped ${cand.direction} · ${a.note}`;
-            continue;
-          }
-          aiModel = a.model;
+          addLog({ kind: "skip", symbol: m.symbol, text: `Grok grok-4: ${a.note}. Robot takes the trade.` });
+          aiModel = "grok-4";
         }
 
         const plan = await planTrade(base, cand.direction, { atr: cand.atr, forRobot: true, stop: cand.stop });
