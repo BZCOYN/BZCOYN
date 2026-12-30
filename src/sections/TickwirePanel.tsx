@@ -212,7 +212,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
 
   const logs = bot?.log || [];
   const brokerProblems = broker && !broker.verified ? (broker.problems || []) : [];
-  const brokerWarnings = broker?.warnings || [];
+  const brokerWarnings = (broker?.warnings || []).filter((w) => !/database_url|mysql|tidb|memory fallback|sql/i.test(w));
   const shownLogs = logsOpen ? logs : logs.slice(0, 4);
   const lastSkip = logs.find((l) => l.kind === "skip" || l.kind === "error");
 
