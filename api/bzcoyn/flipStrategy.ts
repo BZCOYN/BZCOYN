@@ -588,7 +588,7 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
       return {
         actions,
         status: `Topping up stop pair · BUY STOP ×${needBuy} / SELL STOP ×${needSell} missing`,
-        logText: `Topped up stop pair: placed ${needBuy} missing BUY STOP and ${needSell} missing SELL STOP without touching the other side.`,
+        logText: `Sending ${needBuy} BUY STOP and ${needSell} SELL STOP. Waiting for MT5 to confirm.`,
         logKind: "info",
       };
     }

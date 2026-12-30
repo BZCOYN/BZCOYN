@@ -268,13 +268,12 @@ async function executePlanActions(base: TickwireBase, symbol: string, actions: F
       if (r.ok) {
         placedBySide[a.side].push(a.openPrice);
         invalidateCache(`tw:orders:${id}`);
-      } else if (r.state === "not_sent" || r.state === "rejected") {
-        // Definitely not placed: release its slot marker so next tick can retry cleanly.
+      } else {
         clearRecentPlacementFor(st, a.side, a.openPrice);
         if (r.code !== "LOCAL_RATE_BUDGET") {
           placeBlock.set(`${base}:${a.side}`, Date.now() + (r.code === "STOP_TOO_CLOSE" ? 1500 : 2_500));
-          if (noteSkipLog(`${base}:place:${r.code}`, r.message)) onLog("skip", `Pending ${a.side === "buy" ? "BUY STOP" : "SELL STOP"} rejected: ${r.message}`);
         }
+        onLog("error", `${a.side === "buy" ? "BUY STOP" : "SELL STOP"} not on MT5: ${r.code || "rejected"} · ${(r.message || "no broker reason").slice(0, 140)}`);
       }
       // On "unknown" timeout: leave recent marker for its short window; next tick reconciles via broker /orders.
       void i;

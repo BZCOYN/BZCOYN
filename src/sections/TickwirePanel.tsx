@@ -19,11 +19,11 @@ function loadPrefs(): Prefs {
         target: "", hideNumbers: Boolean(p.hideNumbers),
         lotSize: "0.01",
         orders: typeof p.orders === "string" && p.orders ? p.orders : "1",
-        basket: "1",
+        basket: "5",
       };
     }
   } catch { /* ignore */ }
-  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "", hideNumbers: false, lotSize: "0.01", orders: "1", basket: "1" };
+  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "", hideNumbers: false, lotSize: "0.01", orders: "1", basket: "5" };
 }
 
 function pairLogo(base: string): string {
