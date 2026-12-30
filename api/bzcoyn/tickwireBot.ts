@@ -143,7 +143,7 @@ export async function startBot(
     if (!bot.baselineEquity || !wasRunning) bot.baselineEquity = v.info?.equity ?? null;
     bot.symbols = cleanSymbols;
     bot.useAi = true; // background advisor only; never sits in order path
-    bot.mode = mode === "hft" ? "hft" : "scalp";
+    bot.mode = "hft";
     bot.lotSize = lot.text;
     bot.orders = ord.num;
     bot.accountFp = fp;

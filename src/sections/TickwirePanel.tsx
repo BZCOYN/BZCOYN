@@ -51,7 +51,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [initialPrefs] = useState<Prefs>(loadPrefs);
   const [overrides, setOverrides] = useState<Partial<Prefs>>({});
   const [hideNumbers, setHideNumbers] = useState<boolean>(() => loadPrefs().hideNumbers);
-  const [mode, setMode] = useState<"scalp" | "hft">("scalp");
+  const mode = "hft" as const;
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [busyBot, setBusyBot] = useState(false);
   const [busyTarget, setBusyTarget] = useState(false);
@@ -342,14 +342,45 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           </div>
 
 
-          <div className="mt-4 flex items-center justify-between text-[11px]">
-            <span className="text-[#8fb3a0]">Mode</span>
-            <span className="text-[10px] text-[#6fa88b]">{mode === "hft" ? "One-minute fast scalps" : "Normal scalping"}</span>
+
+        {/* Target */}
+        <section className="panel mt-3 rounded-3xl p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display flex items-center gap-2 text-sm font-semibold text-white">
+              <Target className="h-4 w-4 text-[#00F48E]" /> Target
+            </h2>
+            <span className="font-mono-num text-xs text-[#8fb3a0]">
+              {hideNumbers ? "••••" : `${formatMoney(Math.max(0, floating ?? 0))} / ${targetNum > 0 ? formatMoney(targetNum) : "off"}`}
+            </span>
           </div>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <button type="button" disabled={live} onClick={() => setMode("scalp")} className={`min-h-[40px] rounded-xl text-xs font-semibold ${mode === "scalp" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>Scalping</button>
-            <button type="button" disabled={live} onClick={() => setMode("hft")} className={`min-h-[40px] rounded-xl text-xs font-semibold ${mode === "hft" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>HFT</button>
+          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[#00F48E]/10" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} aria-label="Profit target progress">
+            <div className="h-full rounded-full bg-[#00F48E] transition-[width] duration-300" style={{ width: `${progress}%` }} />
           </div>
+          <div className="mt-3 flex gap-2">
+            <input
+              className="input-dark min-h-[44px] flex-1 py-2 font-mono-num text-sm"
+              inputMode="decimal"
+              value={target}
+              onChange={(e) => setOverrides((o) => ({ ...o, target: e.target.value.replace(/[^0-9.]/g, "") }))}
+              placeholder={`Target in ${currency}`}
+              aria-label={`Profit target in ${currency}`}
+            />
+            <button
+              type="button"
+              onClick={() => void saveTarget()}
+              disabled={!targetDirty || busyTarget}
+              className="btn-ghost min-h-[44px] rounded-xl px-3.5 text-xs font-semibold"
+            >
+              {busyTarget ? "Saving…" : targetDirty ? "Save" : "Saved"}
+            </button>
+          </div>
+          <p className={`mt-2 text-[11px] leading-relaxed ${bot?.targetHit ? "font-semibold text-[#00F48E]" : "text-[#8fb3a0]"}`}>
+            {bot?.targetHit
+              ? "Target reached. Press Start to run the same target again. It counts from zero."
+              : `Robot stops when open profit reaches this target. Press Start again to use the same amount.`}
+          </p>
+        </section>
+
 
           <div className="mt-3.5 grid grid-cols-2 gap-2.5">
             <div>
@@ -427,44 +458,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           >
             {busyBot ? <><span className="spinner" /> {live ? "Stopping…" : "Starting engine…"}</> : live ? <><Square className="h-4 w-4" /> Stop robot</> : <><Play className="h-4 w-4 fill-current" /> Start robot</>}
           </button>
-        </section>
-
-        {/* Daily target */}
-        <section className="panel mt-3 rounded-3xl p-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display flex items-center gap-2 text-sm font-semibold text-white">
-              <Target className="h-4 w-4 text-[#00F48E]" /> Daily target
-            </h2>
-            <span className="font-mono-num text-xs text-[#8fb3a0]">
-              {hideNumbers ? "••••" : `${formatMoney(Math.max(0, floating ?? 0))} / ${targetNum > 0 ? formatMoney(targetNum) : "off"}`}
-            </span>
-          </div>
-          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[#00F48E]/10" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} aria-label="Profit target progress">
-            <div className="h-full rounded-full bg-[#00F48E] transition-[width] duration-300" style={{ width: `${progress}%` }} />
-          </div>
-          <div className="mt-3 flex gap-2">
-            <input
-              className="input-dark min-h-[44px] flex-1 py-2 font-mono-num text-sm"
-              inputMode="decimal"
-              value={target}
-              onChange={(e) => setOverrides((o) => ({ ...o, target: e.target.value.replace(/[^0-9.]/g, "") }))}
-              placeholder={`Target in ${currency}`}
-              aria-label={`Profit target in ${currency}`}
-            />
-            <button
-              type="button"
-              onClick={() => void saveTarget()}
-              disabled={!targetDirty || busyTarget}
-              className="btn-ghost min-h-[44px] rounded-xl px-3.5 text-xs font-semibold"
-            >
-              {busyTarget ? "Saving…" : targetDirty ? "Save" : "Saved"}
-            </button>
-          </div>
-          <p className={`mt-2 text-[11px] leading-relaxed ${bot?.targetHit ? "font-semibold text-[#00F48E]" : "text-[#8fb3a0]"}`}>
-            {bot?.targetHit
-              ? "Target reached. Set any new target and press Start. It starts from zero again."
-              : `Robot stops when floating or today's net profit (${currency}) reaches your target. Today's net: ${stats?.todayNetProfit != null ? formatMoney(stats.todayNetProfit, true) : "—"}.`}
-          </p>
         </section>
 
         {/* Live trades */}
