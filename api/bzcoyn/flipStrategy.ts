@@ -151,8 +151,8 @@ export function computeFlipDistances(p: {
     pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
     trailStep: Math.max(p.tickSize * 10, atr * 0.1),
     minStopDist: brokerMin, maxSpreadPrice,
-    trailCooldownMs: (p.mode === "hft" ? 900 : 1400) * Math.max(1, legFactor * 0.7),
-    pendCooldownMs: (p.mode === "hft" ? 1200 : 1800) * Math.max(1, legFactor * 0.7),
+    trailCooldownMs: (p.mode === "hft" ? 200 : 1400) * Math.max(1, legFactor * 0.7),
+    pendCooldownMs: (p.mode === "hft" ? 200 : 1800) * Math.max(1, legFactor * 0.7),
     rearmDelayMs: p.mode === "hft" ? 2000 : 4000,
     pairPatienceMs: p.mode === "hft" ? 12000 : 20000,
     momentumOpts: {
@@ -593,13 +593,9 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
 
   // Filter says do not arm a new pair right now.
   if (ownPend.length > 0) {
-    if (s.disarmSince == null) s.disarmSince = now;
-    const why = !aiOk && !mOk ? "Grok/momentum pause" : !aiOk ? "Grok flagged chop/news" : "weak M1 momentum";
-    if (now - s.disarmSince >= dist.pairPatienceMs) {
-      cancelAllOwn();
-      return { actions, status: `Pair disarmed · ${why}`, logText: `Cancelled armed stop pair after ${Math.round((now - s.disarmSince) / 1000)}s of ${why} so it cannot whipsaw in chop.`, logKind: "skip" };
-    }
-    return { actions, status: `Armed pair held (${why} · cancel in ${Math.max(0, Math.ceil((dist.pairPatienceMs - (now - s.disarmSince)) / 1000))}s)` };
+    // Videos: stops appear, move and get replaced with price. They are not cancelled after a timer.
+    s.disarmSince = null;
+    return { actions, status: "Stops live · following price" };
   }
   return { actions, status: !aiOk ? "Paused by Grok background filter (rules continue)" : `Waiting for M1 momentum · ${input.momentum.reason}` };
 }
