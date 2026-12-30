@@ -8,6 +8,26 @@ import TargetRiskPanel from "@/components/TargetRiskPanel";
 
 type Msg = { kind: "ok" | "err"; text: string };
 
+
+function GoldStopCard() {
+  const [min, setMin] = React.useState("25");
+  const [max, setMax] = React.useState("70");
+  const [msg, setMsg] = React.useState("");
+  React.useEffect(() => { apiFetch<{ min: number; max: number }>("/api/admin/gold-stop").then((r) => { setMin(String(r.min)); setMax(String(r.max)); }).catch(() => undefined); }, []);
+  return (
+    <div className="panel rounded-3xl p-5">
+      <p className="font-semibold">Gold stop loss</p>
+      <p className="mt-1 text-xs text-[#9aa4b2]">Auto. Quiet candle uses the low number. A bigger candle steps up. It never goes past the high number. 25, 30, 50, 70 points.</p>
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <label className="text-xs text-[#9aa4b2]">From<input className="input-dark mt-1 block w-24 font-mono-num" value={min} onChange={(e) => setMin(e.target.value.replace(/[^0-9]/g, ""))} /></label>
+        <label className="text-xs text-[#9aa4b2]">Up to<input className="input-dark mt-1 block w-24 font-mono-num" value={max} onChange={(e) => setMax(e.target.value.replace(/[^0-9]/g, ""))} /></label>
+        <button className="btn-ghost rounded-xl px-4 py-2 text-xs" onClick={async () => { await apiFetch("/api/admin/gold-stop", { method: "POST", body: JSON.stringify({ min: Number(min) || 25, max: Number(max) || 70 }) }); setMsg("Saved"); }}>Save</button>
+        {msg && <span className="text-xs text-[#9ec8ff]">{msg}</span>}
+      </div>
+    </div>
+  );
+}
+
 function SessionReport() {
   const [r, setR] = React.useState<{ timezone: string; sessionsNote: string; sourceNote?: string; bestPair: string | null; bestSession: string | null; pairs: { pair: string; trades: number; net: number }[]; sessions: { session: string; trades: number; net: number }[] } | null>(null);
   React.useEffect(() => { apiFetch<NonNullable<typeof r>>("/api/admin/session-report").then(setR).catch(() => setR(null)); }, []);
@@ -65,7 +85,7 @@ export default function Admin() {
       </div>}
       
         <div className="panel mt-4 rounded-2xl p-4"><p className="text-[10px] uppercase tracking-[0.16em] text-[#6fb1ff]">Desk mode</p><p className="font-display mt-1 text-base font-semibold">HFT</p><p className="mt-1 text-xs leading-relaxed text-[#9aa4b2]">The main desk is locked to HFT. Scalping stays here if you ever need it. Clients do not see this switch.</p></div>
-{tab === "trading" && <SessionReport />}
+{tab === "trading" && <><GoldStopCard /><SessionReport /></>}
       {tab === "trading" && <div className="mt-4 space-y-5"><TargetRiskPanel overview={ov} reload={reload} setMsg={setMsg} /><div className="panel rounded-3xl p-5"><p className="font-semibold">Live trading switch: {ov.settings.liveTradingEnabled ? "ON" : "OFF (default)"}</p><p className="mt-1 text-xs text-[#9aa4b2]">Unknown account environment is treated as live. Demo verification still obeys all risk gates.</p><div className="mt-3 flex flex-wrap gap-2"><input className="input-dark max-w-xs font-mono-num" placeholder="Type ENABLE LIVE TRADING" value={liveConfirm} onChange={(e) => setLiveConfirm(e.target.value)} /><button onClick={async () => { await apiFetch("/api/admin/settings", { method: "POST", body: JSON.stringify({ liveTradingEnabled: !ov.settings.liveTradingEnabled, confirmText: liveConfirm }) }); setLiveConfirm(""); await reload(); }} className="btn-ghost rounded-xl px-4 text-xs">{ov.settings.liveTradingEnabled ? "Turn live OFF" : "Confirm & turn live ON"}</button></div></div></div>}
       {tab === "connections" && <div className="mt-4 grid gap-3 sm:grid-cols-2">{connTargets.map((t) => <div key={t} className="panel rounded-2xl p-4"><div className="flex items-center justify-between"><span className="font-mono-num text-xs uppercase">{t}</span><button onClick={async () => { const r = await apiFetch<{ message: string; ok: boolean }>("/api/admin/connections/test", { method: "POST", body: JSON.stringify({ target: t }) }); setResults((x) => ({ ...x, [t]: r.message })); }} className="btn-ghost rounded-xl px-3 py-2 text-xs">Test</button></div>{results[t] && <p className="mt-2 text-xs text-[#9ec8ff]">{results[t]}</p>}</div>)}</div>}
       {tab === "members" && <div className="panel mt-4 rounded-3xl p-6"><p className="font-display text-lg font-semibold">Members</p><p className="mt-2 text-sm text-[#9aa4b2]">Coming soon. Sign-up stays off until the robot itself is solid. Only you can use it for now.</p></div>}

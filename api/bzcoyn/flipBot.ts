@@ -24,15 +24,22 @@ import {
   type DemoVerification, type TwOrderOutcome,
 } from "./tickwireTrading";
 import {
-  computeFlipDistances, computeBaseMomentum, initialFlipSymbolState, planFlipActions,
+  computeFlipDistances, computeBaseMomentum, initialFlipSymbolState, planFlipActions, setGoldStopRange,
   type FlipAction, type FlipMode, type FlipSymbolState, type FlipLegView, type FlipPendingView,
 } from "./flipStrategy";
 import { getTwDailyLossState, getUsdHighImpactNews, isMetalsRolloverWindow } from "./flipGuards";
 import { getFlipAiGate, kickFlipAiBackground } from "./flipAi";
 import { ORDER_COMMENT, isBrokerSessionOpen } from "./config";
-import { logAudit } from "./store";
+import { logAudit, getKv } from "./store";
 
 const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
+let goldSl = { min: 25, max: 70, at: 0 };
+async function goldStopPoints(): Promise<{ min: number; max: number }> {
+  if (Date.now() - goldSl.at < 30_000) return goldSl;
+  const v = await getKv<{ min: number; max: number }>("gold_sl_points").catch(() => null);
+  goldSl = { min: v?.min ?? 25, max: v?.max ?? 70, at: Date.now() };
+  return goldSl;
+}
 export const FLIP_ORDER_COMMENT = ORDER_COMMENT; // brand comment on the trade
 const BOT_CLIENT_PREFIX = "bzf";
 
@@ -87,6 +94,29 @@ function getClosedM1(symbol: string): Promise<Candle[]> {
 function getFormingM1(symbol: string): Promise<TwCandle | null> {
   const id = tickwireConfig().accountId;
   return cachedLoad(`tw:forming:${id}:${symbol}:1m`, 2_000, () => tw.currentCandle(id, symbol, "1m", 4_000), { timeoutMs: 4_500, staleForMs: 0 }).catch(() => null);
+}
+
+
+function getClosedM5(symbol: string): Promise<Candle[]> {
+  const id = tickwireConfig().accountId;
+  return cachedLoad(`tw:candles:${id}:${symbol}:5m`, 20_000, () => tw.candles(id, symbol, "5m", 40, 6_000).then((rows) => rows.map(mapCandle).sort((a, b) => a.timeMs - b.timeMs)), { timeoutMs: 7_000, staleForMs: 60_000 })
+    .then((all) => all.filter((c) => Number.isFinite(c.timeMs)).slice(-30))
+    .catch(() => [] as Candle[]);
+}
+
+/** True when price is reacting off a recent M5 demand (buy) or supply (sell) zone. */
+async function zoneAgrees(symbol: string, side: "buy" | "sell", price: number, atr: number): Promise<boolean> {
+  const bars = await getClosedM5(symbol);
+  if (bars.length < 8) return true;
+  const band = Math.max(atr, 0.3);
+  let demand = Infinity, supply = -Infinity;
+  for (let i = 2; i < bars.length - 1; i++) {
+    const b = bars[i];
+    if (b.low <= bars[i - 1].low && b.low <= bars[i + 1].low) demand = Math.min(demand, b.low);
+    if (b.high >= bars[i - 1].high && b.high >= bars[i + 1].high) supply = Math.max(supply, b.high);
+  }
+  if (side === "buy") return demand < Infinity && price - demand <= band * 2 && price >= demand - band;
+  return supply > -Infinity && supply - price <= band * 2 && price <= supply + band;
 }
 
 function orderSideOf(o: TwOrder): "buy" | "sell" | null {
@@ -384,10 +414,15 @@ async function runFlipBaseTick(
     const spreadPrice = Math.max(0, price.ask - price.bid);
     const atrQuick = atrSeries(c1, 14).at(-1) || Math.max(spreadPrice * 4, 0.5);
     const lotNum = Number(ctx.lotSize), orders = ctx.orders;
+    if (base === "XAUUSD") { const g = await goldStopPoints(); setGoldStopRange(g.min, g.max); }
     const dist = computeFlipDistances({ base, mode: ctx.mode, atr: atrQuick, point, tickSize, stopsLevelPoints: spec.stopsLevel, spreadPrice, orders });
     const midQuote = (price.bid + price.ask) / 2;
     const formingCandle: Candle | null = forming ? { timeMs: Date.parse(forming.time), open: forming.open, high: Math.max(forming.high, midQuote), low: Math.min(forming.low, midQuote), close: midQuote, spread: forming.spread ?? 0 } : null;
     const momentum = computeBaseMomentum(base, ctx.mode, c1, formingCandle, price.bid, price.ask, orders, point, tickSize, spec.stopsLevel);
+    if (momentum.direction) {
+      const ok = await zoneAgrees(symbol, momentum.direction, (price.bid + price.ask) / 2, momentum.atr || atrQuick);
+      if (!ok) momentum.direction = null;
+    }
 
     // Sizing check against broker limits & free margin.
     let sizingError: string | null = null;

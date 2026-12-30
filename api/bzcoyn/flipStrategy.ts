@@ -111,6 +111,8 @@ export function brokerMinStopDist(point: number, tickSize: number, stopsLevelPoi
  * ~0.30 flip distance from the brief) and scaled by ATR for BTCUSD. Every distance is also
  * bounded from below by broker stops level and current spread so orders are not rejected.
  */
+export const goldStopRange = { min: 25, max: 70 };
+export function setGoldStopRange(min: number, max: number) { goldStopRange.min = min; goldStopRange.max = max; }
 export function computeFlipDistances(p: {
   base: "XAUUSD" | "BTCUSD"; mode: FlipMode; atr: number; point: number; tickSize: number;
   stopsLevelPoints?: number | null; spreadPrice: number; orders: number; minLot?: number;
@@ -121,9 +123,14 @@ export function computeFlipDistances(p: {
   const legFactor = Math.max(1, p.orders);
 
   if (isGold) {
-    const pairGap = Math.max(1.5, 2 * brokerMin + p.spreadPrice);
-    const initStopDist = Math.max(1.2, brokerMin + p.spreadPrice);
-    const trailDist = Math.max(0.25, brokerMin * 0.5);
+    // 25 to 70 points. Quiet candle uses 25, a bigger candle steps to 30, 50, then 70.
+    const pt = 0.01;
+    const atrPts = atr / pt;
+    const lo = goldStopRange.min, hi = goldStopRange.max;
+    const stopPts = atrPts < 20 ? lo : atrPts < 35 ? Math.round(lo + (hi - lo) * 0.15) : atrPts < 55 ? Math.round(lo + (hi - lo) * 0.55) : hi;
+    const pairGap = Math.max(25 * pt, 2 * brokerMin + p.spreadPrice);
+    const initStopDist = Math.max(stopPts * pt, brokerMin + p.spreadPrice);
+    const trailDist = Math.max(15 * pt, brokerMin * 0.5);
     const maxSpreadPrice = Math.min(0.35, Math.max(0.3, 0.25 * atr));
     return {
       pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
@@ -233,11 +240,14 @@ export function computeMomentumSignal(closedM1: Candle[], forming: Candle | null
   const bullImpulse = body > 0 && bodyAtr >= o.minBodyAtr && closePos >= 0.62 && e9 > e21 && ker >= o.minKer;
   const bearImpulse = body < 0 && bodyAtr >= o.minBodyAtr && closePos <= 0.38 && e9 < e21 && ker >= o.minKer;
 
-  if (bullBreak || bullImpulse) {
-    return { direction: "buy", ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: bullBreak ? `bullish break ${hi.toFixed(2)}` : "forming bullish impulse" };
+  const c1 = closedM1[n - 1], c2 = closedM1[n - 2];
+  const twoUp = c1.close > c1.open && c2.close > c2.open;
+  const twoDown = c1.close < c1.open && c2.close < c2.open;
+  if ((bullBreak || bullImpulse) && twoUp) {
+    return { direction: "buy", ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: bullBreak ? `bullish break ${hi.toFixed(2)} · 2 candles up` : "2 candles up" };
   }
-  if (bearBreak || bearImpulse) {
-    return { direction: "sell", ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: bearBreak ? `bearish break ${lo.toFixed(2)}` : "forming bearish impulse" };
+  if ((bearBreak || bearImpulse) && twoDown) {
+    return { direction: "sell", ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: bearBreak ? `bearish break ${lo.toFixed(2)} · 2 candles down` : "2 candles down" };
   }
   return {
     direction: null, ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown,

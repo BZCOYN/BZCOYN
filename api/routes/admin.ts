@@ -76,4 +76,15 @@ route.get("/session-report", async (c) => {
     return c.json({ timezone: "Africa/Johannesburg (UTC+2)", sessionsNote: "", bestPair: null, bestSession: null, pairs: [], sessions: [] });
   }
 });
+route.get("/gold-stop", async (c) => {
+  const v = await getKv<{ min: number; max: number }>("gold_sl_points").catch(() => null);
+  return c.json({ min: v?.min ?? 25, max: v?.max ?? 70 });
+});
+route.post("/gold-stop", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { min?: number; max?: number };
+  const min = Math.max(5, Math.min(200, Number(b.min) || 25));
+  const max = Math.max(min, Math.min(300, Number(b.max) || 70));
+  await setKv("gold_sl_points", { min, max });
+  return c.json({ ok: true, min, max });
+});
 export const adminRoutes = route;
