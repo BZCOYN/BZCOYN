@@ -33,11 +33,11 @@ import { ORDER_COMMENT, isBrokerSessionOpen } from "./config";
 import { logAudit } from "./store";
 
 const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
-export const FLIP_ORDER_COMMENT = ORDER_COMMENT; // "BZCOYN 1.0" (<= 12 chars in pending payload)
+export const FLIP_ORDER_COMMENT = ORDER_COMMENT; // brand comment on the trade
 const BOT_CLIENT_PREFIX = "bzf";
 
 export const isBotOwnedPending = (o: Pick<TwOrder, "comment" | "clientId">): boolean =>
-  Boolean(o.comment && (o.comment.startsWith("BZCOYN") || o.comment.startsWith("bzf"))) || Boolean(o.clientId && o.clientId.startsWith(BOT_CLIENT_PREFIX));
+  Boolean(o.comment && (o.comment.startsWith("BZCOYN") || o.comment.startsWith("POWERED") || o.comment.startsWith("bzf"))) || Boolean(o.clientId && o.clientId.startsWith(BOT_CLIENT_PREFIX));
 
 const symbolStates = new Map<string, FlipSymbolState>();
 const placeBlock = new Map<string, number>();

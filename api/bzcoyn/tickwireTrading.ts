@@ -331,7 +331,7 @@ export async function placeTickwirePendingOrder(p: {
   const body: Record<string, unknown> = {
     actionType: p.side === "buy" ? "ORDER_TYPE_BUY_STOP" : "ORDER_TYPE_SELL_STOP",
     symbol, volume: vol, openPrice, stopLoss: sl,
-    comment: (p.comment || ORDER_COMMENT).slice(0, 12),
+    comment: (p.comment || ORDER_COMMENT).slice(0, 31),
     ...(p.clientId ? { clientId: p.clientId.slice(0, 18) } : {}),
   };
   return twTradeLimited(body, p.idempotencyKey, `BZCOYN ${p.side === "buy" ? "BUY STOP" : "SELL STOP"} flip order`, { priority: "normal", timeoutMs: 14_000 });
