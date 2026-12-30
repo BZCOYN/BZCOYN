@@ -44,7 +44,7 @@ export async function verifyDemoAccount(): Promise<DemoVerification> {
   else reasons.push("Account state could not be read from Tickwire.");
   out.health = healthR.status === "fulfilled" ? healthR.value : { status: "down", connected: false, reasons: [] };
   out.connected = out.health.connected === true && acc?.connectionStatus === "CONNECTED";
-  if (!out.connected) reasons.push(`Tickwire terminal is not connected (state ${out.state ?? "?"}, acc ? out.connectionStatus : "unreachable"}, health ${out.health.status}).`.replace("acc ? out.connectionStatus", "acc?.connectionStatus"));
+  if (!out.connected) reasons.push(`Tickwire terminal is not connected (state ${out.state ?? "?"}, ${acc?.connectionStatus ?? "unreachable"}, health ${out.health.status}).`);
   if (infoR.status === "fulfilled") out.info = infoR.value;
   else reasons.push("Account information unavailable from Tickwire.");
 
