@@ -54,7 +54,7 @@ export interface FlipTuneParams {
 }
 
 /** Tuned multipliers applied to live defaults (`tuning: undefined` everywhere uses this). `{}` = untuned 1x base. */
-export const LIVE_FLIP_TUNE: FlipTuneParams = { minKerMult: 1.5, trailStepMult: 1 };
+export const LIVE_FLIP_TUNE: FlipTuneParams = { minKerMult: 1, trailStepMult: 1 };
 
 export function tunedFlipDistances(
   base: "XAUUSD" | "BTCUSD", mode: FlipMode, atr: number, point: number, tickSize: number,
@@ -138,11 +138,11 @@ export function computeFlipDistances(p: {
       minStopDist: brokerMin, maxSpreadPrice,
       trailCooldownMs: (p.mode === "hft" ? 200 : 1200) * Math.max(1, legFactor * 0.7),
       pendCooldownMs: (p.mode === "hft" ? 200 : 1500) * Math.max(1, legFactor * 0.7),
-      rearmDelayMs: p.mode === "hft" ? 1500 : 3000,
+      rearmDelayMs: p.mode === "hft" ? 400 : 1200,
       pairPatienceMs: p.mode === "hft" ? 12000 : 20000,
       momentumOpts: {
-        minKer: p.mode === "hft" ? 0.12 : 0.3,
-        minBodyAtr: p.mode === "hft" ? 0.12 : 0.35,
+        minKer: p.mode === "hft" ? 0.05 : 0.12,
+        minBodyAtr: p.mode === "hft" ? 0.05 : 0.15,
         maxChaseAtr: p.mode === "hft" ? 6.0 : 2.0, maxBarRangeAtr: 4.5, breakLookback: 8, chopWindow: 6,
         maxSpreadPrice,
       },
@@ -160,11 +160,11 @@ export function computeFlipDistances(p: {
     minStopDist: brokerMin, maxSpreadPrice,
     trailCooldownMs: (p.mode === "hft" ? 200 : 1400) * Math.max(1, legFactor * 0.7),
     pendCooldownMs: (p.mode === "hft" ? 200 : 1800) * Math.max(1, legFactor * 0.7),
-    rearmDelayMs: p.mode === "hft" ? 2000 : 4000,
+    rearmDelayMs: p.mode === "hft" ? 600 : 1500,
     pairPatienceMs: p.mode === "hft" ? 12000 : 20000,
     momentumOpts: {
-      minKer: p.mode === "hft" ? 0.12 : 0.3,
-      minBodyAtr: p.mode === "hft" ? 0.12 : 0.35,
+      minKer: p.mode === "hft" ? 0.05 : 0.12,
+      minBodyAtr: p.mode === "hft" ? 0.05 : 0.15,
       maxChaseAtr: p.mode === "hft" ? 6.0 : 2.0, maxBarRangeAtr: 4.5, breakLookback: 8, chopWindow: 6,
       maxSpreadPrice,
     },
@@ -235,10 +235,10 @@ export function computeMomentumSignal(closedM1: Candle[], forming: Candle | null
     return { direction: null, ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: `move extended ${emaGapAtr.toFixed(1)} ATR from EMA21 (late entry guard)` };
   }
 
-  const bullBreak = breakUp && closePos >= 0.55 && ker >= o.minKer && e9 >= e21 - 0.1 * atr;
-  const bearBreak = breakDown && closePos <= 0.45 && ker >= o.minKer && e9 <= e21 + 0.1 * atr;
-  const bullImpulse = body > 0 && bodyAtr >= o.minBodyAtr && closePos >= 0.62 && e9 > e21 && ker >= o.minKer;
-  const bearImpulse = body < 0 && bodyAtr >= o.minBodyAtr && closePos <= 0.38 && e9 < e21 && ker >= o.minKer;
+  const bullBreak = breakUp && closePos >= 0.5 && ker >= o.minKer;
+  const bearBreak = breakDown && closePos <= 0.5 && ker >= o.minKer;
+  const bullImpulse = body > 0 && bodyAtr >= o.minBodyAtr && closePos >= 0.55 && ker >= o.minKer;
+  const bearImpulse = body < 0 && bodyAtr >= o.minBodyAtr && closePos <= 0.45 && ker >= o.minKer;
 
   const c1 = closedM1[n - 1], c2 = closedM1[n - 2];
   const twoUp = c1.close > c1.open && c2.close > c2.open;
