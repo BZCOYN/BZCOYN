@@ -304,14 +304,22 @@ export function nextCommonFlipStop(
   initStopDist: number,
   tickSize: number,
   digits: number,
+  spreadPrice = 0,
 ): number {
   const minD = Math.max(minStopDist, tickSize);
+  // Stage 1: once the move covers the spread plus a little, lock at entry so it cannot lose.
+  // Stage 2: once it is further in profit, follow close to price. Works on any lot and balance.
+  const cover = Math.max(spreadPrice * 2, tickSize * 4);
   if (side === "buy") {
-    const floor = Math.max(...currentStops.map((sl) => (sl != null && sl > 0 ? sl : entryRef - initStopDist)));
+    const profit = bid - entryRef;
+    const be = profit >= cover ? entryRef : entryRef - initStopDist;
+    const floor = Math.max(...currentStops.map((sl) => (sl != null && sl > 0 ? sl : be)), be);
     const common = Math.min(Math.max(floor, bid - trailDist), bid - minD);
     return roundTick(Math.max(tickSize, common), tickSize, digits, "down");
   }
-  const ceiling = Math.min(...currentStops.map((sl) => (sl != null && sl > 0 ? sl : entryRef + initStopDist)));
+  const profit = entryRef - ask;
+  const be = profit >= cover ? entryRef : entryRef + initStopDist;
+  const ceiling = Math.min(...currentStops.map((sl) => (sl != null && sl > 0 ? sl : be)), be);
   const common = Math.max(Math.min(ceiling, ask + trailDist), ask + minD);
   return roundTick(common, tickSize, digits, "up");
 }
@@ -425,7 +433,7 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
     const entryRef = legs.reduce((a, p) => a + p.openPrice, 0) / legs.length;
     const commonSl = nextCommonFlipStop(
       side, legs.map((l) => l.stopLoss), entryRef, input.bid, input.ask,
-      dist.trailDist, dist.minStopDist, dist.initStopDist, input.tickSize, input.digits,
+      dist.trailDist, dist.minStopDist, dist.initStopDist, input.tickSize, input.digits, spreadPrice,
     );
 
     const missingSl = legs.some((l) => l.stopLoss == null || l.stopLoss <= 0);
