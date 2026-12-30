@@ -1,4 +1,3 @@
-import { buildSessionReport } from "../bzcoyn/sessionReport";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import { z } from "zod";
@@ -12,12 +11,19 @@ import type { BenchmarkSummary, AdminOverviewDTO, ConnectionTestResult, MemberDT
 const route = new Hono(), failCounts = new Map<string, { n: number; first: number }>();
 route.get("/session", (c) => c.json({ authenticated: isAdmin(c), accessCodeConfigured: Boolean(process.env.ADMIN_ACCESS_CODE) }));
 route.post("/unlock", async (c) => {
-  const key = `admin-login:${clientIp(c)}`, now = Date.now(), rec = failCounts.get(key), active = rec && now - rec.first < 900_000 ? rec : null;
-  if (active && active.n >= 5) { const retryAfterSec = Math.max(1, Math.ceil((900_000 - (now - active.first)) / 1000)); return c.json({ error: `Too many wrong attempts. Retry in ${retryAfterSec}s.`, retryAfterSec, locked: true }, 429); }
-  const b = await c.req.json().catch(() => ({})) as { code?: string };
-  if (!process.env.ADMIN_ACCESS_CODE) return c.json({ error: "ADMIN_ACCESS_CODE is not configured.", code: "ADMIN_CODE_UNSET" }, 503);
-  if (!b.code || !verifyAccessCode(b.code)) { const r = failCounts.get(key); if (r && now - r.first < 900_000) r.n += 1; else failCounts.set(key, { n: 1, first: now }); return c.json({ error: "Incorrect access code.", locked: false }, 401); }
-  failCounts.delete(key); issueAdminSession(c); try { await logAudit("admin", "unlock", "Admin session opened"); } catch { /* audit is optional */ } return c.json({ authenticated: true });
+  try {
+    const key = `admin-login:${clientIp(c)}`, now = Date.now(), rec = failCounts.get(key), active = rec && now - rec.first < 900_000 ? rec : null;
+    if (active && active.n >= 5) { const retryAfterSec = Math.max(1, Math.ceil((900_000 - (now - active.first)) / 1000)); return c.json({ error: `Too many wrong attempts. Retry in ${retryAfterSec}s.`, retryAfterSec, locked: true }, 429); }
+    const b = await c.req.json().catch(() => ({})) as { code?: string };
+    if (!process.env.ADMIN_ACCESS_CODE) return c.json({ error: "ADMIN_ACCESS_CODE is not configured.", code: "ADMIN_CODE_UNSET" }, 503);
+    if (!b.code || !verifyAccessCode(b.code)) { const r = failCounts.get(key); if (r && now - r.first < 900_000) r.n += 1; else failCounts.set(key, { n: 1, first: now }); return c.json({ error: "Incorrect access code.", locked: false }, 401); }
+    failCounts.delete(key);
+    issueAdminSession(c);
+    try { await logAudit("admin", "unlock", "Admin session opened"); } catch { /* audit is optional */ }
+    return c.json({ authenticated: true });
+  } catch (e) {
+    return c.json({ error: e instanceof Error ? e.message : "Admin unlock failed." }, 500);
+  }
 });
 const guard: MiddlewareHandler = async (c, next) => !isAdmin(c) ? c.json({ error: "Owner authentication required.", code: "UNAUTHORIZED" }, 401) : next();
 route.post("/logout", (c) => { clearAdminSession(c); return c.json({ authenticated: false }); }); route.use("/*", guard);
@@ -62,5 +68,12 @@ route.post("/models/benchmark", async (c) => {
   const benchmark: BenchmarkSummary = { measuredAt: new Date().toISOString(), promptVersion: "regime-v1", runsPerModel: runs, results }; await setKv("last_benchmark", benchmark); return c.json({ ok: true, benchmark });
 });
 route.post("/daily-lock/unlock", async (c) => { const b = await c.req.json().catch(() => ({})) as { accountId?: string; currency?: string; confirmText?: string }; if (!b.accountId || b.confirmText !== "UNLOCK TODAY") return c.json({ error: 'Requires confirmText "UNLOCK TODAY"' }, 400); return c.json({ ok: true, record: await manualUnlockDailyLock(b.accountId, b.currency) }); });
-route.get("/session-report", async (c) => { try { return c.json(await buildSessionReport()); } catch { return c.json({ timezone: "Africa/Johannesburg (UTC+2)", sessionsNote: "", bestPair: null, bestSession: null, pairs: [], sessions: [] }); } });
+route.get("/session-report", async (c) => {
+  try {
+    const { buildSessionReport } = await import("../bzcoyn/sessionReport");
+    return c.json(await buildSessionReport());
+  } catch {
+    return c.json({ timezone: "Africa/Johannesburg (UTC+2)", sessionsNote: "", bestPair: null, bestSession: null, pairs: [], sessions: [] });
+  }
+});
 export const adminRoutes = route;
