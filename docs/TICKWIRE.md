@@ -9,12 +9,12 @@ Source of truth: https://tickwire.io/docs/ and https://tickwire.io/openapi.json.
 - `tests/tickwire.test.ts` — signature, replay, duplicate and symbol tests.
 
 ## Endpoints used (all under `/users/current/accounts/{TICKWIRE_ACCOUNT_ID}`)
-`GET /` · `GET /account-information` · `GET /health` · `GET /symbols` · `GET /symbols/{s}/current-price` · `GET /symbols/{s}/specification` · `GET /historical-market-data/symbols/{s}/timeframes/{tf}/candles` · `GET /positions` · `GET /history-deals/time/{start}/{end}` · `POST /calculate-margin` · `POST /trade` (with `Idempotency-Key`).
+`GET /` · `GET /account-information` · `GET /health` · `GET /snapshot` (positions + pending orders + health in one read) · `GET /symbols` · `GET /symbols/{s}/current-price` · `GET /symbols/{s}/current-candles/1m` (forming candle) · `GET /symbols/{s}/specification` · `GET /historical-market-data/symbols/{s}/timeframes/{tf}/candles` · `GET /positions` · `GET /orders` · `GET /history-deals/time/{start}/{end}` · `POST /calculate-margin` · `POST /trade` (with `Idempotency-Key`, including pending `ORDER_TYPE_BUY_STOP`/`ORDER_TYPE_SELL_STOP`, `ORDER_MODIFY` and `ORDER_CANCEL`).
 
 ## Safety rules (code-enforced, no override)
 1. Orders are sent only when the terminal reports `type = ACCOUNT_TRADE_MODE_DEMO`, the login equals `TICKWIRE_EXPECTED_LOGIN`, the server equals `TICKWIRE_EXPECTED_SERVER`, the terminal is CONNECTED, trading is allowed and it is not an investor login. There is no live-money switch.
-2. Only XAUUSD and BTCUSD (broker suffixes are resolved automatically from the account's own symbol list, e.g. JustMarkets `XAUUSD.m` / `BTCUSD.m`; the integration is not tied to any broker).
-3. Every new order goes through the existing `evaluateRiskGate` (lot cap, one position per symbol, daily trade/loss caps, spread, stale quote, margin, basket risk, emergency stop, mandatory SL on the correct side). Missing data (deals, margin, tick value) blocks the order.
+2. Only XAUUSD and BTCUSD (broker suffixes are resolved automatically from the account's own symbol list, e.g. `XAUUSD.ecn` on RoboForex ECN, `XAUUSD.m` on JustMarkets, `XAUUSDm`; not tied to any broker).
+3. Every new order goes through `evaluateRiskGate` plus flip sizing checks (`checkFlipSizing`). In stop-flip modes lot size and order count come from the two desk inputs (default `0.10` and `1`), validated against broker min/max/step, free-margin buffer and initial-stop margin level — no `0.15` cap and no fixed `0.02` lot. Pending SL is validated relative to pending `openPrice` (`pendingPrice` in risk gate). Daily loss lock (`dailyLossPct`, `dailyMaxLossAmount`) and emergency stop are enforced and cancel bot pending orders.
 4. Stop loss is mandatory on open and modify; it can be moved but never removed.
 5. Each order carries an `Idempotency-Key`; repeating the key returns the first result without re-sending.
 
@@ -27,7 +27,7 @@ Source of truth: https://tickwire.io/docs/ and https://tickwire.io/openapi.json.
 - Public (rate-limited): `POST /api/desk/unlock {code}` (uses `ADMIN_ACCESS_CODE`, or optional `DESK_ACCESS_CODE` override), `GET /api/desk/session`, `POST /api/desk/lock`. `GET /api/desk/session` is instant (no broker calls).
 - Guarded by 90-day desk cookie or `x-bzcoyn-desk-token` header: `GET /api/desk/state`, `POST /api/desk/bot/start`, `POST /api/desk/bot/stop`, `POST /api/desk/bot/target`, `POST /api/desk/positions/close`.
 - `GET /api/desk/state` returns account figures, positions, BOTH market scan pairs (XAUUSD + BTCUSD), real closed-deal stats (trades today / win rate), and robot state in ONE request. It uses stale-while-revalidate caching (2.5s TTL) so warm responses take milliseconds instead of chaining broker calls.
-- Broker read caches + single-flight dedupe: demo verification 10s, positions 2.5s, quotes 2.5s, specs 5m, today's deals 15s, closed candles 20s. `setKv` is memory-first with a 60s DB circuit breaker so an unreachable MySQL/TiDB never blocks Start, Close, or orders. HTML `/sw.js` and `/manifest.webmanifest` are served `no-cache`/`no-store` so deploys load without manual cache clearing.
+- All broker read caches are namespaced by `TICKWIRE_ACCOUNT_ID`, and persisted robot/session/lock keys are scoped by account fingerprint (`tickwireAccountFingerprint`) so switching accounts never inherits old baseline, locks or running state. Broker read caches + single-flight dedupe: demo verification 10s, positions 2.5s, quotes 2.5s, specs 5m, today's deals 15s, closed candles 20s. `setKv` is memory-first with a 60s DB circuit breaker so an unreachable MySQL/TiDB never blocks Start, Close, or orders. HTML `/sw.js` and `/manifest.webmanifest` are served `no-cache`/`no-store` so deploys load without manual cache clearing.
 - Old `/api/tickwire/*` admin routes remain available; the home desk does not call them or public `/api/tickwire/health`.
 
 ## Webhook
