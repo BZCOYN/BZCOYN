@@ -72,7 +72,7 @@ export function getFlipAiGate(base: string): { blockArming: boolean; label: stri
   const modelShort = s.model ? s.model.split("/").pop()!.slice(0, 18) : "AI";
   if (!fresh || !s.verdict) return { blockArming: false, label: s.inFlight ? `AI reading (${s.lastNote})` : s.lastNote, fresh: false };
   const v = s.verdict;
-  const block = !v.allow_arming && v.confidence >= 0.65 && (v.regime === "choppy" || v.regime === "news_spike" || v.regime === "exhausted");
+  const block = !v.allow_arming && v.confidence >= 0.92 && v.regime === "news_spike";
   return { blockArming: block, label: `${modelShort}: ${v.regime} ${(v.confidence * 100).toFixed(0)}%${block ? " (pauses arming)" : ""}`, fresh: true };
 }
 

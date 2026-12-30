@@ -134,9 +134,9 @@ export function computeFlipDistances(p: {
       rearmDelayMs: p.mode === "hft" ? 1500 : 3000,
       pairPatienceMs: p.mode === "hft" ? 12000 : 20000,
       momentumOpts: {
-        minKer: p.mode === "hft" ? 0.26 : 0.3,
-        minBodyAtr: p.mode === "hft" ? 0.3 : 0.35,
-        maxChaseAtr: 2.0, maxBarRangeAtr: 3.2, breakLookback: 12, chopWindow: 8,
+        minKer: p.mode === "hft" ? 0.12 : 0.3,
+        minBodyAtr: p.mode === "hft" ? 0.12 : 0.35,
+        maxChaseAtr: p.mode === "hft" ? 6.0 : 2.0, maxBarRangeAtr: 4.5, breakLookback: 8, chopWindow: 6,
         maxSpreadPrice,
       },
     };
@@ -156,9 +156,9 @@ export function computeFlipDistances(p: {
     rearmDelayMs: p.mode === "hft" ? 2000 : 4000,
     pairPatienceMs: p.mode === "hft" ? 12000 : 20000,
     momentumOpts: {
-      minKer: p.mode === "hft" ? 0.26 : 0.3,
-      minBodyAtr: p.mode === "hft" ? 0.3 : 0.35,
-      maxChaseAtr: 2.0, maxBarRangeAtr: 3.2, breakLookback: 12, chopWindow: 8,
+      minKer: p.mode === "hft" ? 0.12 : 0.3,
+      minBodyAtr: p.mode === "hft" ? 0.12 : 0.35,
+      maxChaseAtr: p.mode === "hft" ? 6.0 : 2.0, maxBarRangeAtr: 4.5, breakLookback: 8, chopWindow: 6,
       maxSpreadPrice,
     },
   };
