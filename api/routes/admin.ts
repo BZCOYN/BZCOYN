@@ -17,7 +17,7 @@ route.post("/unlock", async (c) => {
   const b = await c.req.json().catch(() => ({})) as { code?: string };
   if (!process.env.ADMIN_ACCESS_CODE) return c.json({ error: "ADMIN_ACCESS_CODE is not configured.", code: "ADMIN_CODE_UNSET" }, 503);
   if (!b.code || !verifyAccessCode(b.code)) { const r = failCounts.get(key); if (r && now - r.first < 900_000) r.n += 1; else failCounts.set(key, { n: 1, first: now }); return c.json({ error: "Incorrect access code.", locked: false }, 401); }
-  failCounts.delete(key); issueAdminSession(c); await logAudit("admin", "unlock", "Admin session opened"); return c.json({ authenticated: true });
+  failCounts.delete(key); issueAdminSession(c); try { await logAudit("admin", "unlock", "Admin session opened"); } catch { /* audit is optional */ } return c.json({ authenticated: true });
 });
 const guard: MiddlewareHandler = async (c, next) => !isAdmin(c) ? c.json({ error: "Owner authentication required.", code: "UNAUTHORIZED" }, 401) : next();
 route.post("/logout", (c) => { clearAdminSession(c); return c.json({ authenticated: false }); }); route.use("/*", guard);
@@ -62,6 +62,5 @@ route.post("/models/benchmark", async (c) => {
   const benchmark: BenchmarkSummary = { measuredAt: new Date().toISOString(), promptVersion: "regime-v1", runsPerModel: runs, results }; await setKv("last_benchmark", benchmark); return c.json({ ok: true, benchmark });
 });
 route.post("/daily-lock/unlock", async (c) => { const b = await c.req.json().catch(() => ({})) as { accountId?: string; currency?: string; confirmText?: string }; if (!b.accountId || b.confirmText !== "UNLOCK TODAY") return c.json({ error: 'Requires confirmText "UNLOCK TODAY"' }, 400); return c.json({ ok: true, record: await manualUnlockDailyLock(b.accountId, b.currency) }); });
+route.get("/session-report", async (c) => { try { return c.json(await buildSessionReport()); } catch { return c.json({ timezone: "Africa/Johannesburg (UTC+2)", sessionsNote: "", bestPair: null, bestSession: null, pairs: [], sessions: [] }); } });
 export const adminRoutes = route;
-
-route.get("/session-report", async (c) => c.json(await buildSessionReport()));

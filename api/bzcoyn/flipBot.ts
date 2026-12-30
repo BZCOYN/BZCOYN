@@ -224,7 +224,7 @@ async function executePlanActions(base: TickwireBase, symbol: string, actions: F
       const r: TwOrderOutcome = await placeTickwirePendingOrder({
         base, side: a.side, volume: String(a.volume), openPrice: a.openPrice, stopLoss: a.stopLoss,
         idempotencyKey: `bzf-${fp8}-${a.generation}-${a.side}-${a.slot}-${a.openPrice}-${nonce()}`.slice(0, 120),
-        clientId: `bzf${fp8}${nonce().slice(0, 8)}`,
+        clientId: `bzf${fp8}`.slice(0, 10),
         comment: FLIP_ORDER_COMMENT,
         prefetched: undefined,
       }).catch(() => ({ ok: false, state: "unknown", code: "ERR", message: "order error" } as TwOrderOutcome));
