@@ -16,7 +16,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "worker": "node dist/worker.js",
-    "worker:dev": "tsx worker/index.ts"
+    "worker:dev": "tsx worker/index.ts",
+    "backtest:flip": "tsx scripts/backtest-flip.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "2.0.78",
@@ -36,7 +37,7 @@
     "@radix-ui/react-dropdown-menu": "^2.1.16",
     "@radix-ui/react-hover-card": "^1.1.15",
     "@radix-ui/react-label": "^2.1.8",
-    "@radix-ui/react-menubar": "^1.1.16",
+    "@radix-ui/react-menubar": "^1.2.16",
     "@radix-ui/react-navigation-menu": "^1.2.14",
     "@radix-ui/react-popover": "^1.1.15",
     "@radix-ui/react-progress": "^1.1.8",
@@ -109,5 +110,5 @@
     "vite": "^7.2.4",
     "vitest": "^4.0.16"
   },
-  "description": "BZCOYN (Busy Coin) — MT5 scalping robot interface, deterministic execution with optional AI analyst and hard risk gates."
+  "description": "BZCOYN (Busy Coin) \u2014 MT5 scalping robot interface, deterministic execution with optional AI analyst and hard risk gates."
 }

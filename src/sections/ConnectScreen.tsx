@@ -138,7 +138,7 @@ export default function ConnectScreen({
             <div role="alert" className="mt-3 rounded-xl border border-[#ff4d5e]/40 bg-[#ff4d5e]/10 p-3 text-xs leading-relaxed text-[#ffb4bc]">{error}</div>
           )}
 
-          <button type="submit" disabled={busy || (mode === "code" ? !code.trim() : !email.trim() || password.length < 6)} className="btn-primary mt-5 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl px-5 text-[15px]">
+          <button type="submit" aria-busy={checkingSession || busy} disabled={busy || checkingSession || (mode === "code" ? !code.trim() : !email.trim() || password.length < 6)} className="btn-primary mt-5 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl px-5 text-[15px]">
             {busy ? <><span className="spinner" /> Working…</> : mode === "signup" ? <>Create account <ArrowRight className="h-4 w-4" /></> : mode === "login" ? <>Log in <ArrowRight className="h-4 w-4" /></> : <>Open bot desk <ArrowRight className="h-4 w-4" /></>}
           </button>
         </form>

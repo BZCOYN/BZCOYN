@@ -10,6 +10,8 @@ export interface DeskBot {
   symbols: string[];
   useAi: boolean;
   mode?: "scalp" | "hft";
+  lotSize?: string;
+  orders?: number;
   grokReady?: boolean;
   startedAt: string | null;
   lastTickAt: string | null;
@@ -55,6 +57,7 @@ export interface DeskSnapshot {
     server: string | null;
     brokerName: string | null;
     problems: string[];
+    warnings?: string[];
   };
   figures: {
     currency: string; balance: number; equity: number;

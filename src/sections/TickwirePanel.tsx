@@ -1,23 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Cpu, Eye, EyeOff, Lock, LogOut, Play, ShieldCheck, Square, Target, X, Zap } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
-import type { DeskBot, DeskMarket, DeskPosition, DeskSnapshot } from "@/lib/deskTypes";
+import type { DeskBot, DeskPosition, DeskSnapshot } from "@/lib/deskTypes";
 
 
 const PAIRS = ["XAUUSD", "BTCUSD"] as const;
 const PREFS_KEY = "bzcoyn_desk_prefs_v1";
 
-type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean };
+type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean; lotSize: string; orders: string };
 function loadPrefs(): Prefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
       const p = JSON.parse(raw) as Partial<Prefs>;
       const pick = Array.isArray(p.pick) ? p.pick.filter((x) => x === "XAUUSD" || x === "BTCUSD") : ["XAUUSD", "BTCUSD"];
-      return { pick: pick.length ? pick : ["XAUUSD", "BTCUSD"], useAi: Boolean(p.useAi), target: typeof p.target === "string" ? p.target : "100", hideNumbers: Boolean(p.hideNumbers) };
+      return {
+        pick: pick.length ? pick : ["XAUUSD", "BTCUSD"], useAi: Boolean(p.useAi),
+        target: typeof p.target === "string" ? p.target : "100", hideNumbers: Boolean(p.hideNumbers),
+        lotSize: typeof p.lotSize === "string" && p.lotSize ? p.lotSize : "0.10",
+        orders: typeof p.orders === "string" && p.orders ? p.orders : "1",
+      };
     }
   } catch { /* ignore */ }
-  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "100", hideNumbers: false };
+  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "100", hideNumbers: false, lotSize: "0.10", orders: "1" };
 }
 
 function pairLogo(base: string): string {
@@ -58,10 +63,12 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const pick = overrides.pick ?? (bot?.symbols?.length ? bot.symbols : initialPrefs.pick);
   const useAi = overrides.useAi ?? bot?.useAi ?? initialPrefs.useAi;
   const target = overrides.target ?? (bot && bot.target > 0 ? String(bot.target) : initialPrefs.target);
+  const lotSize = overrides.lotSize ?? bot?.lotSize ?? initialPrefs.lotSize;
+  const orders = overrides.orders ?? (bot?.orders != null ? String(bot.orders) : initialPrefs.orders);
 
   useEffect(() => {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ pick, useAi, target, hideNumbers } satisfies Prefs)); } catch { /* ignore */ }
-  }, [pick, useAi, target, hideNumbers]);
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ pick, useAi, target, hideNumbers, lotSize, orders } satisfies Prefs)); } catch { /* ignore */ }
+  }, [pick, useAi, target, hideNumbers, lotSize, orders]);
 
 
 
@@ -130,14 +137,14 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       if (live) {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/stop", {
           method: "POST",
-          body: JSON.stringify({ reason: "Robot stopped by you. Open trades keep their SL/TP." }),
+          body: JSON.stringify({ reason: "Robot stopped by you. Pending stops cancelled; open trades keep their SL." }),
           timeoutMs: 12_000,
         });
         onBotChange(updated);
       } else {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode }),
+          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode, lotSize: lotSize || "0.10", orders: Number(orders) || 1 }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -203,8 +210,9 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
     }
   }
 
-  const marketByBase = new Map<string, DeskMarket>((snapshot?.market || []).map((m) => [m.base, m]));
   const logs = bot?.log || [];
+  const brokerProblems = broker && !broker.verified ? (broker.problems || []) : [];
+  const brokerWarnings = broker?.warnings || [];
   const shownLogs = logsOpen ? logs : logs.slice(0, 4);
   const lastSkip = logs.find((l) => l.kind === "skip" || l.kind === "error");
 
@@ -293,6 +301,16 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                 <LogOut className="h-3.5 w-3.5" /> Disconnect
               </button>
             </div>
+            {brokerProblems.length > 0 && (
+              <div className="mt-2.5 space-y-1 rounded-xl border border-[#ff4d5e]/25 bg-[#ff4d5e]/[0.06] px-2.5 py-2 text-[10px] leading-relaxed text-[#ffb3ba]" role="status" aria-label="Broker connection problems">
+                {brokerProblems.slice(0, 6).map((p, i) => <p key={i}>{p}</p>)}
+              </div>
+            )}
+            {brokerProblems.length === 0 && brokerWarnings.length > 0 && (
+              <div className="mt-2.5 space-y-1 rounded-xl border border-[#00F48E]/15 bg-black/40 px-2.5 py-2 text-[10px] leading-relaxed text-[#8fb3a0]" role="status" aria-label="Server configuration notes">
+                {brokerWarnings.slice(0, 4).map((w, i) => <p key={i}>{w}</p>)}
+              </div>
+            )}
           </div>
 
           <div className="mt-3 grid grid-cols-3 gap-2">
@@ -332,6 +350,46 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <button type="button" disabled={live} onClick={() => setMode("scalp")} className={`min-h-[40px] rounded-xl text-xs font-semibold ${mode === "scalp" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>Scalping</button>
             <button type="button" disabled={live} onClick={() => setMode("hft")} className={`min-h-[40px] rounded-xl text-xs font-semibold ${mode === "hft" ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>HFT</button>
           </div>
+
+          <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+            <div>
+              <label htmlFor="bzcoyn-lot-size" className="flex items-center justify-between text-[11px]">
+                <span className="text-[#8fb3a0]">Lot size</span>
+              </label>
+              <input
+                id="bzcoyn-lot-size"
+                type="text"
+                inputMode="decimal"
+                disabled={live}
+                value={lotSize}
+                onChange={(e) => setOverrides((o) => ({ ...o, lotSize: e.target.value.replace(/[^0-9.]/g, "") }))}
+                placeholder="0.10"
+                aria-label="Lot size"
+                className="input-dark mt-1.5 min-h-[44px] w-full py-2 font-mono-num text-sm disabled:opacity-60"
+              />
+            </div>
+            <div>
+              <label htmlFor="bzcoyn-orders" className="flex items-center justify-between text-[11px]">
+                <span className="text-[#8fb3a0]">Orders</span>
+              </label>
+              <input
+                id="bzcoyn-orders"
+                type="text"
+                inputMode="numeric"
+                disabled={live}
+                value={orders}
+                onChange={(e) => setOverrides((o) => ({ ...o, orders: e.target.value.replace(/[^0-9]/g, "") }))}
+                placeholder="1"
+                aria-label="Orders"
+                className="input-dark mt-1.5 min-h-[44px] w-full py-2 font-mono-num text-sm disabled:opacity-60"
+              />
+            </div>
+          </div>
+          <p className="mt-1.5 text-[10px] leading-relaxed text-[#6fa88b]">
+            {live
+              ? `Trading ${bot?.lotSize ?? lotSize} lot × ${bot?.orders ?? orders} per level · pending stops cancel on Stop`
+              : "BUY STOP + SELL STOP flip · all orders of one side go at the same level"}
+          </p>
 
           <div className="mt-4 flex items-center justify-between text-[11px]">
             <span className="text-[#8fb3a0]">Trading pairs</span>
@@ -497,7 +555,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#00F48E]/25 bg-[#00F48E]/10 text-[#00F48E]"><Lock className="h-5 w-5" /></span>
             <h3 className="font-display mt-4 text-lg font-semibold text-white">Disconnect this device?</h3>
             <p className="mt-2 text-xs leading-relaxed text-[#8fb3a0]">
-              The robot will stop opening new trades and this device will lock back to the access-code screen. Open trades stay protected at MT5 by their stop losses.
+              The robot will cancel its pending stop orders, stop opening new trades and lock this device back to the access-code screen. Open trades stay protected at MT5 by their stop losses.
             </p>
             <div className="mt-5 grid grid-cols-2 gap-2.5">
               <button ref={cancelRef} type="button" disabled={disconnecting} onClick={() => setConfirmDisconnect(false)} className="btn-ghost min-h-[48px] rounded-xl text-sm font-semibold">Stay connected</button>

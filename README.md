@@ -1,8 +1,13 @@
 # BZCOYN (Busy Coin)
 
-Clean MT5 automated scalping/intraday web app for **XAUUSD and BTCUSD** via [fxapis](https://fxapis.com). Black/blue 3D UI, real broker values only, code-enforced risk limits, persistent daily target/loss locks, profit-only pyramiding, and optional OpenRouter/OpenAI/Gemini background analyst models.
+Clean MT5 automated scalping/intraday web app for **XAUUSD and BTCUSD**. On the Tickwire desk (`/`), both **Scalping** and **HFT** modes trade a **BUY STOP / SELL STOP stop-and-flip** bracket on demo accounts with trailing SL, two desk inputs (**Lot size** default `0.10`, **Orders** default `1`), automatic broker-suffix detection (incl. `XAUUSD.ecn`), and an optional background Grok/AI advisor that never sits in the order path. Legacy fxapis pages/modules remain in the repo unchanged.
 
 > Hosted LLM APIs + retail MT5 execution are automated intraday trading, **not institutional HFT**. AI never sits in the tick/order path and is optional: AI outage or budget exhaustion does not stop deterministic strategy or risk controls.
+
+## New-account setup & stop-flip docs (start here for Render)
+- [`docs/RENDER_ANDROID_GUIDE.md`](docs/RENDER_ANDROID_GUIDE.md) — **plain step-by-step Android guide**: every env var, where to find it, switching accounts on Render, webhook, and troubleshooting table
+- [`docs/STOP_FLIP_STRATEGY.md`](docs/STOP_FLIP_STRATEGY.md) — exact stop-flip rules, chosen tuned values, rate limits, Grok advisor rules, prop-firm/demo-only facts and test results
+- [`docs/FLIP_TICK_BACKTEST.md`](docs/FLIP_TICK_BACKTEST.md) — tick-level backtest on real XAUUSD ticks (spread, commission, slippage, 550ms order delay) — filter vs no-filter results (honest: all variants lost after costs; filters reduced losses; 3% daily lock prevented $1k blow-ups)
 
 ## Documentation (authoritative by area)
 - [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md) — architecture and modules
