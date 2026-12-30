@@ -362,6 +362,16 @@ export function psychEntry(c: Candle[]): SetupCandidate | null {
   return null;
 }
 
+
+/** Higher timeframe closed through a round number in the trade direction. That is a continuation. */
+export function psychContinuation(c: Candle[], side: "buy" | "sell"): number | null {
+  if (c.length < 3) return null;
+  const last = c[c.length - 1], prev = c[c.length - 2];
+  const levels = psychLevels(last.close);
+  const broken = levels.find((l) => side === "buy" ? prev.close <= l && last.close > l : prev.close >= l && last.close < l);
+  return broken ?? null;
+}
+
 export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
   const exec = c5.length >= 12 ? c5 : c1;
   const psych = psychEntry(c1.length >= 6 ? c1 : exec);
@@ -765,11 +775,22 @@ export async function tick() {
           continue;
         }
 
-        // One basket only: if this pair already has orders, do not add re-entries.
-        if (openHere > 0) {
+        // Add on top of winners when a higher timeframe closes through a round number.
+        const here = positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base);
+        const sameSide = here.filter((p) => (p.type.endsWith("SELL") ? "sell" : "buy") === cand.direction);
+        const winning = sameSide.filter((p) => (Number(p.profit) || 0) > 0);
+        const cont = psychContinuation(r15.length ? r15 : r5raw, cand.direction) ?? psychContinuation(r5raw, cand.direction);
+        if (openHere > 0 && !(winning.length && cont)) {
           bot.lastCandle[base] = cand.candleTimeMs;
           bot.status[base] = `${openHere} open · basket managing`;
           continue;
+        }
+        if (openHere > 0 && winning.length && cont) {
+          const next = nextPsych(winning[0].currentPrice || winning[0].openPrice, cand.direction);
+          if (next) {
+            await Promise.all(winning.map((p) => modifyTickwirePosition(p.id, p.stopLoss || 0, next, `bot-psych-tp-${p.id}-${Math.floor(now / 60_000)}`).catch(() => undefined)));
+            addLog({ kind: "trade", symbol: m.symbol, text: `Continuation through ${cont}. Adding on the winners. TP moved to ${next}.` });
+          }
         }
         const slots = Math.min(5, DEMO_BOT_LIMITS.maxPositions - openManaged);
         if (slots < 1) { bot.status[base] = "Basket full"; continue; }
