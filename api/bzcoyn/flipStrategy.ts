@@ -243,11 +243,11 @@ export function computeMomentumSignal(closedM1: Candle[], forming: Candle | null
   const c1 = closedM1[n - 1], c2 = closedM1[n - 2];
   const twoUp = c1.close > c1.open && c2.close > c2.open;
   const twoDown = c1.close < c1.open && c2.close < c2.open;
-  if ((bullBreak || bullImpulse) && twoUp) {
-    return { direction: "buy", ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: bullBreak ? `bullish break ${hi.toFixed(2)} · 2 candles up` : "2 candles up" };
+  if (bullBreak || bullImpulse) {
+    return { direction: "buy", ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: twoUp ? "2 candles up" : (bullBreak ? `bullish break ${hi.toFixed(2)}` : "bullish impulse") };
   }
-  if ((bearBreak || bearImpulse) && twoDown) {
-    return { direction: "sell", ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: bearBreak ? `bearish break ${lo.toFixed(2)} · 2 candles down` : "2 candles down" };
+  if (bearBreak || bearImpulse) {
+    return { direction: "sell", ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown, reason: twoDown ? "2 candles down" : (bearBreak ? `bearish break ${lo.toFixed(2)}` : "bearish impulse") };
   }
   return {
     direction: null, ker, atr, bodyAtr, spreadPrice, emaGapAtr, breakUp, breakDown,

@@ -428,7 +428,7 @@ async function runFlipBaseTick(
     const momentum = computeBaseMomentum(base, ctx.mode, c1, formingCandle, price.bid, price.ask, orders, point, tickSize, spec.stopsLevel);
     if (momentum.direction) {
       const ok = zoneAgrees(symbol, momentum.direction, (price.bid + price.ask) / 2, momentum.atr || atrQuick);
-      if (!ok) momentum.direction = null;
+      if (!ok) momentum.reason = `${momentum.reason} · zone not aligned`;
     }
 
     // Sizing check against broker limits & free margin.
