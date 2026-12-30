@@ -104,19 +104,26 @@ function getClosedM5(symbol: string): Promise<Candle[]> {
     .catch(() => [] as Candle[]);
 }
 
-/** True when price is reacting off a recent M5 demand (buy) or supply (sell) zone. */
-async function zoneAgrees(symbol: string, side: "buy" | "sell", price: number, atr: number): Promise<boolean> {
-  const bars = await getClosedM5(symbol);
-  if (bars.length < 8) return true;
-  const band = Math.max(atr, 0.3);
-  let demand = Infinity, supply = -Infinity;
-  for (let i = 2; i < bars.length - 1; i++) {
-    const b = bars[i];
-    if (b.low <= bars[i - 1].low && b.low <= bars[i + 1].low) demand = Math.min(demand, b.low);
-    if (b.high >= bars[i - 1].high && b.high >= bars[i + 1].high) supply = Math.max(supply, b.high);
+const zoneCache = new Map<string, { at: number; demand: number; supply: number }>();
+/** True when price is reacting off a recent M5 demand (buy) or supply (sell) zone. Never blocks the tick. */
+function zoneAgrees(symbol: string, side: "buy" | "sell", price: number, atr: number): boolean {
+  const hit = zoneCache.get(symbol);
+  if (!hit || Date.now() - hit.at > 20_000) {
+    void getClosedM5(symbol).then((bars) => {
+      if (bars.length < 8) return;
+      let demand = Infinity, supply = -Infinity;
+      for (let i = 2; i < bars.length - 1; i++) {
+        const b = bars[i];
+        if (b.low <= bars[i - 1].low && b.low <= bars[i + 1].low) demand = Math.min(demand, b.low);
+        if (b.high >= bars[i - 1].high && b.high >= bars[i + 1].high) supply = Math.max(supply, b.high);
+      }
+      zoneCache.set(symbol, { at: Date.now(), demand, supply });
+    }).catch(() => undefined);
+    return true;
   }
-  if (side === "buy") return demand < Infinity && price - demand <= band * 2 && price >= demand - band;
-  return supply > -Infinity && supply - price <= band * 2 && price <= supply + band;
+  const band = Math.max(atr, 0.3);
+  if (side === "buy") return hit.demand < Infinity && price - hit.demand <= band * 2 && price >= hit.demand - band;
+  return hit.supply > -Infinity && hit.supply - price <= band * 2 && price <= hit.supply + band;
 }
 
 function orderSideOf(o: TwOrder): "buy" | "sell" | null {
@@ -420,7 +427,7 @@ async function runFlipBaseTick(
     const formingCandle: Candle | null = forming ? { timeMs: Date.parse(forming.time), open: forming.open, high: Math.max(forming.high, midQuote), low: Math.min(forming.low, midQuote), close: midQuote, spread: forming.spread ?? 0 } : null;
     const momentum = computeBaseMomentum(base, ctx.mode, c1, formingCandle, price.bid, price.ask, orders, point, tickSize, spec.stopsLevel);
     if (momentum.direction) {
-      const ok = await zoneAgrees(symbol, momentum.direction, (price.bid + price.ask) / 2, momentum.atr || atrQuick);
+      const ok = zoneAgrees(symbol, momentum.direction, (price.bid + price.ask) / 2, momentum.atr || atrQuick);
       if (!ok) momentum.direction = null;
     }
 

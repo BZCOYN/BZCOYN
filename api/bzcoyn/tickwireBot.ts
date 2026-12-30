@@ -540,6 +540,10 @@ export async function tick() {
       bot.symbols = [...bot.symbols, "BTCUSD"];
       addBotLog({ kind: "info", text: "Gold market is closed. Bitcoin stays on." });
     }
+    if (!bot.status._beat || Date.now() - Number(bot.status._beat) > 15000) {
+      bot.status._beat = String(Date.now());
+      addBotLog({ kind: "info", text: "Robot alive · scanning." });
+    }
     await runFlipTick({
       mode: bot.mode, settings: s, verification: v, useAi: bot.useAi,
       lotSize: bot.lotSize, orders: bot.orders, basket: bot.basket, selectedSymbols: bot.symbols,
