@@ -455,14 +455,16 @@ async function runFlipBaseTick(
     const allActions = closeActions.length ? [...plan.actions, ...closeActions] : plan.actions;
     if (allActions.length) {
       const legsById = new Map(positionsView.map((l) => [l.id, l]));
-      await executePlanActions(base, symbol, allActions, st, legsById, (kind, text) => ctx.onLog({ kind, symbol, text }));
+      const source = ctx.useAi && aiGate.fresh ? "Grok" : "Robot";
+      await executePlanActions(base, symbol, allActions, st, legsById, (kind, text) => ctx.onLog({ kind, symbol, text: kind === "trade" ? `${text} · ${source}` : text }));
     }
 
     const status = selected && sh.hardForceFlat && closeActions.length ? `${plan.status} · closing on risk lock` : plan.status;
     ctx.onStatus(base, status);
     if (!allActions.length && (status.startsWith("Waiting") || status.startsWith("Paused"))) {
       const stamp = Math.floor(now / 30_000);
-      if (noteSkipLog(base, `${status}|${stamp}`)) ctx.onLog({ kind: "skip", symbol, text: `${status}${ctx.useAi && aiGate.fresh ? ` · ${aiGate.label}` : ""}` });
+      const source = ctx.useAi && aiGate.fresh ? "Grok" : "Robot";
+      if (noteSkipLog(base, `${status}|${stamp}`)) ctx.onLog({ kind: "skip", symbol, text: `${status} · ${source}${ctx.useAi && aiGate.fresh ? ` · ${aiGate.label}` : " · rules only"}` });
     }
   } catch (e) {
     ctx.onStatus(base, `Reconnecting broker feed… (${(e instanceof Error ? e.message : "error").slice(0, 40)})`);

@@ -37,6 +37,7 @@ export async function buildSessionReport() {
     sessionsNote: "Asia 02:00-11:00, London 10:00-19:00, New York 15:00-00:00, Overlap 15:00-19:00 SAST.",
     bestPair: pairs[0]?.pair || null,
     bestSession: sessions[0]?.session || null,
+    sourceNote: "Every trade line in Bot activity ends with · Grok or · Robot. Grok means the AI was online and allowed it. Robot means rules only, or the API was offline.",
     pairs,
     sessions,
   };

@@ -9,13 +9,14 @@ import TargetRiskPanel from "@/components/TargetRiskPanel";
 type Msg = { kind: "ok" | "err"; text: string };
 
 function SessionReport() {
-  const [r, setR] = React.useState<{ timezone: string; sessionsNote: string; bestPair: string | null; bestSession: string | null; pairs: { pair: string; trades: number; net: number }[]; sessions: { session: string; trades: number; net: number }[] } | null>(null);
+  const [r, setR] = React.useState<{ timezone: string; sessionsNote: string; sourceNote?: string; bestPair: string | null; bestSession: string | null; pairs: { pair: string; trades: number; net: number }[]; sessions: { session: string; trades: number; net: number }[] } | null>(null);
   React.useEffect(() => { apiFetch<NonNullable<typeof r>>("/api/admin/session-report").then(setR).catch(() => setR(null)); }, []);
   if (!r) return null;
   return (
     <div className="panel mt-4 rounded-2xl p-4">
       <p className="text-[10px] uppercase tracking-[0.16em] text-[#6fb1ff]">Session report · {r.timezone}</p>
       <p className="mt-1 text-xs text-[#9aa4b2]">{r.sessionsNote}</p>
+      {r.sourceNote && <p className="mt-1 text-xs text-[#9ec8ff]">{r.sourceNote}</p>}
       <p className="mt-2 text-sm text-white">Best pair: {r.bestPair || "—"} · Best session: {r.bestSession || "—"}</p>
       <div className="mt-2 grid gap-1 text-xs text-[#9aa4b2]">
         {r.pairs.map((p) => <p key={p.pair}>{p.pair}: {p.trades} trades · {p.net}</p>)}
