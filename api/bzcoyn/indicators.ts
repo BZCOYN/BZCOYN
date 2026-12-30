@@ -15,6 +15,8 @@ export interface SetupCandidate {
   reason: string;
   /** Structural stop just beyond the rejection wick. */
   stop?: number;
+  /** Next psychological level used as the target. */
+  target?: number;
 }
 
 export interface BacktestParams {

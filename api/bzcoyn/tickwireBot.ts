@@ -325,8 +325,47 @@ export function sniperSweep(c1: Candle[]): SetupCandidate | null {
   return null;
 }
 
+
+/** Round numbers the market watches. Gold uses 10 and 50. Bitcoin uses 500 and 1000. */
+export function psychLevels(price: number): number[] {
+  const step = price > 10000 ? 500 : 10;
+  const base = Math.round(price / step) * step;
+  const out: number[] = [];
+  for (let k = -4; k <= 4; k++) out.push(base + k * step);
+  return out;
+}
+
+/** Next round number in the trade direction. This is the target. */
+export function nextPsych(price: number, side: "buy" | "sell"): number | null {
+  const levels = psychLevels(price);
+  if (side === "buy") return levels.find((l) => l > price + 0.5) ?? null;
+  return [...levels].reverse().find((l) => l < price - 0.5) ?? null;
+}
+
+/** Psychological level as an Eagle Way zone: respect, or break and retest. */
+export function psychEntry(c: Candle[]): SetupCandidate | null {
+  if (c.length < 6) return null;
+  const a = atrSeries(c, 14).at(-1);
+  if (!a || !Number.isFinite(a)) return null;
+  const last = c[c.length - 1], prev = c[c.length - 2];
+  const levels = psychLevels(last.close);
+  const band = Math.max(a * 0.35, last.close > 10000 ? 80 : 1.5);
+  const level = levels.find((l) => Math.abs(last.low - l) <= band || Math.abs(last.high - l) <= band || Math.abs(prev.close - l) <= band);
+  if (level == null) return null;
+  const respectBuy = last.low <= level + band && last.close > level && last.close > last.open;
+  const respectSell = last.high >= level - band && last.close < level && last.close < last.open;
+  const breakBuy = prev.close <= level && last.close > level && last.close > last.open;
+  const breakSell = prev.close >= level && last.close < level && last.close < last.open;
+  const tgt = (side: "buy" | "sell") => nextPsych(last.close, side) ?? undefined;
+  if (respectBuy || breakBuy) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: 0, stop: level - band, target: tgt("buy"), reason: `${respectBuy ? "Psych respect" : "Psych break"} ${level} BUY` };
+  if (respectSell || breakSell) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: 0, stop: level + band, target: tgt("sell"), reason: `${respectSell ? "Psych respect" : "Psych break"} ${level} SELL` };
+  return null;
+}
+
 export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
   const exec = c5.length >= 12 ? c5 : c1;
+  const psych = psychEntry(c1.length >= 6 ? c1 : exec);
+  if (psych) return psych;
   const eagle = eagleWay(exec, htf.length ? htf : c5);
   const sweep = sniperSweep(c1);
   // Best: sweep and zone agree.
@@ -396,8 +435,10 @@ export async function planTrade(base: TickwireBase, side: "buy" | "sell", opts: 
     ? Math.min(Math.max(structural, minDist), 3 * atr)
     : Math.max(Number(s.slAtrMult || 1.5) * atr, minDist);
   const sl = side === "buy" ? entry - sd : entry + sd;
+  const psychTp = nextPsych(entry, side);
   const tpDist = Math.max(sd * Number(s.tpStopMult || 1.5), minDist * 1.5);
-  const tp = side === "buy" ? entry + tpDist : entry - tpDist;
+  const rawTp = side === "buy" ? entry + tpDist : entry - tpDist;
+  const tp = psychTp != null ? psychTp : rawTp;
 
   const tickValue = m.tickValue;
   if (!tickValue || !spec.tickSize) return { ok: false as const, error: "Broker tick value unavailable; cannot size lot safely." };
