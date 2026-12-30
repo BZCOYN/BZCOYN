@@ -307,32 +307,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             )}
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-2">
-          <div className="panel panel-green rounded-2xl p-3">
-            <div className="flex items-center justify-between">
-              <p className="label-tech text-[9px]">Profit</p>
-              <button
-                type="button"
-                onClick={() => setHideNumbers((h) => !h)}
-                aria-label={hideNumbers ? "Show profit values" : "Hide profit values"}
-                className="-m-1 flex h-7 w-7 items-center justify-center rounded-lg text-[#8fb3a0] hover:text-[#00F48E]"
-              >
-                {hideNumbers ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-            <p className={`font-mono-num mt-2 text-lg font-bold tracking-tight ${profitColor}`}>{formatMoney(floating, true)}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">Open P&amp;L</p>
-          </div>
-          <div className="panel rounded-2xl p-3">
-            <p className="label-tech text-[9px]">Trades</p>
-            <p className="font-mono-num mt-2 text-lg font-bold text-white">{closedTrades != null && stats?.dealsAvailable ? closedTrades : positions.length}</p>
-            <p className="mt-0.5 text-[10px] text-[#8fb3a0]">{positions.length} open</p>
-          </div>
-
-          </div>
-
-
-
         {/* Target */}
         <section className="panel mt-3 rounded-3xl p-4">
           <div className="flex items-center justify-between gap-2">
@@ -468,9 +442,12 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
 
         {/* Live trades */}
         <section className="panel mt-3 rounded-3xl p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <h2 className="font-display text-base font-semibold text-white">Live trades</h2>
-            <span className="rounded-full border border-[#00F48E]/25 bg-[#00F48E]/10 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-[#00F48E]">{positions.length}</span>
+            <div className="flex items-center gap-2">
+              <span className={`font-mono-num text-sm font-bold ${profitColor}`}>{hideNumbers ? "••••" : formatMoney(floating, true)}</span>
+              <span className="rounded-full border border-[#00F48E]/25 bg-[#00F48E]/10 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-[#00F48E]">{positions.length}</span>
+            </div>
           </div>
 
           {!positions.length && (
