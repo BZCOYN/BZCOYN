@@ -420,7 +420,7 @@ async function aiAgrees(base: TickwireBase, dir: "buy" | "sell"): Promise<{ ok: 
     aiCache.set(base, a);
   }
   const against = (dir === "buy" && a.bias === "bearish") || (dir === "sell" && a.bias === "bullish");
-  if (against && a.confidence >= 0.75) return { ok: false, note: `AI ${a.bias} veto` };
+  if (against && a.confidence >= 0.75) return { ok: false, note: `AI ${a.bias} veto`, model: a.model };
   return { ok: true, note: `AI ${a.bias}`, model: a.model };
 }
 
@@ -620,12 +620,22 @@ export async function tick() {
         candlesByBase.set(base, c1);
         const htf = r1h.length >= 20 ? r1h : r15;
 
-        const cand = chooseSignal(c1, c5, htf);
-        // Always read the market so the log shows a live scan, even when no trade is ready.
+        let cand = chooseSignal(c1, c5, htf);
+        // Read the bias without inventing a side. A bearish read is not a veto of a buy that does not exist.
         let scan = `Scanning ${base}`;
+        let biasDir: "buy" | "sell" | null = null;
         if (bot.useAi) {
-          const a = await aiAgrees(base, cand?.direction || "buy");
-          scan = a.model ? `Scanning ${base} · Grok ${a.model} · ${a.note}` : `Scanning ${base} · Grok not used · ${a.note}`;
+          const a = await aiAgrees(base, "buy");
+          const bearish = a.note.includes("bearish");
+          const bullish = a.note.includes("bullish");
+          biasDir = bearish ? "sell" : bullish ? "buy" : null;
+          const side = biasDir ? `looking for ${biasDir}` : "no clear side";
+          scan = a.model ? `Scanning ${base} · Grok ${a.model} · ${a.note} · ${side}` : `Scanning ${base} · ${a.note} · ${side}`;
+          // If the strict sweep is quiet but Grok has a clear side and a zone agrees, take that side.
+          if (!cand && biasDir) {
+            const eagle = eagleWay(c5.length >= 12 ? c5 : c1, htf.length ? htf : c5);
+            if (eagle && eagle.direction === biasDir) cand = { ...eagle, reason: `Grok ${biasDir} · ${eagle.reason}` };
+          }
         } else {
           scan = `Scanning ${base} · robot only`;
         }
