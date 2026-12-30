@@ -6,7 +6,7 @@
  */
 import type { SettingsDTO, Provider } from "../../contracts/bzcoyn";
 import { callModel, getOpenRouterKey, parseJsonFromText, providerKeyConfigured } from "./ai";
-import { DEFAULT_SETTINGS, DEMO_BOT_LIMITS, ORDER_COMMENT, SPREAD_LIMIT_POINTS, isBrokerSessionOpen } from "./config";
+import { DEFAULT_SETTINGS, ORDER_COMMENT, SPREAD_LIMIT_POINTS, isBrokerSessionOpen } from "./config";
 import { evaluateRiskGate } from "./risk";
 import type { FxPosition, FxQuote, FxSymbolSpec } from "./fxapis";
 import { emergencyMemoryOverride, getKv, getModelRolesSafe, getSettings, logAudit, setKv } from "./store";
@@ -14,9 +14,10 @@ import { johannesburgDayStartIso, RegimeSchema } from "./policy";
 import { cachedLoad, invalidateCache } from "./cache";
 import {
   tw, tickwireConfig, tickwireConfigured, TickwireError, resolveBrokerSymbol, baseOfBrokerSymbol, TW_SUCCESS_CODES,
-  keyKind, tickwireVarPresence, EventDeduper, verifyTickwireSignature,
-  type TwAccountInfo, type TwPosition, type TwPrice, type TwSpec, type TwHealth, type TwDeal, type TickwireBase,
+  keyKind, tickwireVarPresence, EventDeduper, verifyTickwireSignature, configDiagnostics,
+  type TwAccountInfo, type TwPosition, type TwPrice, type TwSpec, type TwHealth, type TwDeal, type TickwireBase, type TwOrder,
 } from "./tickwire";
+import { TradeTokenBucket, brokerMinStopDist, roundTick } from "./flipStrategy";
 
 export interface DemoVerification {
   ok: boolean; reasons: string[];
@@ -29,9 +30,9 @@ export interface DemoVerification {
 export async function verifyDemoAccount(): Promise<DemoVerification> {
   const c = tickwireConfig(); const reasons: string[] = [];
   const out: DemoVerification = { ok: false, reasons, isDemo: null, loginMatches: null, serverMatches: null, connected: null, tradeAllowed: null, investorMode: null, info: null, health: null, state: null, connectionStatus: null };
+  const diag = configDiagnostics(c);
+  if (diag.errors.length) { reasons.push(...diag.errors); return out; }
   if (!tickwireConfigured()) { reasons.push("TICKWIRE_API_KEY and TICKWIRE_ACCOUNT_ID must be set."); return out; }
-  if (!c.expectedLogin) reasons.push("TICKWIRE_EXPECTED_LOGIN is not set.");
-  if (!c.expectedServer) reasons.push("TICKWIRE_EXPECTED_SERVER is not set.");
 
   const [accR, healthR, infoR] = await Promise.allSettled([
     tw.account(c.accountId, 6_500),
@@ -43,7 +44,7 @@ export async function verifyDemoAccount(): Promise<DemoVerification> {
   else reasons.push("Account state could not be read from Tickwire.");
   out.health = healthR.status === "fulfilled" ? healthR.value : { status: "down", connected: false, reasons: [] };
   out.connected = out.health.connected === true && acc?.connectionStatus === "CONNECTED";
-  if (!out.connected) reasons.push(`Tickwire terminal is not connected (state ${out.state ?? "?", acc ? out.connectionStatus : "unreachable"}, health ${out.health.status}).`);
+  if (!out.connected) reasons.push(`Tickwire terminal is not connected (state ${out.state ?? "?"}, acc ? out.connectionStatus : "unreachable"}, health ${out.health.status}).`.replace("acc ? out.connectionStatus", "acc?.connectionStatus"));
   if (infoR.status === "fulfilled") out.info = infoR.value;
   else reasons.push("Account information unavailable from Tickwire.");
 
@@ -64,15 +65,25 @@ export async function verifyDemoAccount(): Promise<DemoVerification> {
   return out;
 }
 
-/** Coalesced short-lived verification (10s TTL, single-flight) — verified OK states only are cached. */
+/** Coalesced short-lived verification (10s TTL, single-flight, per account) — verified OK states only are cached. */
 export function verifyDemoAccountCached(ttlMs = 10_000): Promise<DemoVerification> {
-  return cachedLoad("tw:verify", ttlMs, verifyDemoAccount, { timeoutMs: 9_000, staleForMs: 0, cacheIf: (v) => v.ok });
+  return cachedLoad(`tw:verify:${tickwireConfig().accountId}`, ttlMs, verifyDemoAccount, { timeoutMs: 9_000, staleForMs: 0, cacheIf: (v) => v.ok });
 }
 
-const symbolCache = { at: 0, list: [] as string[] };
+const symbolCache = { accountId: "", at: 0, list: [] as string[] };
 async function brokerSymbols(): Promise<string[]> {
-  if (Date.now() - symbolCache.at < 10 * 60_000 && symbolCache.list.length) return symbolCache.list;
-  symbolCache.list = await tw.symbols(tickwireConfig().accountId, 8_000); symbolCache.at = Date.now(); return symbolCache.list;
+  const id = tickwireConfig().accountId;
+  if (symbolCache.accountId === id && Date.now() - symbolCache.at < 5 * 60_000 && symbolCache.list.length) return symbolCache.list;
+  const list = await tw.symbols(id, 8_000);
+  symbolCache.accountId = id; symbolCache.list = list; symbolCache.at = Date.now();
+  return list;
+}
+
+/** Clear symbol/spec/position caches when the account identity changes (no stale broker suffixes or positions). */
+export function clearTwAccountCaches() {
+  symbolCache.accountId = ""; symbolCache.at = 0; symbolCache.list = [];
+  invalidateCache("tw:");
+  invalidateCache("desk:");
 }
 export async function resolveAllowed(base: string): Promise<string | null> {
   const c = tickwireConfig(); const b = base.toUpperCase();
@@ -99,17 +110,17 @@ export async function safeSettings(): Promise<SettingsDTO> {
 
 export function getSpecCached(symbol: string): Promise<TwSpec> {
   const id = tickwireConfig().accountId;
-  return cachedLoad(`tw:spec:${symbol}`, 5 * 60_000, () => tw.spec(id, symbol, 6_000), { timeoutMs: 7_000, staleForMs: 60 * 60_000 });
+  return cachedLoad(`tw:spec:${id}:${symbol}`, 5 * 60_000, () => tw.spec(id, symbol, 6_000), { timeoutMs: 7_000, staleForMs: 60 * 60_000 });
 }
 
 export function getPositionsCached(ttlMs = 2_500): Promise<TwPosition[]> {
   const id = tickwireConfig().accountId;
-  return cachedLoad("tw:positions", ttlMs, () => tw.positions(id, 6_000), { timeoutMs: 7_000, staleForMs: 20_000 });
+  return cachedLoad(`tw:positions:${id}`, ttlMs, () => tw.positions(id, 6_000), { timeoutMs: 7_000, staleForMs: 20_000 });
 }
 
 export function getTodayDealsCached(ttlMs = 15_000): Promise<TwDeal[]> {
   const id = tickwireConfig().accountId;
-  return cachedLoad("tw:deals:today", ttlMs, () => tw.deals(id, johannesburgDayStartIso(), new Date(Date.now() + 60_000).toISOString(), 7_000), { timeoutMs: 8_000, staleForMs: 15 * 60_000 });
+  return cachedLoad(`tw:deals:today:${id}`, ttlMs, () => tw.deals(id, johannesburgDayStartIso(), new Date(Date.now() + 60_000).toISOString(), 7_000), { timeoutMs: 8_000, staleForMs: 15 * 60_000 });
 }
 
 export async function getMarket(base: TickwireBase) {
@@ -122,7 +133,8 @@ export async function getMarket(base: TickwireBase) {
 }
 
 export function getMarketCached(base: TickwireBase, ttlMs = 2_500) {
-  return cachedLoad(`tw:market:${base}`, ttlMs, () => getMarket(base), { timeoutMs: 9_000, staleForMs: 45_000 });
+  const id = tickwireConfig().accountId;
+  return cachedLoad(`tw:market:${id}:${base}`, ttlMs, () => getMarket(base), { timeoutMs: 9_000, staleForMs: 45_000 });
 }
 
 export async function getManagedPositions() {
@@ -130,7 +142,218 @@ export async function getManagedPositions() {
   return all.filter((p) => baseOfBrokerSymbol(p.symbol) !== null);
 }
 
-export interface TwOrderOutcome { ok: boolean; state: "filled" | "rejected" | "not_sent" | "unknown"; code?: string; message: string; reasons?: string[]; result?: { orderId: string | null; positionId: string | null; price: number | null; stringCode: string; numericCode: number; outcome: string | null; replayed: boolean } }
+export interface TwOrderOutcome { ok: boolean; state: "filled" | "placed" | "rejected" | "not_sent" | "unknown"; code?: string; message: string; reasons?: string[]; result?: { orderId: string | null; positionId: string | null; price: number | null; stringCode: string; numericCode: number; outcome: string | null; replayed: boolean } }
+
+/** Shared client-side budget for Tickwire's per-account trade bucket (10/s refill, 20 burst). */
+export const twTradeBudget = new TradeTokenBucket(16, 8, 6);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const PENDING_ACTIONS = new Set(["ORDER_TYPE_BUY_STOP", "ORDER_TYPE_SELL_STOP", "ORDER_TYPE_BUY_LIMIT", "ORDER_TYPE_SELL_LIMIT", "ORDER_TYPE_BUY_STOP_LIMIT", "ORDER_TYPE_SELL_STOP_LIMIT"]);
+
+/**
+ * Rate-limited POST /trade wrapper with safe retry rules:
+ * - Respects client-side token budget (non-urgent deferred immediately if budget full).
+ * - Retries a 429 ONCE after Retry-After with the SAME Idempotency-Key (429 never reached terminal).
+ * - Never auto-retries timeout / 5xx / unknown with a new key; returns state "unknown" for reconciliation.
+ */
+export async function twTradeLimited(
+  body: Record<string, unknown>,
+  idempotencyKey: string,
+  reason: string,
+  opts: { priority?: "normal" | "urgent"; timeoutMs?: number } = {},
+): Promise<TwOrderOutcome> {
+  const id = tickwireConfig().accountId;
+  const priority = opts.priority || "normal";
+  const toOutcome = (r: Awaited<ReturnType<typeof tw.trade>>): TwOrderOutcome => {
+    const okCode = TW_SUCCESS_CODES.has(r.numericCode) && r.outcome !== "rejected" && r.outcome !== "unknown";
+    const isPending = PENDING_ACTIONS.has(String(body.actionType || ""));
+    return {
+      ok: okCode,
+      state: r.outcome === "unknown" ? "unknown" : okCode ? (isPending ? "placed" : "filled") : "rejected",
+      code: r.stringCode || String(r.numericCode),
+      message: r.outcome === "unknown" ? "Order outcome unknown — reconcile from broker positions/orders before retrying." : r.message,
+      result: { orderId: r.orderId ?? null, positionId: r.positionId ?? null, price: r.price ?? null, stringCode: r.stringCode, numericCode: r.numericCode, outcome: r.outcome ?? null, replayed: Boolean(r.replayed) },
+    };
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    // tryTake is synchronous (atomic in the event loop); bounded wait paces parallel bursts instead of half-failing a pair.
+    const maxWaitMs = priority === "urgent" ? 4_000 : 2_200;
+    let waited = 0;
+    let took = twTradeBudget.tryTake(priority);
+    while (!took && waited < maxWaitMs) {
+      await sleep(40); waited += 40;
+      took = twTradeBudget.tryTake(priority);
+    }
+    if (!took) return { ok: false, state: "not_sent", code: "LOCAL_RATE_BUDGET", message: "Local trade-rate budget full (Tickwire allows 10 trades/sec); deferred safely to next tick." };
+    try {
+      const r = await tw.trade(id, body, idempotencyKey, reason, opts.timeoutMs ?? 15_000);
+      const out = toOutcome(r);
+      if (out.ok) { invalidateCache(`tw:positions:${id}`); invalidateCache(`tw:deals:today:${id}`); }
+      return out;
+    } catch (e) {
+      const te = e instanceof TickwireError ? e : null;
+      const is429 = te?.status === 429 || te?.code === "rate_limited";
+      if (is429 && attempt === 0) {
+        const waitMs = Math.min(((te?.retryAfterSec ?? 1) * 1000) + 120, 2_000);
+        await sleep(waitMs);
+        continue; // same idempotencyKey, same body
+      }
+      if (te?.status === 409 && te.code === "idempotency_in_flight") {
+        return { ok: false, state: "unknown", code: "IDEMPOTENCY_IN_FLIGHT", message: "Identical order still in flight at Tickwire; reconcile from broker before acting again." };
+      }
+      const unknown = te ? (te.status >= 500 || te.code === "TICKWIRE_TIMEOUT" || te.code === "TICKWIRE_UNREACHABLE") : true;
+      const msg = te ? te.message : "Unexpected order error — reconcile positions/orders before retrying.";
+      return { ok: false, state: unknown ? "unknown" : "rejected", code: te?.code || "ERROR", message: msg };
+    }
+  }
+  return { ok: false, state: "not_sent", code: "RATE_LIMITED", message: "Tickwire rate limit (429) after one same-key retry; deferred to next tick." };
+}
+
+const flipMarginCache = new Map<string, { at: number; margin: number }>();
+/** Estimate margin for 1 leg via calculate-margin (cached 15s) with contract-size/leverage fallback. */
+export async function estimateLegMargin(symbol: string, side: "buy" | "sell", volume: number, openPrice: number, leverage: number, contractSize: number): Promise<number | null> {
+  const key = `${tickwireConfig().accountId}:${symbol}:${side}:${volume.toFixed(4)}:${Math.round(openPrice * 10)}`;
+  const hit = flipMarginCache.get(key);
+  if (hit && Date.now() - hit.at < 15_000) return hit.margin;
+  let m: number | null = null;
+  try { m = (await tw.margin(tickwireConfig().accountId, { type: side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL", symbol, volume, openPrice }, 4_500)).margin ?? null; } catch { m = null; }
+  if (m == null && contractSize > 0 && leverage > 0) m = (volume * contractSize * openPrice) / leverage;
+  if (m != null) flipMarginCache.set(key, { at: Date.now(), margin: m });
+  return m;
+}
+
+export interface FlipSizingCheck {
+  ok: boolean; error?: string; marginPerLeg?: number; totalMargin?: number; lossAtInitialStop?: number;
+}
+
+/**
+ * Validate typed lot size and ORDERS count against broker min/max/step limits, pending order limits,
+ * free margin buffer and margin level at the initial stop loss. No 0.15 lot cap and no 0.02 forcing.
+ */
+export async function checkFlipSizing(p: {
+  symbol: string; base: string; spec: TwSpec; price: TwPrice; info: TwAccountInfo;
+  lotSize: number; orders: number; initStopDist: number; marginPerLeg: number | null; limitOrders?: number | null;
+}): Promise<FlipSizingCheck> {
+  const { spec, lotSize, orders, info } = p;
+  if (!Number.isFinite(lotSize) || lotSize <= 0) return { ok: false, error: `Lot size "${lotSize}" is not a positive number.` };
+  if (!Number.isInteger(orders) || orders < 1 || orders > 20) return { ok: false, error: `Orders must be a whole number from 1 to 20 (you entered ${orders}).` };
+  if (lotSize < spec.minVolume - 1e-9) return { ok: false, error: `Lot size ${lotSize} is below the broker minimum ${spec.minVolume} lots for ${p.symbol}.` };
+  if (lotSize > spec.maxVolume + 1e-9) return { ok: false, error: `Lot size ${lotSize} is above the broker maximum ${spec.maxVolume} lots for ${p.symbol}.` };
+  if (spec.volumeStep > 0 && Math.abs(lotSize / spec.volumeStep - Math.round(lotSize / spec.volumeStep)) > 1e-6) {
+    return { ok: false, error: `Lot size ${lotSize} must be a multiple of the broker lot step ${spec.volumeStep} for ${p.symbol}.` };
+  }
+  if (p.limitOrders != null && p.limitOrders > 0 && orders * 2 > p.limitOrders) {
+    return { ok: false, error: `A ${orders}-order pair on each side needs ${orders * 2} pending orders, above the broker limit of ${p.limitOrders} pending orders.` };
+  }
+  const marginPerLeg = p.marginPerLeg;
+  if (marginPerLeg == null || !Number.isFinite(marginPerLeg) || marginPerLeg <= 0) {
+    return { ok: false, error: "Could not calculate order margin from broker and account leverage (fail-safe rejection)." };
+  }
+  const totalMargin = marginPerLeg * orders;
+  const tickValue = p.price.lossTickValue ?? p.price.profitTickValue;
+  if (!tickValue || !spec.tickSize) return { ok: false, error: "Broker tick value unavailable — cannot verify stop-loss money risk." };
+  const lossAtInitialStop = (p.initStopDist / spec.tickSize) * tickValue * lotSize * orders;
+  const minFreePct = Number(process.env.TW_FLIP_MIN_FREE_MARGIN_PCT || 15);
+  const freeAfter = info.freeMargin - totalMargin;
+  if (freeAfter < info.equity * (minFreePct / 100)) {
+    return { ok: false, error: `${orders} × ${lotSize} lot needs about ${totalMargin.toFixed(2)} ${info.currency} margin; free margin is ${info.freeMargin.toFixed(2)} (leaves ${freeAfter.toFixed(2)} free, below the ${minFreePct}% margin buffer). Reduce ORDERS or LOT SIZE.` };
+  }
+  const marginAtStop = info.margin + totalMargin;
+  const equityAtStop = info.equity - lossAtInitialStop;
+  if (lossAtInitialStop >= info.equity || equityAtStop < 2 * Math.max(marginAtStop, 1)) {
+    const ml = marginAtStop > 0 ? Math.round((equityAtStop / marginAtStop) * 100) : 0;
+    return { ok: false, error: `At the initial stop loss, ${orders} × ${lotSize} lot would lose ~${lossAtInitialStop.toFixed(2)} ${info.currency} and drop margin level to ~${ml}% (need ≥200% to avoid broker margin call). Reduce ORDERS or LOT SIZE.` };
+  }
+  return { ok: true, marginPerLeg, totalMargin, lossAtInitialStop };
+}
+
+/** Place a pending BUY STOP or SELL STOP at openPrice with mandatory SL through demo verification and risk gate. */
+export async function placeTickwirePendingOrder(p: {
+  base: string; side: "buy" | "sell"; volume: string; openPrice: number; stopLoss: number;
+  idempotencyKey: string; clientId?: string; comment?: string; dailyLockReason?: string | null;
+  prefetched?: { price: TwPrice; spec: TwSpec; at: number };
+}): Promise<TwOrderOutcome> {
+  const v = await verifyDemoAccountCached(12_000);
+  if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
+  const symbol = await resolveAllowed(p.base);
+  if (!symbol) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "Only XAUUSD and BTCUSD (any broker suffix) can be traded." };
+  if (!isBrokerSessionOpen(p.base)) return { ok: false, state: "not_sent", code: "MARKET_CLOSED", message: `Market is closed for ${p.base}; pending stop not sent.` };
+  const s = await safeSettings();
+  if (s.emergencyStop || emergencyMemoryOverride) return { ok: false, state: "not_sent", code: "EMERGENCY_STOP", message: "Emergency stop is active; new pending orders blocked." };
+
+  let price: TwPrice, spec: TwSpec;
+  try {
+    const usePre = p.prefetched && Date.now() - p.prefetched.at < 3_000 && p.prefetched.price.symbol === symbol;
+    const [pr, sr] = await Promise.all([
+      usePre ? Promise.resolve(p.prefetched!.price) : tw.price(tickwireConfig().accountId, symbol, 4_000),
+      p.prefetched?.spec ? Promise.resolve(p.prefetched.spec) : getSpecCached(symbol),
+    ]);
+    price = pr; spec = sr;
+  } catch { return { ok: false, state: "not_sent", code: "BROKER_DATA_UNAVAILABLE", message: "Fresh broker price or symbol specification unavailable; pending stop not sent." }; }
+
+  const minGap = brokerMinStopDist(spec.point || 10 ** -spec.digits, spec.tickSize, spec.stopsLevel, price.ask - price.bid);
+  if (p.side === "buy" && p.openPrice < price.ask + minGap * 0.9) {
+    return { ok: false, state: "not_sent", code: "STOP_TOO_CLOSE", message: `BUY STOP ${p.openPrice.toFixed(spec.digits)} is too close to or below ask ${price.ask} (minimum distance ${minGap.toFixed(spec.digits)}).` };
+  }
+  if (p.side === "sell" && p.openPrice > price.bid - minGap * 0.9) {
+    return { ok: false, state: "not_sent", code: "STOP_TOO_CLOSE", message: `SELL STOP ${p.openPrice.toFixed(spec.digits)} is too close to or above bid ${price.bid} (minimum distance ${minGap.toFixed(spec.digits)}).` };
+  }
+
+  const vol = Number(p.volume);
+  const sl = roundTick(p.stopLoss, spec.tickSize, spec.digits, p.side === "buy" ? "down" : "up");
+  const openPrice = roundTick(p.openPrice, spec.tickSize, spec.digits, "nearest");
+  const tickValue = price.lossTickValue ?? price.profitTickValue ?? null;
+  const worst = tickValue && spec.tickSize ? (Math.abs(openPrice - sl) / spec.tickSize) * tickValue * vol : null;
+  const quote = toFxQuote(price, spec);
+  const gateSettings: SettingsDTO = {
+    ...s,
+    lotSize: String(spec.maxVolume), maxLotSize: String(spec.maxVolume),
+    maxPerSymbol: 100, maxPositions: 200, maxBasketRiskPct: "1000",
+    maxMarginUsagePct: "100", minFreeMarginPct: "0",
+    maxSpreadPoints: Math.max(s.maxSpreadPoints, SPREAD_LIMIT_POINTS[p.base.toUpperCase()] || 0),
+  };
+  const deals = await getTodayDealsCached(15_000).catch(() => null);
+  let todayRealized = 0;
+  if (deals) for (const d of deals) if (d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL") todayRealized += (d.profit || 0) + (d.commission || 0) + (d.swap || 0);
+  const risk = evaluateRiskGate({
+    settings: gateSettings, environment: "demo", engineSource: "engine", engineRunning: true, aiReady: true,
+    emergencyStop: s.emergencyStop || emergencyMemoryOverride, dailyHalted: Boolean(p.dailyLockReason), dailyLockReason: p.dailyLockReason || null,
+    todayNewTrades: 0, startEquity: v.info!.equity - todayRealized, currentEquity: v.info!.equity,
+    openPositions: [], quote, symbolSpec: { name: symbol, description: "", digits: spec.digits, contractSize: spec.contractSize, volumeMin: spec.minVolume, volumeMax: spec.maxVolume, volumeStep: spec.volumeStep, tradable: true, currencyBase: "", currencyProfit: "" },
+    symbol, side: p.side, volume: String(vol), stopLoss: String(sl), pendingPrice: openPrice,
+    newsEvents: [], margin: String(v.info!.margin), freeMargin: String(v.info!.freeMargin), estimatedOrderMargin: 0,
+    worstCaseOrderLoss: worst, basketWorstCaseLoss: 0,
+  });
+  if (spec.volumeStep > 0 && Math.abs(vol / spec.volumeStep - Math.round(vol / spec.volumeStep)) > 1e-6) risk.reasons.push(`Volume must be a multiple of ${spec.volumeStep}.`);
+  const reasons = [...new Set(risk.reasons)];
+  if (reasons.length) return { ok: false, state: "not_sent", code: "RISK_BLOCKED", message: reasons.join(" "), reasons };
+
+  const body: Record<string, unknown> = {
+    actionType: p.side === "buy" ? "ORDER_TYPE_BUY_STOP" : "ORDER_TYPE_SELL_STOP",
+    symbol, volume: vol, openPrice, stopLoss: sl,
+    comment: (p.comment || ORDER_COMMENT).slice(0, 12),
+    ...(p.clientId ? { clientId: p.clientId.slice(0, 18) } : {}),
+  };
+  return twTradeLimited(body, p.idempotencyKey, `BZCOYN ${p.side === "buy" ? "BUY STOP" : "SELL STOP"} flip order`, { priority: "normal", timeoutMs: 14_000 });
+}
+
+/** Move a pending stop order's price and its own protective SL (never removes SL). */
+export async function modifyTickwirePendingOrder(orderId: string, side: "buy" | "sell", openPrice: number, stopLoss: number, key: string): Promise<TwOrderOutcome> {
+  const v = await verifyDemoAccountCached(12_000);
+  if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
+  if (!Number.isFinite(openPrice) || openPrice <= 0 || !Number.isFinite(stopLoss) || stopLoss <= 0) return { ok: false, state: "not_sent", code: "SL_REQUIRED", message: "Pending stop price and positive stop loss are required." };
+  if ((side === "buy" && stopLoss >= openPrice) || (side === "sell" && stopLoss <= openPrice)) {
+    return { ok: false, state: "not_sent", code: "SL_WRONG_SIDE", message: `Stop loss ${stopLoss} is on the wrong side of pending ${side.toUpperCase()} price ${openPrice}.` };
+  }
+  return twTradeLimited({ actionType: "ORDER_MODIFY", orderId: String(orderId), openPrice, stopLoss }, key, "BZCOYN modify pending stop", { priority: "normal", timeoutMs: 12_000 });
+}
+
+/** Cancel a pending order. Reduces risk, so it stays allowed during emergency/daily locks. */
+export async function cancelTickwirePendingOrder(orderId: string, key: string): Promise<TwOrderOutcome> {
+  const v = await verifyDemoAccountCached(12_000);
+  if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
+  return twTradeLimited({ actionType: "ORDER_CANCEL", orderId: String(orderId) }, key, "BZCOYN cancel pending stop", { priority: "urgent", timeoutMs: 12_000 });
+}
 
 const recentOrders = new Map<string, TwOrderOutcome>();
 const memoryTradeStats = { day: "", entries: 0, realized: 0 };
@@ -158,21 +381,10 @@ export async function placeTickwireOrder(p: {
     return { ok: false, state: "not_sent", code: "MARKET_CLOSED", message: `Market is closed for ${p.base}; no order sent.` };
   }
   const base = await safeSettings();
-  const s0 = isRobot
-    ? {
-        ...base,
-        lotSize: String(DEMO_BOT_LIMITS.maxLotSize),
-        maxLotSize: String(DEMO_BOT_LIMITS.maxLotSize),
-        maxPerSymbol: DEMO_BOT_LIMITS.maxPerSymbol,
-        maxPositions: DEMO_BOT_LIMITS.maxPositions,
-        maxDailyTrades: DEMO_BOT_LIMITS.maxDailyTrades,
-        maxBasketRiskPct: String(DEMO_BOT_LIMITS.maxBasketRiskPct),
-        dailyLossPct: String(DEMO_BOT_LIMITS.dailyLossPct),
-        maxMarginUsagePct: String(DEMO_BOT_LIMITS.maxMarginUsagePct),
-        minFreeMarginPct: String(DEMO_BOT_LIMITS.minFreeMarginPct),
-        skipNews: false,
-      }
-    : base;
+  // Both robot and manual orders respect stored daily loss %, lot and risk settings
+  // (no 0.15 robot cap or disabled 100% daily loss override). Stop-flip modes use
+  // placeTickwirePendingOrder + checkFlipSizing with the user's exact lotSize/orders.
+  const s0 = base;
   const s = SPREAD_LIMIT_POINTS[p.base.toUpperCase()] != null
     ? { ...s0, maxSpreadPoints: Math.max(s0.maxSpreadPoints, SPREAD_LIMIT_POINTS[p.base.toUpperCase()]) }
     : s0;
@@ -242,7 +454,7 @@ export async function placeTickwireOrder(p: {
     const okCode = TW_SUCCESS_CODES.has(r.numericCode) && r.outcome !== "rejected" && r.outcome !== "unknown";
     out = { ok: okCode, state: r.outcome === "unknown" ? "unknown" : okCode ? "filled" : "rejected", code: r.stringCode, message: r.outcome === "unknown" ? "Order outcome unknown — check positions before retrying; do not resend with a new key." : r.message,
       result: { orderId: r.orderId ?? null, positionId: r.positionId ?? null, price: r.price ?? null, stringCode: r.stringCode, numericCode: r.numericCode, outcome: r.outcome ?? null, replayed: Boolean(r.replayed) } };
-    if (okCode) { noteMemoryFill(); invalidateCache("tw:positions"); invalidateCache("tw:deals"); }
+    if (okCode) { noteMemoryFill(); invalidateCache(`tw:positions:${id}`); invalidateCache(`tw:deals:today:${id}`); }
   } catch (e) {
     const te = e instanceof TickwireError ? e : null;
     out = { ok: false, state: te && te.status >= 500 ? "unknown" : "rejected", code: te?.code || "ERROR", message: te ? te.message : "Unexpected order error — check positions before retrying." };
@@ -256,16 +468,12 @@ export async function placeTickwireOrder(p: {
 async function positionAction(positionId: string, body: Record<string, unknown>, key: string, reason: string): Promise<TwOrderOutcome> {
   const c = tickwireConfig(); const v = await verifyDemoAccountCached(15_000);
   if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
-  const pos = (await getPositionsCached(2_000)).find((p) => p.id === positionId);
-  if (!pos) return { ok: false, state: "not_sent", code: "POSITION_NOT_FOUND", message: "Position not found on the Tickwire account." };
+  const pos = (await tw.positions(c.accountId, 5_000).catch(() => getPositionsCached(0))).find((p) => String(p.id) === String(positionId));
+  if (!pos) return { ok: false, state: "not_sent", code: "POSITION_NOT_FOUND", message: "Position not found on the Tickwire account (may already be closed)." };
   if (!baseOfBrokerSymbol(pos.symbol)) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "BZCOYN only manages XAUUSD and BTCUSD positions." };
-  try {
-    const r = await tw.trade(c.accountId, { ...body, positionId }, key, reason, 30_000);
-    const ok = TW_SUCCESS_CODES.has(r.numericCode) && r.outcome !== "rejected" && r.outcome !== "unknown";
-    if (ok) { invalidateCache("tw:positions"); invalidateCache("tw:deals"); }
-    void logAudit("session", "tickwire_position", `${String(body.actionType)} ${positionId} → ${r.stringCode}`);
-    return { ok, state: r.outcome === "unknown" ? "unknown" : ok ? "filled" : "rejected", code: r.stringCode, message: r.message, result: { orderId: r.orderId ?? null, positionId: r.positionId ?? null, price: r.price ?? null, stringCode: r.stringCode, numericCode: r.numericCode, outcome: r.outcome ?? null, replayed: Boolean(r.replayed) } };
-  } catch (e) { const te = e instanceof TickwireError ? e : null; return { ok: false, state: te && te.status >= 500 ? "unknown" : "rejected", code: te?.code || "ERROR", message: te ? te.message : "Unexpected error." }; }
+  const out = await twTradeLimited({ ...body, positionId: String(positionId) }, key, reason, { priority: "urgent", timeoutMs: 20_000 });
+  void logAudit("session", "tickwire_position", `${String(body.actionType)} ${positionId} → ${out.code || ""}`);
+  return out;
 }
 /** Closing always reduces risk, so only demo verification and symbol checks apply. */
 export function closeTickwirePosition(positionId: string, key: string) { return positionAction(positionId, { actionType: "POSITION_CLOSE_ID" }, key, "BZCOYN close"); }
@@ -281,12 +489,13 @@ export const twMonitor = { lastEventAt: null as string | null, lastHealthEvent: 
 /** Public-safe status: booleans and states only, cached 15s so public checks cannot overload the bridge. */
 export async function publicTickwireStatus() {
   const c = tickwireConfig();
-  const base = { variables: tickwireVarPresence(), apiKeyKind: keyKind(c.apiKey), tradingKeyKind: keyKind(c.tradingKey), symbolsAllowed: c.symbols, webhookPath: c.webhookPath, webhookSecretSet: Boolean(c.webhookSecret), webhookLastEventAt: twMonitor.lastEventAt, liveTrading: "disabled (demo only)" as const };
+  const diag = configDiagnostics(c);
+  const base = { variables: tickwireVarPresence(), apiKeyKind: keyKind(c.apiKey), tradingKeyKind: keyKind(c.tradingKey), symbolsAllowed: c.symbols, webhookPath: c.webhookPath, webhookSecretSet: Boolean(c.webhookSecret), webhookLastEventAt: twMonitor.lastEventAt, configErrors: diag.errors, configWarnings: diag.warnings, liveTrading: "disabled (demo only)" as const };
   const ai = await aiModelsPublic().catch(() => null);
-  if (!tickwireConfigured()) return { ...base, ai, api: { ok: false, error: "TICKWIRE_API_KEY and TICKWIRE_ACCOUNT_ID must be set." } };
+  if (!tickwireConfigured() || diag.errors.length) return { ...base, ai, api: { ok: false, error: diag.errors.join(" ") || "TICKWIRE_API_KEY and TICKWIRE_ACCOUNT_ID must be set." } };
   try {
     const [v, symbols] = await Promise.all([verifyDemoAccountCached(15_000), brokerSymbols().catch(() => [] as string[])]);
-    return { ...base, ai, api: { ok: true }, account: { state: v.state, connectionStatus: v.connectionStatus, health: v.health?.status ?? null, connected: v.connected, isDemo: v.isDemo, loginMatches: v.loginMatches, serverMatches: v.serverMatches, tradeAllowed: v.tradeAllowed, verified: v.ok, problems: v.reasons }, brokerSymbols: Object.fromEntries(c.symbols.map((b) => [b, resolveBrokerSymbol(b, symbols)])) };
+    return { ...base, ai, api: { ok: true }, account: { state: v.state, connectionStatus: v.connectionStatus, health: v.health?.status ?? null, connected: v.connected, isDemo: v.isDemo, loginMatches: v.loginMatches, serverMatches: v.serverMatches, tradeAllowed: v.tradeAllowed, verified: v.ok, problems: [...diag.errors, ...v.reasons] }, brokerSymbols: Object.fromEntries(c.symbols.map((b) => [b, resolveBrokerSymbol(b, symbols)])) };
   } catch (e) {
     const te = e instanceof TickwireError ? e : null;
     return { ...base, ai, api: { ok: false, status: te?.status ?? null, code: te?.code ?? "ERROR", error: te?.message ?? "Unexpected error", requestId: te?.requestId ?? null } };

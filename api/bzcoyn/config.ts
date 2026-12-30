@@ -10,24 +10,11 @@ export const DEFAULT_SETTINGS = {
 };
 
 /**
- * Demo robot limits (Tickwire, verified demo account only).
- * Robot lot sizes come from risk-based sizing + an equity growth ladder, capped here —
- * never hard-locked to the stored manual 0.01 lot preference. Every order still passes
- * the deterministic risk gate (SL mandatory, margin buffer, aggregate basket risk,
- * spread cap, market-open check, idempotency) and live-money trading stays impossible.
+ * Legacy `DEMO_BOT_LIMITS` (the 0.15 lot cap, fixed basket sizing and 100% daily loss
+ * override) was removed. Stop-flip modes use the user's exact LOT SIZE (default 0.10)
+ * and ORDERS (default 1) validated against broker limits and free margin in
+ * `checkFlipSizing`, and always respect the stored daily loss lock.
  */
-export const DEMO_BOT_LIMITS = {
-  maxPerSymbol: 5,
-  maxPositions: 5,
-  minLotMaxRiskPct: 20,     // allow broker minimum lot when its SL risk is <= 20% of equity
-  riskPerTradePct: 3,       // target SL risk budget per new robot entry (% of equity)
-  maxBasketRiskPct: 40,     // aggregate open stop-loss risk cap (% of equity)
-  dailyLossPct: 100,        // disabled — robot only stops on target, stop click, or blown account
-  maxDailyTrades: 100000,   // limit off for the robot
-  maxLotSize: 0.15,         // hard ceiling for now — change in admin later
-  maxMarginUsagePct: 50,
-  minFreeMarginPct: 20,
-};
 
 /** Comment written on every BZCOYN order (visible in MT5). Older robot trades used "bzcoyn-bot". */
 export const ORDER_COMMENT = "BZCOYN 1.0";

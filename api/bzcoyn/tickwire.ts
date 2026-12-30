@@ -71,8 +71,9 @@ export function tickwireConfigured(): boolean {
 
 export class TickwireError extends Error {
   status: number; code: string; requestId: string | null; retryAfterSec: number | null;
-  constructor(status: number, code: string, message: string, requestId: string | null = null, retryAfterSec: number | null = null) {
-    super(message); this.name = "TickwireError"; this.status = status; this.code = code; this.requestId = requestId; this.retryAfterSec = retryAfterSec;
+  sent: boolean | null; outcome: string | null;
+  constructor(status: number, code: string, message: string, requestId: string | null = null, retryAfterSec: number | null = null, sent: boolean | null = null, outcome: string | null = null) {
+    super(message); this.name = "TickwireError"; this.status = status; this.code = code; this.requestId = requestId; this.retryAfterSec = retryAfterSec; this.sent = sent; this.outcome = outcome;
   }
 }
 
@@ -107,10 +108,11 @@ export async function twCall<T>(path: string, opts: Opts = {}): Promise<T> {
   let json: unknown = null;
   try { json = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
   if (!res.ok) {
-    const e = (json && typeof json === "object" ? json : {}) as { code?: string; tickwireError?: string; error?: string; message?: string; requestId?: string };
+    const e = (json && typeof json === "object" ? json : {}) as { code?: string; tickwireError?: string; error?: string; message?: string; requestId?: string; details?: { parameter?: string; message?: string }[]; sent?: boolean; outcome?: string };
     const ra = Number(res.headers.get("retry-after"));
-    throw new TickwireError(res.status, e.code || e.tickwireError || e.error || `HTTP_${res.status}`,
-      scrubKey(e.message || `Tickwire answered HTTP ${res.status}.`, c.apiKey, c.tradingKey), e.requestId || null, Number.isFinite(ra) && ra > 0 ? ra : null);
+    const detail = Array.isArray(e.details) && e.details.length ? ` (${e.details.map((d) => `${d.parameter || "field"}: ${d.message || "invalid"}`).join("; ")})` : "";
+    throw new TickwireError(res.status, e.code || e.tickwireError || (typeof e.error === "string" && !e.error.includes(" ") ? e.error : undefined) || `HTTP_${res.status}`,
+      scrubKey(`${e.message || `Tickwire answered HTTP ${res.status}.`}${detail}`, c.apiKey, c.tradingKey), e.requestId || null, Number.isFinite(ra) && ra > 0 ? ra : null, e.sent ?? null, e.outcome ?? null);
   }
   return json as T;
 }
@@ -125,6 +127,14 @@ export interface TwSpec { symbol: string; tickSize: number; minVolume: number; m
 export interface TwPosition { id: string; type: string; symbol: string; time: string; openPrice: number; currentPrice?: number | null; volume: number; swap: number; commission: number; profit: number; unrealizedProfit?: number; stopLoss?: number | null; takeProfit?: number | null; comment?: string | null; clientId?: string | null; updateTime?: string | null }
 export interface TwCandle { symbol: string; timeframe: string; time: string; open: number; high: number; low: number; close: number; tickVolume: number; spread?: number | null }
 export interface TwDeal { id: string; type: string; entryType?: string; time: string; symbol?: string; volume?: number; price?: number; profit?: number; commission?: number; swap?: number; positionId?: string }
+export interface TwOrder { id: string; platform?: string; type: string; state: string; symbol: string; openPrice: number | null; volume: number; currentVolume?: number; stopLoss?: number | null; takeProfit?: number | null; comment?: string | null; clientId?: string | null; magic?: number; time?: string }
+export interface TwSnapshot {
+  account_id?: string; complete?: boolean; terminal_connected?: boolean; as_of?: string;
+  health?: { status?: string; data?: { connected?: boolean; prices_live?: boolean; trading_enabled?: boolean; last_tick_age_s?: number | null } | null };
+  account_information?: { status?: string; data?: TwAccountInfo | null } | null;
+  positions?: { status?: string; data?: TwPosition[] } | null;
+  orders?: { status?: string; data?: TwOrder[] } | null;
+}
 export interface TwTradeResult { numericCode: number; stringCode: string; message: string; orderId?: string | null; positionId?: string | null; outcome?: string; isEffective?: boolean | null; replayed?: boolean; price?: number }
 
 export const TW_SUCCESS_CODES = new Set([0, 10008, 10009, 10010, 10025]);
@@ -144,6 +154,10 @@ export const tw = {
   candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "1h", limit = 100, timeoutMs = 8_000) =>
     twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`, { timeoutMs }),
   positions: (id: string, timeoutMs = 7_000) => twCall<TwPosition[]>(`${acct(id)}/positions?includeDeals=false`, { timeoutMs }),
+  orders: (id: string, timeoutMs = 6_000) => twCall<TwOrder[]>(`${acct(id)}/orders`, { timeoutMs }),
+  snapshot: (id: string, timeoutMs = 6_000) => twCall<TwSnapshot>(`${acct(id)}/snapshot`, { timeoutMs }),
+  currentCandle: (id: string, symbol: string, timeframe: "1m" | "5m" = "1m", timeoutMs = 5_000) =>
+    twCall<TwCandle>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/current-candles/${timeframe}`, { timeoutMs }),
   deals: (id: string, startIso: string, endIso: string, timeoutMs = 8_000) => twCall<TwDeal[]>(`${acct(id)}/history-deals/time/${encodeURIComponent(startIso)}/${encodeURIComponent(endIso)}`, { timeoutMs }),
   margin: (id: string, body: { type: "ORDER_TYPE_BUY" | "ORDER_TYPE_SELL"; symbol: string; volume: number; openPrice: number }, timeoutMs = 6_000) =>
     twCall<{ margin?: number }>(`${acct(id)}/calculate-margin`, { method: "POST", body, timeoutMs }),
@@ -151,20 +165,70 @@ export const tw = {
     twCall<TwTradeResult>(`${acct(id)}/trade`, { method: "POST", body, trading: true, idempotencyKey, reason, timeoutMs }),
 };
 
-/** Map an allowed base (XAUUSD) to the broker's exact name (any broker: XAUUSD.m on JustMarkets, XAUUSDm, XAUUSD.r …). */
+/** Broker suffix such as ".ecn" (RoboForex ECN), ".m" / ".pro", "m", "_m", "-ec" — up to 12 chars. */
+function isBrokerSuffix(rest: string): boolean {
+  if (!rest) return false;
+  return /^(?:[._+-][a-z0-9._+-]{0,11}|[a-z]{1,5}|\d{1,4})$/i.test(rest);
+}
+
+/** Map an allowed base (XAUUSD) to the broker's exact name (XAUUSD.ecn on RoboForex, XAUUSD.m, XAUUSDm …). */
 export function resolveBrokerSymbol(base: string, brokerSymbols: string[]): string | null {
   const b = base.toUpperCase();
   if (!(TICKWIRE_ALLOWED_BASES as readonly string[]).includes(b)) return null;
   if (brokerSymbols.includes(b)) return b;
-  const cand = brokerSymbols.filter((s) => s.toUpperCase().startsWith(b) && /^[a-z.#_+-]{1,3}$/i.test(s.slice(b.length)));
-  return cand.sort((x, y) => x.length - y.length)[0] || null;
+  const cand = brokerSymbols.filter((s) => s.toUpperCase().startsWith(b) && isBrokerSuffix(s.slice(b.length)));
+  return cand.sort((x, y) => x.length - y.length || x.localeCompare(y))[0] || null;
 }
 
 /** The allowed base for a broker symbol name, or null if it is not XAUUSD/BTCUSD. */
 export function baseOfBrokerSymbol(symbol: string): TickwireBase | null {
   const u = symbol.toUpperCase();
-  for (const b of TICKWIRE_ALLOWED_BASES) if (u === b || (u.startsWith(b) && /^[A-Z.#_+-]{1,3}$/.test(u.slice(b.length)))) return b;
+  for (const b of TICKWIRE_ALLOWED_BASES) if (u === b || (u.startsWith(b) && isBrokerSuffix(u.slice(b.length)))) return b;
   return null;
+}
+
+/** Non-secret account fingerprint used to isolate/reset KV state, locks and caches when env account changes. */
+export function tickwireAccountFingerprint(c = tickwireConfig()): string {
+  return crypto.createHash("sha256").update(`${c.accountId}|${c.expectedLogin}|${c.expectedServer.toLowerCase()}`).digest("hex").slice(0, 16);
+}
+
+/**
+ * Plain-word checks of environment variables so a wrong or missing value never crashes
+ * deployment and is explained in plain language on the health route and desk.
+ * `errors` block order sending; `warnings` do not block trading.
+ */
+export function configDiagnostics(c = tickwireConfig()): { errors: string[]; warnings: string[] } {
+  const errors: string[] = [], warnings: string[] = [];
+  if (!c.apiKey) errors.push("TICKWIRE_API_KEY is not set on Render. Use a full key starting tw_live_ (a read-only tw_ro_ key is fine for market reads).");
+  else if (keyKind(c.apiKey) === "agent") errors.push("TICKWIRE_API_KEY is an agent key (twag_). Use a full account key starting tw_live_ (or read-only tw_ro_ for market reads).");
+  else if (keyKind(c.apiKey) === "unknown") warnings.push("TICKWIRE_API_KEY does not start with tw_live_ or tw_ro_ — check you copied it from Tickwire (sandbox keys start twsk_).");
+
+  // Trading uses TICKWIRE_TRADING_API_KEY when set, otherwise TICKWIRE_API_KEY (so a read-only
+  // main key + full trading key setup is valid — matches existing Render configuration).
+  const tkKind = keyKind(c.tradingKey);
+  if (c.apiKey && !c.tradingKey) errors.push("No trading API key: set TICKWIRE_TRADING_API_KEY or TICKWIRE_API_KEY to the full key starting tw_live_.");
+  else if (tkKind === "read_only") errors.push("The effective trading key is read-only (tw_ro_). Set TICKWIRE_TRADING_API_KEY (or TICKWIRE_API_KEY) to the full key starting tw_live_ so orders can be placed.");
+  else if (tkKind === "agent" || tkKind === "legacy") errors.push("The effective trading key is an agent/legacy key — orders need a full key starting tw_live_.");
+
+  if (!c.accountId) errors.push("TICKWIRE_ACCOUNT_ID is not set. Paste the Tickwire account ID (not the MT5 number).");
+  else if (/^\d{5,}$/.test(c.accountId)) errors.push("TICKWIRE_ACCOUNT_ID looks like an MT5 login number. Use the Tickwire account ID from the Tickwire dashboard.");
+
+  if (!c.expectedLogin) errors.push("TICKWIRE_EXPECTED_LOGIN is not set. Enter your MT5 demo account number (digits).");
+  else if (!/^\d+$/.test(c.expectedLogin)) errors.push("TICKWIRE_EXPECTED_LOGIN must be digits only (the MT5 demo account number).");
+
+  if (!c.expectedServer) errors.push("TICKWIRE_EXPECTED_SERVER is not set. Enter the exact server name shown in MT5 (for example RoboForex-Demo).");
+
+  if (!c.webhookSecret) warnings.push("TICKWIRE_WEBHOOK_SECRET is not set — webhooks will be rejected. The robot still works by polling.");
+
+  const db = (process.env.DATABASE_URL || "").trim();
+  if (!db) warnings.push("DATABASE_URL is not set — site runs on temporary memory, so settings and locks reset when the server restarts.");
+  else if (!/^(mysql|mariadb):\/\//i.test(db)) warnings.push("DATABASE_URL is not a MySQL/TiDB URL (it must start with mysql://). Database storage is paused and memory fallback is used.");
+
+  if (!process.env.ADMIN_ACCESS_CODE && !process.env.DESK_ACCESS_CODE) warnings.push("ADMIN_ACCESS_CODE is not set — the desk cannot be unlocked until you add it on Render.");
+  const sec = process.env.SESSION_SECRET || "";
+  if (sec.length < 16) warnings.push("SESSION_SECRET is missing or shorter than 16 characters — desk logins will reset on server restart.");
+
+  return { errors, warnings };
 }
 
 // ---- Webhook signature verification (https://tickwire.io/docs/webhooks/#verify-the-signature) ----

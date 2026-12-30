@@ -5,7 +5,7 @@ import {
   checkRate, clientIp, clearDeskSession, deskSessionToken, isDeskAuthorized,
   issueDeskSession, verifyDeskAccessCode,
 } from "../bzcoyn/auth";
-import { baseOfBrokerSymbol, tickwireConfig } from "../bzcoyn/tickwire";
+import { baseOfBrokerSymbol, tickwireConfig, configDiagnostics } from "../bzcoyn/tickwire";
 import {
   closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
 } from "../bzcoyn/tickwireTrading";
@@ -72,6 +72,7 @@ type MarketRow = {
 };
 
 async function buildSnapshot() {
+  const cfgDiag = configDiagnostics();
   const [verR, posR, xauR, btcR, dealsR] = await Promise.allSettled([
     verifyDemoAccountCached(10_000),
     getPositionsCached(2_500),
@@ -171,7 +172,8 @@ async function buildSnapshot() {
       login: info?.login != null ? String(info.login) : null,
       server: info?.server || tickwireConfig().expectedServer || null,
       brokerName: info?.broker || null,
-      problems: ver?.reasons || (ver ? [] : ["Broker status check delayed"]),
+      problems: [...new Set([...(ver?.reasons || (ver ? [] : ["Broker status check delayed"])), ...cfgDiag.errors])],
+      warnings: cfgDiag.warnings,
     },
     figures: info ? {
       currency: info.currency, balance: info.balance, equity: info.equity,
@@ -192,7 +194,7 @@ async function buildSnapshot() {
 
 route.get("/state", async (c) => {
   try {
-    const snap = await cachedLoad("desk:snapshot", 2_500, buildSnapshot, { timeoutMs: 11_000, staleForMs: 120_000, swr: true });
+    const snap = await cachedLoad(`desk:snapshot:${tickwireConfig().accountId}`, 2_500, buildSnapshot, { timeoutMs: 11_000, staleForMs: 120_000, swr: true });
     return c.json(snap);
   } catch (e) {
     return c.json({ error: e instanceof Error ? e.message : "Desk data unavailable.", code: "STATE_UNAVAILABLE" }, 503);
@@ -200,10 +202,10 @@ route.get("/state", async (c) => {
 });
 
 route.post("/bot/start", async (c) => {
-  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown };
+  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; orders?: unknown };
   const rawSymbols = Array.isArray(b.symbols) ? b.symbols : ["XAUUSD", "BTCUSD"];
   const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
-  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp");
+  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.orders);
   invalidateCache("desk:");
   if (!r.ok) return c.json({ error: r.error, bot: publicBot() }, 422);
   return c.json(publicBot());
