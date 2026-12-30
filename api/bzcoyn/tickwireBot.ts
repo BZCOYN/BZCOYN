@@ -41,6 +41,7 @@ export const bot = {
   target: 0,
   baselineEquity: null as number | null,
   targetHit: false,
+  targetBase: 0,
   attempts: {} as Record<string, Attempt>,
   floatingProfit: 0,
   lastSkipNote: {} as Record<string, string>,
@@ -132,8 +133,9 @@ export async function stopBot(reason = "Robot stopped. Open trades keep their st
 
 export async function updateBotTarget(target: number) {
   bot.target = Number.isFinite(target) && target > 0 ? Number(target) : 0;
-  if (bot.target > 0) bot.targetHit = false;
-  addLog({ kind: "info", text: bot.target > 0 ? `Daily target updated to ${bot.target}.` : "Daily target cleared." });
+  bot.targetHit = false;
+  bot.targetBase = bot.floatingProfit;
+  addLog({ kind: "info", text: bot.target > 0 ? `Target set to ${bot.target}. It counts from now.` : "Target cleared." });
   void persist();
   return publicBot();
 }
@@ -620,15 +622,10 @@ export async function tick() {
 
     // Daily target: floating profit reaching target (or today's net closed+floating) stops the robot cleanly.
     if (bot.target > 0) {
-      let todayNet: number | null = null;
-      try {
-        const deals = await getTodayDealsCached(20_000);
-        const realized = deals.reduce((sum, d) => (d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL") ? sum + (d.profit || 0) + (d.commission || 0) + (d.swap || 0) : sum, 0);
-        todayNet = realized + floating;
-      } catch { /* floating still checked */ }
-      if (floating >= bot.target || (todayNet !== null && todayNet >= bot.target)) {
+      const since = floating - (bot.targetBase || 0);
+      if (since >= bot.target) {
         bot.targetHit = true;
-        const hitVal = Math.max(floating, todayNet ?? -Infinity);
+        const hitVal = since;
         for (const pos of managedPositions) {
           await closeTickwirePosition(pos.id, `target-hit-${pos.id}-${Math.floor(now / 60_000)}`).catch(() => undefined);
         }

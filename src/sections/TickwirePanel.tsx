@@ -46,6 +46,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [initialPrefs] = useState<Prefs>(loadPrefs);
   const [overrides, setOverrides] = useState<Partial<Prefs>>({});
   const [hideNumbers, setHideNumbers] = useState<boolean>(() => loadPrefs().hideNumbers);
+  const [mode, setMode] = useState<"scalp" | "hft">("scalp");
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [busyBot, setBusyBot] = useState(false);
   const [busyTarget, setBusyTarget] = useState(false);
@@ -403,7 +404,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           </div>
           <p className={`mt-2 text-[11px] leading-relaxed ${bot?.targetHit ? "font-semibold text-[#00F48E]" : "text-[#8fb3a0]"}`}>
             {bot?.targetHit
-              ? "Target reached — robot stopped automatically. Set a new target and press Start to go again."
+              ? "Target reached. Set any new target and press Start. It starts from zero again."
               : `Robot stops when floating or today's net profit (${currency}) reaches your target. Today's net: ${stats?.todayNetProfit != null ? formatMoney(stats.todayNetProfit, true) : "—"}.`}
           </p>
         </section>
