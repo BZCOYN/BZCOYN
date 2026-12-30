@@ -456,15 +456,14 @@ async function runFlipBaseTick(
     if (allActions.length) {
       const legsById = new Map(positionsView.map((l) => [l.id, l]));
       const source = ctx.useAi && aiGate.fresh ? "Grok" : "Robot";
-      await executePlanActions(base, symbol, allActions, st, legsById, (kind, text) => ctx.onLog({ kind, symbol, text: kind === "trade" ? `${text} · ${source}` : text }));
+      await executePlanActions(base, symbol, allActions, st, legsById, (kind, text) => ctx.onLog({ kind, symbol, text }));
     }
 
     const status = selected && sh.hardForceFlat && closeActions.length ? `${plan.status} · closing on risk lock` : plan.status;
     ctx.onStatus(base, status);
     if (!allActions.length && (status.startsWith("Waiting") || status.startsWith("Paused"))) {
       const stamp = Math.floor(now / 30_000);
-      const source = ctx.useAi && aiGate.fresh ? "Grok" : "Robot";
-      if (noteSkipLog(base, `${status}|${stamp}`)) ctx.onLog({ kind: "skip", symbol, text: `${status} · ${source}${ctx.useAi && aiGate.fresh ? ` · ${aiGate.label}` : " · rules only"}` });
+if (noteSkipLog(base, `${status}|${stamp}`)) ctx.onLog({ kind: "skip", symbol, text: status });
     }
   } catch (e) {
     ctx.onStatus(base, `Reconnecting broker feed… (${(e instanceof Error ? e.message : "error").slice(0, 40)})`);
