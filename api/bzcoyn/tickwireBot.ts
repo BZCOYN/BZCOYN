@@ -532,6 +532,10 @@ export async function tick() {
     }
 
     const s = await safeSettings();
+    if (!isBrokerSessionOpen("XAUUSD") && !bot.symbols.includes("BTCUSD")) {
+      bot.symbols = [...bot.symbols, "BTCUSD"];
+      addBotLog({ kind: "info", text: "Gold market is closed. Bitcoin stays on." });
+    }
     await runFlipTick({
       mode: bot.mode, settings: s, verification: v, useAi: bot.useAi,
       lotSize: bot.lotSize, orders: bot.orders, selectedSymbols: bot.symbols,

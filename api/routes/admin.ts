@@ -1,3 +1,4 @@
+import { buildSessionReport } from "../bzcoyn/sessionReport";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import { z } from "zod";
@@ -62,3 +63,5 @@ route.post("/models/benchmark", async (c) => {
 });
 route.post("/daily-lock/unlock", async (c) => { const b = await c.req.json().catch(() => ({})) as { accountId?: string; currency?: string; confirmText?: string }; if (!b.accountId || b.confirmText !== "UNLOCK TODAY") return c.json({ error: 'Requires confirmText "UNLOCK TODAY"' }, 400); return c.json({ ok: true, record: await manualUnlockDailyLock(b.accountId, b.currency) }); });
 export const adminRoutes = route;
+
+route.get("/session-report", async (c) => c.json(await buildSessionReport()));

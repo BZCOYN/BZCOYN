@@ -7,6 +7,24 @@ import OpenRouterAdminPanel from "@/components/OpenRouterAdminPanel";
 import TargetRiskPanel from "@/components/TargetRiskPanel";
 
 type Msg = { kind: "ok" | "err"; text: string };
+
+function SessionReport() {
+  const [r, setR] = React.useState<{ timezone: string; sessionsNote: string; bestPair: string | null; bestSession: string | null; pairs: { pair: string; trades: number; net: number }[]; sessions: { session: string; trades: number; net: number }[] } | null>(null);
+  React.useEffect(() => { apiFetch<NonNullable<typeof r>>("/api/admin/session-report").then(setR).catch(() => setR(null)); }, []);
+  if (!r) return null;
+  return (
+    <div className="panel mt-4 rounded-2xl p-4">
+      <p className="text-[10px] uppercase tracking-[0.16em] text-[#6fb1ff]">Session report · {r.timezone}</p>
+      <p className="mt-1 text-xs text-[#9aa4b2]">{r.sessionsNote}</p>
+      <p className="mt-2 text-sm text-white">Best pair: {r.bestPair || "—"} · Best session: {r.bestSession || "—"}</p>
+      <div className="mt-2 grid gap-1 text-xs text-[#9aa4b2]">
+        {r.pairs.map((p) => <p key={p.pair}>{p.pair}: {p.trades} trades · {p.net}</p>)}
+        {r.sessions.map((s) => <p key={s.session}>{s.session}: {s.trades} trades · {s.net}</p>)}
+      </div>
+    </div>
+  );
+}
+
 export default function Admin() {
   const [auth, setAuth] = useState<"loading" | "gate" | "in">("loading"), [codeOk, setCodeOk] = useState(true), [code, setCode] = useState("");
   const [ov, setOv] = useState<AdminOverviewDTO | null>(null), [tab, setTab] = useState<"models" | "trading" | "connections" | "members" | "audit">("models"), [msg, setMsg] = useState<Msg | null>(null);
@@ -46,7 +64,8 @@ export default function Admin() {
       </div>}
       
         <div className="panel mt-4 rounded-2xl p-4"><p className="text-[10px] uppercase tracking-[0.16em] text-[#6fb1ff]">Desk mode</p><p className="font-display mt-1 text-base font-semibold">HFT</p><p className="mt-1 text-xs leading-relaxed text-[#9aa4b2]">The main desk is locked to HFT. Scalping stays here if you ever need it. Clients do not see this switch.</p></div>
-{tab === "trading" && <div className="mt-4 space-y-5"><TargetRiskPanel overview={ov} reload={reload} setMsg={setMsg} /><div className="panel rounded-3xl p-5"><p className="font-semibold">Live trading switch: {ov.settings.liveTradingEnabled ? "ON" : "OFF (default)"}</p><p className="mt-1 text-xs text-[#9aa4b2]">Unknown account environment is treated as live. Demo verification still obeys all risk gates.</p><div className="mt-3 flex flex-wrap gap-2"><input className="input-dark max-w-xs font-mono-num" placeholder="Type ENABLE LIVE TRADING" value={liveConfirm} onChange={(e) => setLiveConfirm(e.target.value)} /><button onClick={async () => { await apiFetch("/api/admin/settings", { method: "POST", body: JSON.stringify({ liveTradingEnabled: !ov.settings.liveTradingEnabled, confirmText: liveConfirm }) }); setLiveConfirm(""); await reload(); }} className="btn-ghost rounded-xl px-4 text-xs">{ov.settings.liveTradingEnabled ? "Turn live OFF" : "Confirm & turn live ON"}</button></div></div></div>}
+{tab === "trading" && <SessionReport />}
+      {tab === "trading" && <div className="mt-4 space-y-5"><TargetRiskPanel overview={ov} reload={reload} setMsg={setMsg} /><div className="panel rounded-3xl p-5"><p className="font-semibold">Live trading switch: {ov.settings.liveTradingEnabled ? "ON" : "OFF (default)"}</p><p className="mt-1 text-xs text-[#9aa4b2]">Unknown account environment is treated as live. Demo verification still obeys all risk gates.</p><div className="mt-3 flex flex-wrap gap-2"><input className="input-dark max-w-xs font-mono-num" placeholder="Type ENABLE LIVE TRADING" value={liveConfirm} onChange={(e) => setLiveConfirm(e.target.value)} /><button onClick={async () => { await apiFetch("/api/admin/settings", { method: "POST", body: JSON.stringify({ liveTradingEnabled: !ov.settings.liveTradingEnabled, confirmText: liveConfirm }) }); setLiveConfirm(""); await reload(); }} className="btn-ghost rounded-xl px-4 text-xs">{ov.settings.liveTradingEnabled ? "Turn live OFF" : "Confirm & turn live ON"}</button></div></div></div>}
       {tab === "connections" && <div className="mt-4 grid gap-3 sm:grid-cols-2">{connTargets.map((t) => <div key={t} className="panel rounded-2xl p-4"><div className="flex items-center justify-between"><span className="font-mono-num text-xs uppercase">{t}</span><button onClick={async () => { const r = await apiFetch<{ message: string; ok: boolean }>("/api/admin/connections/test", { method: "POST", body: JSON.stringify({ target: t }) }); setResults((x) => ({ ...x, [t]: r.message })); }} className="btn-ghost rounded-xl px-3 py-2 text-xs">Test</button></div>{results[t] && <p className="mt-2 text-xs text-[#9ec8ff]">{results[t]}</p>}</div>)}</div>}
       {tab === "members" && <div className="panel mt-4 rounded-3xl p-6"><p className="font-display text-lg font-semibold">Members</p><p className="mt-2 text-sm text-[#9aa4b2]">Coming soon. Sign-up stays off until the robot itself is solid. Only you can use it for now.</p></div>}
       {tab === "audit" && <div className="panel mt-4 rounded-2xl p-4 text-xs">{ov.audit.map((a) => <p key={a.id} className="border-b border-white/5 py-2 font-mono-num"><span className="text-[#6fb1ff]">{a.action}</span> · {a.detail}</p>)}</div>}

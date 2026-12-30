@@ -121,16 +121,16 @@ export function computeFlipDistances(p: {
   const legFactor = Math.max(1, p.orders);
 
   if (isGold) {
-    const pairGap = Math.max(clamp(0.95 * atr, 0.65, 1.2), 2 * brokerMin + p.spreadPrice);
-    const initStopDist = Math.max(clamp(0.65 * atr, 0.3, 0.45), brokerMin + p.spreadPrice);
-    const trailDist = Math.max(clamp(0.55 * atr, 0.26, 0.38), brokerMin * 0.9);
+    const pairGap = Math.max(1.5, 2 * brokerMin + p.spreadPrice);
+    const initStopDist = Math.max(1.2, brokerMin + p.spreadPrice);
+    const trailDist = Math.max(0.6, brokerMin * 0.9);
     const maxSpreadPrice = Math.min(0.35, Math.max(0.3, 0.25 * atr));
     return {
       pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
       trailStep: Math.max(p.tickSize * 5, 0.05),
       minStopDist: brokerMin, maxSpreadPrice,
-      trailCooldownMs: (p.mode === "hft" ? 800 : 1200) * Math.max(1, legFactor * 0.7),
-      pendCooldownMs: (p.mode === "hft" ? 1000 : 1500) * Math.max(1, legFactor * 0.7),
+      trailCooldownMs: (p.mode === "hft" ? 200 : 1200) * Math.max(1, legFactor * 0.7),
+      pendCooldownMs: (p.mode === "hft" ? 200 : 1500) * Math.max(1, legFactor * 0.7),
       rearmDelayMs: p.mode === "hft" ? 1500 : 3000,
       pairPatienceMs: p.mode === "hft" ? 12000 : 20000,
       momentumOpts: {
