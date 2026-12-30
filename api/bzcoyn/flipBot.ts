@@ -256,6 +256,7 @@ export interface FlipLoopContext {
   useMomentumFilter?: boolean;
   lotSize: string;
   orders: number;
+  basket: number;
   selectedSymbols: TickwireBase[];
   onStatus: (base: string, status: string) => void;
   onLog: (e: { kind: "info" | "trade" | "skip" | "error"; symbol?: string; text: string }) => void;
@@ -313,6 +314,13 @@ export async function runFlipTick(ctx: FlipLoopContext): Promise<void> {
   }
   invalidateCache(`tw:positions:${id}`);
   ctx.onFloating(positions);
+  if (ctx.basket > 0 && positions.some((p) => (p.profit ?? 0) >= ctx.basket)) {
+    for (const p of positions) {
+      await closeTickwirePosition(p.id, `bzf-bask-${p.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
+    }
+    ctx.onLog({ kind: "trade", text: `Basket ${ctx.basket} hit on one order. Closed all open trades.` });
+    return;
+  }
 
   const [newsInfo, deals] = await Promise.all([
     ctx.settings.skipNews ? getUsdHighImpactNews() : Promise.resolve({ events: [] as FxNewsEvent[], fresh: true }),

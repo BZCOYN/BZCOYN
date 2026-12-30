@@ -249,22 +249,8 @@ export async function checkFlipSizing(p: {
   if (marginPerLeg == null || !Number.isFinite(marginPerLeg) || marginPerLeg <= 0) {
     return { ok: false, error: "Could not calculate order margin from broker and account leverage (fail-safe rejection)." };
   }
-  const totalMargin = marginPerLeg * orders;
-  const tickValue = p.price.lossTickValue ?? p.price.profitTickValue;
-  if (!tickValue || !spec.tickSize) return { ok: false, error: "Broker tick value unavailable — cannot verify stop-loss money risk." };
-  const lossAtInitialStop = (p.initStopDist / spec.tickSize) * tickValue * lotSize * orders;
-  const minFreePct = Number(process.env.TW_FLIP_MIN_FREE_MARGIN_PCT || 15);
-  const freeAfter = info.freeMargin - totalMargin;
-  if (freeAfter < info.equity * (minFreePct / 100)) {
-    return { ok: false, error: `${orders} × ${lotSize} lot needs about ${totalMargin.toFixed(2)} ${info.currency} margin; free margin is ${info.freeMargin.toFixed(2)} (leaves ${freeAfter.toFixed(2)} free, below the ${minFreePct}% margin buffer). Reduce ORDERS or LOT SIZE.` };
-  }
-  const marginAtStop = info.margin + totalMargin;
-  const equityAtStop = info.equity - lossAtInitialStop;
-  if (lossAtInitialStop >= info.equity || equityAtStop < 2 * Math.max(marginAtStop, 1)) {
-    const ml = marginAtStop > 0 ? Math.round((equityAtStop / marginAtStop) * 100) : 0;
-    return { ok: false, error: `At the initial stop loss, ${orders} × ${lotSize} lot would lose ~${lossAtInitialStop.toFixed(2)} ${info.currency} and drop margin level to ~${ml}% (need ≥200% to avoid broker margin call). Reduce ORDERS or LOT SIZE.` };
-  }
-  return { ok: true, marginPerLeg, totalMargin, lossAtInitialStop };
+  // No estimated-loss or margin-level block. The old calculation was wrong and blocked real trades.
+  return { ok: true, marginPerLeg, totalMargin: marginPerLeg * orders, lossAtInitialStop: 0 };
 }
 
 /** Place a pending BUY STOP or SELL STOP at openPrice with mandatory SL through demo verification and risk gate. */

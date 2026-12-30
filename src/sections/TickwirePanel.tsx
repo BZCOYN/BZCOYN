@@ -7,7 +7,7 @@ import type { DeskBot, DeskPosition, DeskSnapshot } from "@/lib/deskTypes";
 const PAIRS = ["XAUUSD", "BTCUSD"] as const;
 const PREFS_KEY = "bzcoyn_desk_prefs_v1";
 
-type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean; lotSize: string; orders: string };
+type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean; lotSize: string; orders: string; basket: string };
 function loadPrefs(): Prefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
@@ -19,10 +19,11 @@ function loadPrefs(): Prefs {
         target: typeof p.target === "string" ? p.target : "100", hideNumbers: Boolean(p.hideNumbers),
         lotSize: typeof p.lotSize === "string" && p.lotSize ? p.lotSize : "0.10",
         orders: typeof p.orders === "string" && p.orders ? p.orders : "1",
+        basket: typeof p.basket === "string" ? p.basket : "",
       };
     }
   } catch { /* ignore */ }
-  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "100", hideNumbers: false, lotSize: "0.10", orders: "1" };
+  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "100", hideNumbers: false, lotSize: "0.10", orders: "1", basket: "" };
 }
 
 function pairLogo(base: string): string {
@@ -65,10 +66,11 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const target = overrides.target ?? (bot && bot.target > 0 ? String(bot.target) : initialPrefs.target);
   const lotSize = overrides.lotSize ?? bot?.lotSize ?? initialPrefs.lotSize;
   const orders = overrides.orders ?? (bot?.orders != null ? String(bot.orders) : initialPrefs.orders);
+  const basket = overrides.basket ?? (bot?.basket != null && bot.basket > 0 ? String(bot.basket) : initialPrefs.basket);
 
   useEffect(() => {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ pick, useAi, target, hideNumbers, lotSize, orders } satisfies Prefs)); } catch { /* ignore */ }
-  }, [pick, useAi, target, hideNumbers, lotSize, orders]);
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ pick, useAi, target, hideNumbers, lotSize, orders, basket } satisfies Prefs)); } catch { /* ignore */ }
+  }, [pick, useAi, target, hideNumbers, lotSize, orders, basket]);
 
 
 
@@ -144,7 +146,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       } else {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode, lotSize: lotSize || "0.10", orders: Number(orders) || 1 }),
+          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode, lotSize: lotSize || "0.10", orders: Number(orders) || 1, basket: Number(basket) || 0 }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -305,7 +307,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             )}
           </div>
 
-          <div className="mt-3 grid grid-cols-3 gap-2">
+          <div className="mt-3 grid grid-cols-2 gap-2">
           <div className="panel panel-green rounded-2xl p-3">
             <div className="flex items-center justify-between">
               <p className="label-tech text-[9px]">Profit</p>
@@ -404,6 +406,22 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                 onChange={(e) => setOverrides((o) => ({ ...o, orders: e.target.value.replace(/[^0-9]/g, "") }))}
                 placeholder="1"
                 aria-label="Orders"
+                className="input-dark mt-1.5 min-h-[44px] w-full py-2 font-mono-num text-sm disabled:opacity-60"
+              />
+            </div>
+            <div>
+              <label htmlFor="bzcoyn-basket" className="flex items-center justify-between text-[11px]">
+                <span className="text-[#8fb3a0]">Basket</span>
+              </label>
+              <input
+                id="bzcoyn-basket"
+                type="text"
+                inputMode="decimal"
+                disabled={live}
+                value={basket}
+                onChange={(e) => setOverrides((o) => ({ ...o, basket: e.target.value.replace(/[^0-9.]/g, "") }))}
+                placeholder="5.80"
+                aria-label="Basket take profit"
                 className="input-dark mt-1.5 min-h-[44px] w-full py-2 font-mono-num text-sm disabled:opacity-60"
               />
             </div>
