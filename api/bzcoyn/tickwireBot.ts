@@ -319,13 +319,25 @@ export function sniperSweep(c1: Candle[]): SetupCandidate | null {
 
 export function chooseSignal(c1: Candle[], c5: Candle[], htf: Candle[] = []): SetupCandidate | null {
   const exec = c5.length >= 12 ? c5 : c1;
-  const sweep = sniperSweep(c1);
-  if (!sweep) return null;
   const eagle = eagleWay(exec, htf.length ? htf : c5);
-  if (!eagle || eagle.direction !== sweep.direction) return null;
-  const stopDist = Math.abs(c1[c1.length - 1].close - (sweep.stop ?? c1[c1.length - 1].close));
-  if (sweep.atr && stopDist > 2.8 * sweep.atr) return null;
-  return { ...sweep, reason: `Sniper · ${eagle.reason}` };
+  const sweep = sniperSweep(c1);
+  // Best: sweep and zone agree.
+  if (sweep && eagle && eagle.direction === sweep.direction) return { ...sweep, reason: `Sniper · ${eagle.reason}` };
+  // A sweep on its own is a scalp.
+  if (sweep) return sweep;
+  // A zone touch on its own is a scalp.
+  if (eagle) return eagle;
+  // Last resort: a rejection candle against the last few bars, so it does not scan forever.
+  if (c1.length >= 8) {
+    const last = c1[c1.length - 1], a = atrSeries(c1, 14).at(-1);
+    if (a && a > 0) {
+      const recent = c1.slice(-6, -1);
+      const hi = Math.max(...recent.map((c) => c.high)), lo = Math.min(...recent.map((c) => c.low));
+      if (last.close > last.open && last.low <= lo + 0.15 * a) return { direction: "buy", candleTimeMs: last.timeMs, atr: a, ema20: 0, stop: last.low - 0.1 * a, reason: "M1 rejection scalp BUY" };
+      if (last.close < last.open && last.high >= hi - 0.15 * a) return { direction: "sell", candleTimeMs: last.timeMs, atr: a, ema20: 0, stop: last.high + 0.1 * a, reason: "M1 rejection scalp SELL" };
+    }
+  }
+  return null;
 }
 
 function toC(c: TwCandle): Candle { return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 }; }
