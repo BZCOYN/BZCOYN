@@ -54,7 +54,7 @@ export interface FlipTuneParams {
 }
 
 /** Tuned multipliers applied to live defaults (`tuning: undefined` everywhere uses this). `{}` = untuned 1x base. */
-export const LIVE_FLIP_TUNE: FlipTuneParams = { minKerMult: 1.5, trailStepMult: 3 };
+export const LIVE_FLIP_TUNE: FlipTuneParams = { minKerMult: 1.5, trailStepMult: 1 };
 
 export function tunedFlipDistances(
   base: "XAUUSD" | "BTCUSD", mode: FlipMode, atr: number, point: number, tickSize: number,
@@ -123,7 +123,7 @@ export function computeFlipDistances(p: {
   if (isGold) {
     const pairGap = Math.max(1.5, 2 * brokerMin + p.spreadPrice);
     const initStopDist = Math.max(1.2, brokerMin + p.spreadPrice);
-    const trailDist = Math.max(0.6, brokerMin * 0.9);
+    const trailDist = Math.max(0.25, brokerMin * 0.5);
     const maxSpreadPrice = Math.min(0.35, Math.max(0.3, 0.25 * atr));
     return {
       pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
@@ -145,11 +145,11 @@ export function computeFlipDistances(p: {
   // BTCUSD (and other high-priced bases): ATR-relative distances.
   const pairGap = Math.max(1.3 * atr, 2 * brokerMin + p.spreadPrice);
   const initStopDist = Math.max(0.85 * atr, brokerMin + p.spreadPrice);
-  const trailDist = Math.max(0.7 * atr, brokerMin);
+  const trailDist = Math.max(0.18 * atr, brokerMin);
   const maxSpreadPrice = Math.min(25, Math.max(8, 0.28 * atr));
   return {
     pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
-    trailStep: Math.max(p.tickSize * 10, atr * 0.1),
+    trailStep: Math.max(p.tickSize * 5, atr * 0.03),
     minStopDist: brokerMin, maxSpreadPrice,
     trailCooldownMs: (p.mode === "hft" ? 200 : 1400) * Math.max(1, legFactor * 0.7),
     pendCooldownMs: (p.mode === "hft" ? 200 : 1800) * Math.max(1, legFactor * 0.7),
