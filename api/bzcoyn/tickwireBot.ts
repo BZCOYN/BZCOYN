@@ -47,6 +47,7 @@ export const bot = {
 let aiFailUntil = 0;
 const protectTried = new Map<string, number>();
 const trailTried = new Map<string, number>();
+const lastLevels = new Map<string, { sl: number; tp: number }>();
 const aiCache = new Map<string, { at: number; bias: string; confidence: number; model: string }>();
 
 function addLog(e: Omit<BotLog, "at">) {
@@ -448,7 +449,45 @@ function bumpAttempt(base: TickwireBase, candle: number, now: number): number {
   return count;
 }
 
+
+/** If the user moves SL or TP on one order in MT5, copy that level to the other orders of the same pair and side. */
+async function syncManualLevels(positions: TwPosition[]) {
+  const groups = new Map<string, TwPosition[]>();
+  for (const p of positions) {
+    const b = baseOfBrokerSymbol(p.symbol);
+    if (!b) continue;
+    const key = `${b}:${p.type.endsWith("SELL") ? "sell" : "buy"}`;
+    const list = groups.get(key) || [];
+    list.push(p);
+    groups.set(key, list);
+  }
+  for (const [, legs] of groups) {
+    if (legs.length < 2) {
+      for (const p of legs) lastLevels.set(p.id, { sl: p.stopLoss || 0, tp: p.takeProfit || 0 });
+      continue;
+    }
+    const moved = legs.find((p) => {
+      const prev = lastLevels.get(p.id);
+      if (!prev) return false;
+      const slMoved = p.stopLoss && Math.abs(p.stopLoss - prev.sl) > 0;
+      const tpMoved = p.takeProfit && Math.abs(p.takeProfit - prev.tp) > 0;
+      return Boolean(slMoved || tpMoved);
+    });
+    if (moved) {
+      const sl = moved.stopLoss && moved.stopLoss > 0 ? moved.stopLoss : undefined;
+      const tp = moved.takeProfit && moved.takeProfit > 0 ? moved.takeProfit : undefined;
+      const others = legs.filter((p) => p.id !== moved.id && ((sl && p.stopLoss !== sl) || (tp && p.takeProfit !== tp)));
+      if (others.length && (sl || tp)) {
+        await Promise.all(others.map((p) => modifyTickwirePosition(p.id, sl || p.stopLoss || 0, tp || p.takeProfit || null, `bot-sync-${p.id}-${Date.now()}`).catch(() => undefined)));
+        addLog({ kind: "trade", symbol: moved.symbol, text: `Copied your ${sl ? `SL ${sl}` : ""}${sl && tp ? " and " : ""}${tp ? `TP ${tp}` : ""} to ${others.length} other ${moved.type.endsWith("SELL") ? "SELL" : "BUY"} orders.` });
+      }
+    }
+    for (const p of legs) lastLevels.set(p.id, { sl: p.stopLoss || 0, tp: p.takeProfit || 0 });
+  }
+}
+
 async function protectAndManage(id: string, positions: TwPosition[], s: Awaited<ReturnType<typeof safeSettings>>, now: number, candlesByBase: Map<TickwireBase, Candle[]>) {
+  await syncManualLevels(positions);
   for (const p of positions) {
     const b = baseOfBrokerSymbol(p.symbol);
     if (!b || !isBrokerSessionOpen(b)) continue;
