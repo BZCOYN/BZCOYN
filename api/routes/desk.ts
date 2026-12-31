@@ -75,7 +75,7 @@ async function buildSnapshot() {
   const cfgDiag = configDiagnostics();
   const [verR, posR, xauR, btcR, dealsR] = await Promise.allSettled([
     verifyDemoAccountCached(10_000),
-    getPositionsCached(2_500),
+    getPositionsCached(800),
     getMarketCached("XAUUSD", 2_500),
     getMarketCached("BTCUSD", 2_500),
     getTodayDealsCached(20_000),
@@ -129,7 +129,7 @@ async function buildSnapshot() {
         return Number.isFinite(t) && Number.isFinite(startMs) && t >= startMs;
       })
     : positions;
-  const floatingNet = countedPositions.reduce((s, p) => s + p.netProfit, 0);
+  const floatingNet = positions.reduce((s, p) => s + p.netProfit, 0); // all open managed positions so header matches MT5
   let realizedToday: number | null = null;
   let closedToday: number | null = null;
   let winRate: number | null = null;
@@ -191,7 +191,7 @@ async function buildSnapshot() {
 
 route.get("/state", async (c) => {
   try {
-    const snap = await cachedLoad(`desk:snapshot:${tickwireConfig().accountId}`, 2_500, buildSnapshot, { timeoutMs: 11_000, staleForMs: 120_000, swr: true });
+    const snap = await cachedLoad(`desk:snapshot:${tickwireConfig().accountId}`, 800, buildSnapshot, { timeoutMs: 8_000, staleForMs: 15_000, swr: true });
     return c.json(snap);
   } catch (e) {
     return c.json({ error: e instanceof Error ? e.message : "Desk data unavailable.", code: "STATE_UNAVAILABLE" }, 503);
