@@ -288,7 +288,8 @@ route.post("/ai/scan", async (c) => {
       type: "text",
       text: [
         "You are a multi-strategy chart scanner. You MUST combine strategies from ALL the playbooks, not rely on only one.",
-        "Strategies to combine: ICT/SMC (structure, OTE, liquidity sweeps, order blocks, FVG/IFVG, SMT), Alchemist MSNR, Trendline Break, AMD, Fibo+AMD, Candle Range, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, and others.",
+        "PRIORITY strategies (strongest): Alchemist 2.00, Alchemist MSNR, Fibonacci Alchemist, Candle Range Theory, CarlFx BluePrint, Eagle Way, Giant Killer, One Pattern One Million, Structure First, WCFX SnD Basics, PRICE ORDER DELIVERY, AlphaFX Price Action, ISC MSNR.",
+        "Also combine: ICT/SMC (structure, OTE, liquidity sweeps, order blocks, FVG/IFVG, SMT), AMD, Fibo+AMD, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, Engulfing, Higher Timeframe bias.",
         "Look for confluence across multiple strategies. Prefer a setup when 2 or more strategies line up. Only say Skip if truly nothing aligns.",
         p.data.mode === "live"
           ? "Analyze the current market. Use live price data if given, and any uploaded chart screenshots together."
