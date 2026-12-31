@@ -15,7 +15,7 @@ interface ScanResult {
 
 const HISTORY_KEY = "bzcoyn_scanner_history_v1";
 
-function saveToHistory(result: ScanResult, mode: string) {
+function saveToHistory(result: ScanResult, mode: string, style: string) {
   try {
     const raw = localStorage.getItem(HISTORY_KEY);
     const list = raw ? JSON.parse(raw) : [];
@@ -23,11 +23,12 @@ function saveToHistory(result: ScanResult, mode: string) {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       at: new Date().toISOString(),
       mode,
+      style,
       ...result,
     };
     list.unshift(entry);
-    // keep last 200
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 200)));
+    // keep last 100 to avoid filling storage
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 100)));
   } catch { /* ignore */ }
 }
 
@@ -37,7 +38,8 @@ export default function AiChartScanner() {
   const [previews, setPreviews] = useState<string[]>([]);
   const [lot, setLot] = useState("0.01");
   const [orders, setOrders] = useState("1");
-  const [pair, setPair] = useState<"XAUUSD" | "BTCUSD">("XAUUSD");
+  const [pair, setPair] = useState("");
+  const [style, setStyle] = useState<"scalping" | "swing">("scalping");
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +59,7 @@ export default function AiChartScanner() {
     setError(null);
     setResult(null);
     try {
-      const body: any = { lot, orders, mode, pair };
+      const body: any = { lot, orders, mode, pair: pair.trim() || undefined, style };
       if (mode === "screenshot") {
         const images = await Promise.all(files.map(async (f) => {
           const b64 = await new Promise<string>((res) => {
@@ -74,7 +76,7 @@ export default function AiChartScanner() {
         body: JSON.stringify(body),
       });
       setResult(r);
-      saveToHistory(r, mode);
+      saveToHistory(r, mode, style);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Scan failed");
     } finally {
@@ -92,7 +94,7 @@ export default function AiChartScanner() {
     <div className="space-y-4">
       <div className="panel rounded-3xl p-4">
         <h2 className="font-display text-lg font-semibold text-white">AI Chart Scanner</h2>
-        <p className="mt-1 text-xs text-[#8fb3a0]">Screenshot upload or live analysis from the connected MT5 account.</p>
+        <p className="mt-1 text-xs text-[#8fb3a0]">Works on any pair (forex, gold, crypto, synthetics, volatility). Upload multi-timeframe charts or use live quotes.</p>
 
         <div className="mt-3 flex rounded-xl border border-white/10 bg-black/30 p-1">
           <button type="button" onClick={() => setMode("screenshot")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${mode === "screenshot" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Screenshot</button>
@@ -101,11 +103,26 @@ export default function AiChartScanner() {
           </button>
         </div>
 
+        <div className="mt-3 flex rounded-xl border border-white/10 bg-black/30 p-1">
+          <button type="button" onClick={() => setStyle("scalping")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${style === "scalping" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Scalping</button>
+          <button type="button" onClick={() => setStyle("swing")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${style === "swing" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Swing / Trading</button>
+        </div>
+
+        <div className="mt-3">
+          <label className="text-[11px] text-[#8fb3a0]">Pair (optional — auto-detect if empty)</label>
+          <input
+            className="input-dark mt-1 min-h-11 w-full font-mono-num"
+            value={pair}
+            onChange={(e) => setPair(e.target.value)}
+            placeholder="e.g. XAUUSD, BTCUSD, Volatility 75, EURUSD, Boom 500"
+          />
+        </div>
+
         {mode === "screenshot" ? (
           <div className="mt-4">
             <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" onChange={onFiles} />
             <button type="button" onClick={() => inputRef.current?.click()} className="btn-ghost flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm">
-              <Upload className="h-4 w-4" /> Choose images (max 10)
+              <Upload className="h-4 w-4" /> Choose images (max 10) — Daily, H1, M15, M5, M1 etc.
             </button>
             {previews.length > 0 && (
               <div className={`relative mx-auto mt-6 flex h-64 w-64 items-center justify-center ${scanning ? "animate-spin" : ""}`} style={{ animationDuration: scanning ? "8s" : undefined }}>
@@ -126,12 +143,7 @@ export default function AiChartScanner() {
           </div>
         ) : (
           <div className="mt-4">
-            <label className="text-[11px] text-[#8fb3a0]">Pair</label>
-            <div className="mt-1 grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setPair("XAUUSD")} className={`rounded-xl py-2 text-sm font-semibold ${pair === "XAUUSD" ? "bg-[#00F48E] text-black" : "border border-white/15 text-[#8fb3a0]"}`}>Gold</button>
-              <button type="button" onClick={() => setPair("BTCUSD")} className={`rounded-xl py-2 text-sm font-semibold ${pair === "BTCUSD" ? "bg-[#00F48E] text-black" : "border border-white/15 text-[#8fb3a0]"}`}>Bitcoin</button>
-            </div>
-            <p className="mt-2 text-[11px] text-[#8fb3a0]">Uses the live bid/ask from your connected MT5 account.</p>
+            <p className="text-[11px] text-[#8fb3a0]">Live mode currently uses the connected MT5 account quotes (XAUUSD / BTCUSD). For other pairs upload screenshots.</p>
           </div>
         )}
 
