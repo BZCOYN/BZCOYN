@@ -31,6 +31,10 @@ function saveToHistory(result: ScanResult, mode: string, style: string) {
   } catch { /* ignore */ }
 }
 
+function copyText(text: string) {
+  navigator.clipboard.writeText(text).catch(() => undefined);
+}
+
 export default function AiChartScanner() {
   const [mode, setMode] = useState<"screenshot" | "live">("screenshot");
   const [files, setFiles] = useState<File[]>([]);
@@ -59,7 +63,8 @@ export default function AiChartScanner() {
     setResult(null);
     try {
       const body: any = { lot, orders, mode, pair: pair.trim() || undefined, style };
-      if (mode === "screenshot") {
+      // Always send uploaded images if present, even in live mode, so they can be used together
+      if (files.length) {
         const images = await Promise.all(files.map(async (f) => {
           const b64 = await new Promise<string>((res) => {
             const r = new FileReader();
@@ -83,17 +88,11 @@ export default function AiChartScanner() {
     }
   }
 
-  function copyLevels() {
-    if (!result) return;
-    const text = `Pair: ${result.pair}\nAction: ${result.action}\nEntry: ${result.entry}\nSL: ${result.sl}\nTP: ${result.tp}\nStrategies: ${result.strategies}`;
-    navigator.clipboard.writeText(text);
-  }
-
   return (
     <div className="space-y-4">
       <div className="panel rounded-3xl p-4">
         <h2 className="font-display text-lg font-semibold text-white">AI Chart Scanner</h2>
-        <p className="mt-1 text-xs text-[#8fb3a0]">Works on any pair (forex, gold, crypto, synthetics, volatility). Upload multi-timeframe charts or use live quotes.</p>
+        <p className="mt-1 text-xs text-[#8fb3a0]">Works on any pair (forex, gold, crypto, synthetics, volatility). Upload multi-timeframe charts or use live quotes. Images stay available in both modes.</p>
 
         <div className="mt-3 flex rounded-xl border border-white/10 bg-black/30 p-1">
           <button type="button" onClick={() => setMode("screenshot")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${mode === "screenshot" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Screenshot</button>
@@ -118,33 +117,31 @@ export default function AiChartScanner() {
           />
         </div>
 
-        {mode === "screenshot" ? (
-          <div className="mt-4">
-            <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" onChange={onFiles} />
-            <button type="button" onClick={() => inputRef.current?.click()} className="btn-ghost flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm">
-              <Upload className="h-4 w-4" /> Choose images (max 10) — Daily, H1, M15, M5, M1 etc.
-            </button>
-            {previews.length > 0 && (
-              <div className={`relative mx-auto mt-6 flex h-64 w-64 items-center justify-center ${scanning ? "animate-spin" : ""}`} style={{ animationDuration: scanning ? "8s" : undefined }}>
-                {previews.map((src, i) => {
-                  const angle = (i / previews.length) * 360;
-                  const radius = 90;
-                  const x = Math.cos((angle * Math.PI) / 180) * radius;
-                  const y = Math.sin((angle * Math.PI) / 180) * radius;
-                  return (
-                    <img key={i} src={src} alt="" className="absolute h-20 w-20 rounded-xl object-cover border-2 border-[#00F48E]/40 shadow-lg" style={{ transform: `translate(${x}px, ${y}px)` }} />
-                  );
-                })}
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <div className={`h-3 w-3 rounded-full ${scanning ? "bg-[#00F48E] animate-pulse" : "bg-white/20"}`} />
-                </div>
+        <div className="mt-4">
+          <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" onChange={onFiles} />
+          <button type="button" onClick={() => inputRef.current?.click()} className="btn-ghost flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm">
+            <Upload className="h-4 w-4" /> Choose images (max 10) — Daily, H1, M15, M5, M1 etc.
+          </button>
+          {previews.length > 0 && (
+            <div className={`relative mx-auto mt-6 flex h-64 w-64 items-center justify-center ${scanning ? "animate-spin" : ""}`} style={{ animationDuration: scanning ? "8s" : undefined }}>
+              {previews.map((src, i) => {
+                const angle = (i / previews.length) * 360;
+                const radius = 90;
+                const x = Math.cos((angle * Math.PI) / 180) * radius;
+                const y = Math.sin((angle * Math.PI) / 180) * radius;
+                return (
+                  <img key={i} src={src} alt="" className="absolute h-20 w-20 rounded-xl object-cover border-2 border-[#00F48E]/40 shadow-lg" style={{ transform: `translate(${x}px, ${y}px)` }} />
+                );
+              })}
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div className={`h-3 w-3 rounded-full ${scanning ? "bg-[#00F48E] animate-pulse" : "bg-white/20"}`} />
               </div>
-            )}
-          </div>
-        ) : (
-          <div className="mt-4">
-            <p className="text-[11px] text-[#8fb3a0]">Live mode currently uses the connected MT5 account quotes (XAUUSD / BTCUSD). For other pairs upload screenshots.</p>
-          </div>
+            </div>
+          )}
+        </div>
+
+        {mode === "live" && (
+          <p className="mt-2 text-[11px] text-[#8fb3a0]">Live mode uses connected quotes when available and also any screenshots you uploaded.</p>
         )}
 
         <div className="mt-4 grid grid-cols-2 gap-2">
@@ -158,7 +155,7 @@ export default function AiChartScanner() {
           </div>
         </div>
 
-        <button type="button" onClick={scan} disabled={(mode === "screenshot" && !files.length) || scanning} className="btn-primary mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold">
+        <button type="button" onClick={scan} disabled={scanning} className="btn-primary mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold">
           {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
           {scanning ? "Scanning…" : mode === "live" ? "Analyze Live" : "Scan charts"}
         </button>
@@ -170,14 +167,25 @@ export default function AiChartScanner() {
         <div className="panel rounded-3xl p-4">
           <div className="flex items-center justify-between">
             <h3 className="font-semibold text-white">{result.pair || "Detected"}</h3>
-            <button type="button" onClick={copyLevels} className="btn-ghost flex items-center gap-1 rounded-lg px-2 py-1 text-xs"><Copy className="h-3 w-3" /> Copy</button>
+            <button type="button" onClick={() => copyText(`Pair: ${result.pair}\nAction: ${result.action}\nEntry: ${result.entry}\nSL: ${result.sl}\nTP: ${result.tp}\nStrategies: ${result.strategies}`)} className="btn-ghost flex items-center gap-1 rounded-lg px-2 py-1 text-xs"><Copy className="h-3 w-3" /> Copy all</button>
           </div>
           <p className="mt-2 text-sm font-semibold text-[#00F48E]">{result.action}</p>
-          <div className="mt-3 space-y-1 text-xs text-[#c7d7ea]">
-            <p>Entry: {result.entry}</p>
-            <p>SL: {result.sl}</p>
-            <p>TP: {result.tp}</p>
+
+          <div className="mt-3 space-y-2 text-xs text-[#c7d7ea]">
+            <div className="flex items-center justify-between">
+              <span>Entry: {result.entry}</span>
+              <button type="button" onClick={() => copyText(result.entry)} className="btn-ghost flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px]"><Copy className="h-3 w-3" /> Copy</button>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>SL: {result.sl}</span>
+              <button type="button" onClick={() => copyText(result.sl)} className="btn-ghost flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px]"><Copy className="h-3 w-3" /> Copy</button>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>TP: {result.tp}</span>
+              <button type="button" onClick={() => copyText(result.tp)} className="btn-ghost flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px]"><Copy className="h-3 w-3" /> Copy</button>
+            </div>
           </div>
+
           <p className="mt-3 text-[11px] leading-relaxed text-[#8fb3a0]">{result.strategies}</p>
           {result.note && <p className="mt-1 text-[11px] text-[#8fb3a0]">{result.note}</p>}
           {result.followUp && <p className="mt-2 text-[11px] font-medium text-[#7dffc2]">{result.followUp}</p>}
