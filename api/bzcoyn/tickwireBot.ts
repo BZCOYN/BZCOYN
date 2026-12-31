@@ -517,7 +517,7 @@ export async function tick() {
   if (!bot.running || !tickwireConfigured()) return;
   bot.lastTickAt = new Date(new Date().toISOString()).toISOString();
   try {
-    const v = await verifyDemoAccountCached(15_000).catch(() => null);
+    const v = await verifyDemoAccountCached(4_000).catch(() => null);
     if (!v || !v.ok || !v.info) {
       const msg = v?.reasons?.[0] || "Broker demo verification delayed";
       for (const b of bot.symbols) bot.status[b] = `Account check: ${msg.slice(0, 90)}`;
@@ -612,7 +612,7 @@ export function startTickwireBotLoop() {
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   const arm = () => {
     if (tickTimer) clearInterval(tickTimer);
-    tickTimer = setInterval(() => { void tick().catch(() => undefined); }, bot.mode === "hft" ? 300 : 700);
+    tickTimer = setInterval(() => { void tick().catch(() => undefined); }, bot.mode === "hft" ? 150 : 500);
     tickTimer.unref?.();
   };
   arm();
