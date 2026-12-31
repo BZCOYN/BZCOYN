@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import { Upload, Copy, Play, Loader2 } from "lucide-react";
+import { Upload, Copy, Play, Loader2, Radio } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 
 interface ScanResult {
@@ -14,10 +14,12 @@ interface ScanResult {
 }
 
 export default function AiChartScanner() {
+  const [mode, setMode] = useState<"screenshot" | "live">("screenshot");
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
   const [lot, setLot] = useState("0.01");
   const [orders, setOrders] = useState("1");
+  const [pair, setPair] = useState<"XAUUSD" | "BTCUSD">("XAUUSD");
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,22 +34,26 @@ export default function AiChartScanner() {
   }
 
   async function scan() {
-    if (!files.length) return;
+    if (mode === "screenshot" && !files.length) return;
     setScanning(true);
     setError(null);
     setResult(null);
     try {
-      const images = await Promise.all(files.map(async (f) => {
-        const b64 = await new Promise<string>((res) => {
-          const r = new FileReader();
-          r.onload = () => res(String(r.result).split(",")[1] || "");
-          r.readAsDataURL(f);
-        });
-        return { name: f.name, data: b64 };
-      }));
+      const body: any = { lot, orders, mode, pair };
+      if (mode === "screenshot") {
+        const images = await Promise.all(files.map(async (f) => {
+          const b64 = await new Promise<string>((res) => {
+            const r = new FileReader();
+            r.onload = () => res(String(r.result).split(",")[1] || "");
+            r.readAsDataURL(f);
+          });
+          return { name: f.name, data: b64 };
+        }));
+        body.images = images;
+      }
       const r = await apiFetch<ScanResult>("/api/desk/ai/scan", {
         method: "POST",
-        body: JSON.stringify({ images, lot, orders }),
+        body: JSON.stringify(body),
       });
       setResult(r);
     } catch (e) {
@@ -67,37 +73,48 @@ export default function AiChartScanner() {
     <div className="space-y-4">
       <div className="panel rounded-3xl p-4">
         <h2 className="font-display text-lg font-semibold text-white">AI Chart Scanner</h2>
-        <p className="mt-1 text-xs text-[#8fb3a0]">Upload up to 10 chart screenshots. Uses all strategy PDFs in one combined read.</p>
+        <p className="mt-1 text-xs text-[#8fb3a0]">Screenshot upload or live analysis from the connected MT5 account.</p>
 
-        <div className="mt-4">
-          <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" onChange={onFiles} />
-          <button type="button" onClick={() => inputRef.current?.click()} className="btn-ghost flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm">
-            <Upload className="h-4 w-4" /> Choose images (max 10)
+        <div className="mt-3 flex rounded-xl border border-white/10 bg-black/30 p-1">
+          <button type="button" onClick={() => setMode("screenshot")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${mode === "screenshot" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Screenshot</button>
+          <button type="button" onClick={() => setMode("live")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${mode === "live" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>
+            <Radio className="mr-1 inline h-3 w-3" /> Live
           </button>
-
-          {previews.length > 0 && (
-            <div className={`relative mx-auto mt-6 flex h-64 w-64 items-center justify-center ${scanning ? "animate-spin" : ""}`} style={{ animationDuration: scanning ? "8s" : undefined }}>
-              {previews.map((src, i) => {
-                const angle = (i / previews.length) * 360;
-                const radius = 90;
-                const x = Math.cos((angle * Math.PI) / 180) * radius;
-                const y = Math.sin((angle * Math.PI) / 180) * radius;
-                return (
-                  <img
-                    key={i}
-                    src={src}
-                    alt=""
-                    className="absolute h-20 w-20 rounded-xl object-cover border-2 border-[#00F48E]/40 shadow-lg"
-                    style={{ transform: `translate(${x}px, ${y}px)` }}
-                  />
-                );
-              })}
-              <div className="absolute inset-0 flex items-center justify-center">
-                <div className={`h-3 w-3 rounded-full ${scanning ? "bg-[#00F48E] animate-pulse" : "bg-white/20"}`} />
-              </div>
-            </div>
-          )}
         </div>
+
+        {mode === "screenshot" ? (
+          <div className="mt-4">
+            <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" onChange={onFiles} />
+            <button type="button" onClick={() => inputRef.current?.click()} className="btn-ghost flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm">
+              <Upload className="h-4 w-4" /> Choose images (max 10)
+            </button>
+            {previews.length > 0 && (
+              <div className={`relative mx-auto mt-6 flex h-64 w-64 items-center justify-center ${scanning ? "animate-spin" : ""}`} style={{ animationDuration: scanning ? "8s" : undefined }}>
+                {previews.map((src, i) => {
+                  const angle = (i / previews.length) * 360;
+                  const radius = 90;
+                  const x = Math.cos((angle * Math.PI) / 180) * radius;
+                  const y = Math.sin((angle * Math.PI) / 180) * radius;
+                  return (
+                    <img key={i} src={src} alt="" className="absolute h-20 w-20 rounded-xl object-cover border-2 border-[#00F48E]/40 shadow-lg" style={{ transform: `translate(${x}px, ${y}px)` }} />
+                  );
+                })}
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <div className={`h-3 w-3 rounded-full ${scanning ? "bg-[#00F48E] animate-pulse" : "bg-white/20"}`} />
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="mt-4">
+            <label className="text-[11px] text-[#8fb3a0]">Pair</label>
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setPair("XAUUSD")} className={`rounded-xl py-2 text-sm font-semibold ${pair === "XAUUSD" ? "bg-[#00F48E] text-black" : "border border-white/15 text-[#8fb3a0]"}`}>Gold</button>
+              <button type="button" onClick={() => setPair("BTCUSD")} className={`rounded-xl py-2 text-sm font-semibold ${pair === "BTCUSD" ? "bg-[#00F48E] text-black" : "border border-white/15 text-[#8fb3a0]"}`}>Bitcoin</button>
+            </div>
+            <p className="mt-2 text-[11px] text-[#8fb3a0]">Uses the live bid/ask from your connected MT5 account.</p>
+          </div>
+        )}
 
         <div className="mt-4 grid grid-cols-2 gap-2">
           <div>
@@ -110,9 +127,9 @@ export default function AiChartScanner() {
           </div>
         </div>
 
-        <button type="button" onClick={scan} disabled={!files.length || scanning} className="btn-primary mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold">
+        <button type="button" onClick={scan} disabled={(mode === "screenshot" && !files.length) || scanning} className="btn-primary mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold">
           {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-          {scanning ? "Scanning…" : "Scan charts"}
+          {scanning ? "Scanning…" : mode === "live" ? "Analyze Live" : "Scan charts"}
         </button>
       </div>
 
