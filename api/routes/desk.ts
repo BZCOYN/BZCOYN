@@ -271,7 +271,7 @@ route.post("/ai/scan", async (c) => {
         const m = await getMarketCached(base as TickwireBase, 2_000);
         const q = m?.quote;
         if (q && q.bid && q.ask) {
-          liveContext = `\nLive market data for ${base}: Bid ${q.bid}, Ask ${q.ask}, Spread ${q.spread ?? "n/a"} points. Market open: ${q.marketOpen}. Use this current price together with any uploaded charts.`;
+          liveContext = `\nLive market data for ${base}: Bid ${q.bid}, Ask ${q.ask}, Spread ${q.spread ?? "n/a"} points. Market open: ${q.marketOpen}. Compare this live price to the levels on any uploaded charts. If the live price has already moved significantly past the chart levels, the screenshots are stale.`;
         } else {
           liveContext = `\nLive quote for ${base} is currently unavailable.`;
         }
@@ -294,10 +294,15 @@ route.post("/ai/scan", async (c) => {
           ? "Analyze the current market. Use live price data if given, and any uploaded chart screenshots together."
           : "Analyze the uploaded chart screenshot(s). They may be different timeframes (Daily, H1, M30, M15, M5, M1). Read all of them together.",
         styleHint,
+        "IMPORTANT rules:",
+        "1. If live price is provided and it has already moved well past the levels shown on the charts (e.g. more than a normal stop distance away), the screenshots are outdated. Do NOT say Buy now or Sell now. Instead set action to 'Skip' or 'Wait for retest' and in the note say the charts look stale and the user should upload fresh screenshots.",
+        "2. Never contradict yourself. If action is 'Sell now' or 'Buy now', do not also say 'watch for confirmation' or 'wait for close'. The action must match the note and followUp.",
+        "3. If the setup needs more confirmation, use 'Wait for retest' or 'Place buy limit' / 'Place sell limit', not 'Sell now' / 'Buy now'.",
+        "4. Give concrete entry/SL/TP levels when the setup is still valid.",
         "Keep the response short. No long explanations.",
         "In 'strategies' field, briefly say which strategies combined and which did not.",
-        "Return JSON only: {\"pair\":\"detected pair name\",\"action\":\"Buy now / Sell now / Wait for retest / Place buy limit / Place sell limit / Skip\",\"entry\":\"zone or price\",\"sl\":\"price\",\"tp\":\"prices\",\"strategies\":\"which strategies lined up together and which did not\",\"note\":\"one short line\",\"followUp\":\"optional short line about recheck level\"}",
-        "Auto-detect pair if visible. Give concrete entry/SL/TP levels when possible.",
+        "Return JSON only: {\"pair\":\"detected pair name\",\"action\":\"Buy now / Sell now / Wait for retest / Place buy limit / Place sell limit / Skip\",\"entry\":\"zone or price\",\"sl\":\"price\",\"tp\":\"prices\",\"strategies\":\"which strategies lined up together and which did not\",\"note\":\"one short line\",\"followUp\":\"optional short line about recheck level or request for fresh charts\"}",
+        "Auto-detect pair if visible.",
         p.data.pair ? `User-specified pair: ${p.data.pair}` : "",
         liveContext,
       ].filter(Boolean).join("\n"),
