@@ -12,7 +12,6 @@ import {
 import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
 import type { TickwireBase } from "../bzcoyn/tickwire";
-import { providerKeyConfigured } from "../bzcoyn/ai";
 
 const route = new Hono();
 const failCounts = new Map<string, { n: number; first: number }>();
@@ -130,7 +129,7 @@ async function buildSnapshot() {
         return Number.isFinite(t) && Number.isFinite(startMs) && t >= startMs;
       })
     : positions;
-  const floatingNet = positions.reduce((s, p) => s + p.netProfit, 0); // all open managed positions so header matches MT5
+  const floatingNet = positions.reduce((s, p) => s + p.netProfit, 0);
   let realizedToday: number | null = null;
   let closedToday: number | null = null;
   let winRate: number | null = null;
@@ -242,34 +241,58 @@ route.post("/positions/close", async (c) => {
 });
 
 const scanSchema = z.object({
-  images: z.array(z.object({ name: z.string(), data: z.string() })).max(10),
+  mode: z.enum(["screenshot", "live"]).optional().default("screenshot"),
+  pair: z.enum(["XAUUSD", "BTCUSD"]).optional(),
+  images: z.array(z.object({ name: z.string(), data: z.string() })).max(10).optional(),
   lot: z.string().optional(),
   orders: z.string().optional(),
 });
 
 route.post("/ai/scan", async (c) => {
   const p = scanSchema.safeParse(await c.req.json().catch(() => null));
-  if (!p.success) return c.json({ error: "Up to 10 images required." }, 400);
+  if (!p.success) return c.json({ error: "Invalid scan request." }, 400);
   if (!process.env.XAI_API_KEY) return c.json({ error: "Grok API key not configured on server." }, 503);
+
+  let liveContext = "";
+  if (p.data.mode === "live") {
+    const base = p.data.pair || "XAUUSD";
+    try {
+      const m = await getMarketCached(base as TickwireBase, 2_000);
+      const q = m?.quote;
+      if (q && q.bid && q.ask) {
+        liveContext = `\nLive market data for ${base}: Bid ${q.bid}, Ask ${q.ask}, Spread ${q.spread ?? "n/a"} points. Market open: ${q.marketOpen}. Use this current price for any entry/SL/TP levels.`;
+      } else {
+        liveContext = `\nLive quote for ${base} is currently unavailable.`;
+      }
+    } catch {
+      liveContext = `\nCould not fetch live quote for ${p.data.pair}.`;
+    }
+  }
 
   const content: any[] = [
     {
       type: "text",
       text: [
         "You are a multi-strategy chart scanner for XAUUSD and BTCUSD.",
-        "Analyze the uploaded chart screenshot(s). Combine ALL strategies from the playbooks: ICT/SMC (structure, OTE, liquidity, order blocks, FVG/IFVG, SMT), Alchemist MSNR, Trendline Break, AMD, Fibo+AMD, Candle Range, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, and others.",
+        p.data.mode === "live"
+          ? "Analyze the current live market based on the provided price data and standard multi-timeframe structure."
+          : "Analyze the uploaded chart screenshot(s).",
+        "Combine ALL strategies from the playbooks: ICT/SMC (structure, OTE, liquidity, order blocks, FVG/IFVG, SMT), Alchemist MSNR, Trendline Break, AMD, Fibo+AMD, Candle Range, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, and others.",
         "Keep the response short. No long explanations.",
         "Return JSON only: {\"pair\":\"XAUUSD or BTCUSD or detected\",\"action\":\"Buy now / Sell now / Wait for retest / Place buy limit / Place sell limit / Skip\",\"entry\":\"zone or price\",\"sl\":\"price\",\"tp\":\"prices\",\"strategies\":\"which strategies lined up together and which did not\",\"note\":\"one short line\",\"followUp\":\"optional short line about recheck level\"}",
-        "Auto-detect pair if visible. Focus on high-probability scalps. If no clear setup, say Skip.",
-      ].join("\n"),
+        "Focus on high-probability scalps. If no clear setup, say Skip.",
+        liveContext,
+      ].filter(Boolean).join("\n"),
     },
   ];
 
-  for (const img of p.data.images) {
-    content.push({
-      type: "image_url",
-      image_url: { url: `data:image/jpeg;base64,${img.data}` },
-    });
+  if (p.data.mode === "screenshot" && p.data.images) {
+    for (const img of p.data.images) {
+      content.push({
+        type: "image_url",
+        image_url: { url: `data:image/jpeg;base64,${img.data}` },
+      });
+    }
   }
 
   try {
@@ -301,7 +324,7 @@ route.post("/ai/scan", async (c) => {
     const parsed = JSON.parse(text.slice(start, end + 1));
 
     return c.json({
-      pair: parsed.pair || "Unknown",
+      pair: parsed.pair || p.data.pair || "Unknown",
       action: parsed.action || "Skip",
       entry: parsed.entry || "—",
       sl: parsed.sl || "—",
