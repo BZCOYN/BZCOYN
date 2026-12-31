@@ -27,7 +27,6 @@ function saveToHistory(result: ScanResult, mode: string, style: string) {
       ...result,
     };
     list.unshift(entry);
-    // keep last 100 to avoid filling storage
     localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 100)));
   } catch { /* ignore */ }
 }
@@ -39,7 +38,7 @@ export default function AiChartScanner() {
   const [lot, setLot] = useState("0.01");
   const [orders, setOrders] = useState("1");
   const [pair, setPair] = useState("");
-  const [style, setStyle] = useState<"scalping" | "swing">("scalping");
+  const [style, setStyle] = useState<"scalping" | "day" | "swing">("scalping");
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,7 +104,8 @@ export default function AiChartScanner() {
 
         <div className="mt-3 flex rounded-xl border border-white/10 bg-black/30 p-1">
           <button type="button" onClick={() => setStyle("scalping")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${style === "scalping" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Scalping</button>
-          <button type="button" onClick={() => setStyle("swing")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${style === "swing" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Swing / Trading</button>
+          <button type="button" onClick={() => setStyle("day")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${style === "day" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Day Trading</button>
+          <button type="button" onClick={() => setStyle("swing")} className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${style === "swing" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}>Swing</button>
         </div>
 
         <div className="mt-3">
