@@ -29,7 +29,7 @@ export interface BotLog { at: string; symbol?: string; text: string; kind: "info
 
 export const bot = {
   running: false,
-  symbols: ["XAUUSD", "BTCUSD"] as TickwireBase[],
+  symbols: [] as TickwireBase[],
   useAi: true,
   mode: "scalp" as "scalp" | "hft",
   lotSize: "0.01",
@@ -537,10 +537,6 @@ export async function tick() {
     }
 
     const s = await safeSettings();
-    if (!isBrokerSessionOpen("XAUUSD") && !bot.symbols.includes("BTCUSD")) {
-      bot.symbols = [...bot.symbols, "BTCUSD"];
-      addBotLog({ kind: "info", text: "Gold market is closed. Bitcoin stays on." });
-    }
     await runFlipTick({
       mode: bot.mode, settings: s, verification: v, useAi: bot.useAi,
       lotSize: bot.lotSize, orders: bot.orders, basket: bot.basket, overall: bot.overall, selectedSymbols: bot.symbols,
@@ -595,7 +591,7 @@ export function startTickwireBotLoop() {
       if (v.running === true && sameAccount && !cfgDiag.errors.length) {
         bot.running = true;
         bot.symbols = Array.isArray(v.symbols) ? (v.symbols.filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD") as TickwireBase[]) : bot.symbols;
-        if (!bot.symbols.length) bot.symbols = ["XAUUSD"];
+        // keep empty if user has not chosen any
         bot.useAi = v.useAi !== false;
         bot.mode = v.mode === "hft" ? "hft" : "scalp";
         bot.lotSize = typeof v.lotSize === "string" && Number(v.lotSize) > 0 ? v.lotSize : "0.10";
