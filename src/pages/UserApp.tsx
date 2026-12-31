@@ -3,6 +3,7 @@ import { apiFetch, ApiClientError, getDeskToken, setDeskToken } from "@/lib/api"
 import type { DeskBot, DeskSnapshot } from "@/lib/deskTypes";
 import ConnectScreen from "@/sections/ConnectScreen";
 import TickwirePanel from "@/sections/TickwirePanel";
+import AiChartScanner from "@/sections/AiChartScanner";
 
 const SNAPSHOT_KEY = "bzcoyn_desk_snapshot_v1";
 const SCROLL_KEY = "bzcoyn_desk_scroll_y";
@@ -18,14 +19,13 @@ function readCachedSnapshot(): DeskSnapshot | null {
 }
 
 export default function UserApp() {
-  // Optimistic desk mount when a desk token already exists: leaving the app and coming back
-  // shows the exact desk immediately instead of flashing a login/connect screen.
   const [unlocked, setUnlocked] = useState<boolean>(() => Boolean(getDeskToken()));
   const [snapshot, setSnapshot] = useState<DeskSnapshot | null>(() => (getDeskToken() ? readCachedSnapshot() : null));
   const [fresh, setFresh] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [section, setSection] = useState<"robot" | "scanner">("robot");
 
   const unlockedRef = useRef(unlocked);
   const snapshotRef = useRef(snapshot);
@@ -43,7 +43,6 @@ export default function UserApp() {
     setUnlocked(false);
   }, []);
 
-  // Restore scroll position once per desk mount (where you left off).
   useEffect(() => {
     if (!unlocked) return;
     let saved = 0;
@@ -69,7 +68,6 @@ export default function UserApp() {
     return () => { window.removeEventListener("scroll", onScroll); if (raf) cancelAnimationFrame(raf); };
   }, [unlocked]);
 
-  // Bootstrap session from cookie or stored localStorage token (cookie <-> localStorage recovery).
   useEffect(() => {
     let cancelled = false;
     apiFetch<{ authenticated: boolean; token?: string }>("/api/desk/session", { timeoutMs: 6_000 })
@@ -80,12 +78,10 @@ export default function UserApp() {
           unlockedRef.current = true;
           setUnlocked(true);
         } else if (r.authenticated === false) {
-          // Server explicitly rejected the session (not a timeout): lock cleanly.
           lockDevice();
         }
       })
       .catch(() => {
-        // Offline or slow server: keep desk open when we hold a token; never bounce to login.
         if (!cancelled && getDeskToken() && !unlockedRef.current) {
           unlockedRef.current = true;
           setUnlocked(true);
@@ -95,7 +91,6 @@ export default function UserApp() {
     return () => { cancelled = true; };
   }, [lockDevice]);
 
-  // Single-flight, visibility-aware polling. Never overlaps, never resets the desk on error.
   useEffect(() => {
     if (!unlocked) return;
     let stopped = false;
@@ -179,14 +174,41 @@ export default function UserApp() {
   if (!unlocked) return <ConnectScreen onUnlocked={handleUnlocked} checkingSession={checkingSession} />;
 
   return (
-    <TickwirePanel
-      snapshot={snapshot}
-      fresh={fresh}
-      syncing={syncing}
-      dataError={dataError}
-      onRefresh={handleRefresh}
-      onBotChange={handleBotChange}
-      onLocked={lockDevice}
-    />
+    <div>
+      <div className="mx-auto max-w-[640px] px-2 pt-3 sm:px-3">
+        <div className="flex rounded-2xl border border-white/10 bg-black/30 p-1">
+          <button
+            type="button"
+            onClick={() => setSection("robot")}
+            className={`flex-1 rounded-xl py-2 text-sm font-semibold ${section === "robot" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}
+          >
+            Robot
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection("scanner")}
+            className={`flex-1 rounded-xl py-2 text-sm font-semibold ${section === "scanner" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}
+          >
+            AI Scanner
+          </button>
+        </div>
+      </div>
+
+      {section === "robot" ? (
+        <TickwirePanel
+          snapshot={snapshot}
+          fresh={fresh}
+          syncing={syncing}
+          dataError={dataError}
+          onRefresh={handleRefresh}
+          onBotChange={handleBotChange}
+          onLocked={lockDevice}
+        />
+      ) : (
+        <div className="mx-auto max-w-[640px] px-2 pb-8 pt-2 sm:px-3">
+          <AiChartScanner />
+        </div>
+      )}
+    </div>
   );
 }
