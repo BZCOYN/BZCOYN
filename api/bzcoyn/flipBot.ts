@@ -44,7 +44,7 @@ export const FLIP_ORDER_COMMENT = ORDER_COMMENT; // brand comment on the trade
 const BOT_CLIENT_PREFIX = "bzf";
 
 export const isBotOwnedPending = (o: Pick<TwOrder, "comment" | "clientId">): boolean =>
-  Boolean(o.comment && (o.comment.startsWith("BZCOYN") || o.comment.startsWith("POWERED") || o.comment.startsWith("bzf"))) || Boolean(o.clientId && o.clientId.startsWith(BOT_CLIENT_PREFIX));
+  Boolean(o.comment && (o.comment.startsWith("Coyn") || o.comment.startsWith("BZCOYN") || o.comment.startsWith("POWERED") || o.comment.startsWith("bzf"))) || Boolean(o.clientId && o.clientId.startsWith(BOT_CLIENT_PREFIX));
 
 const symbolStates = new Map<string, FlipSymbolState>();
 const placeBlock = new Map<string, number>();
@@ -261,7 +261,6 @@ async function executePlanActions(base: TickwireBase, symbol: string, actions: F
       const r: TwOrderOutcome = await placeTickwirePendingOrder({
         base, side: a.side, volume: String(a.volume), openPrice: a.openPrice, stopLoss: a.stopLoss,
         idempotencyKey: `bzf-${fp8}-${a.generation}-${a.side}-${a.slot}-${a.openPrice}-${nonce()}`.slice(0, 120),
-        clientId: `bzf${fp8}`.slice(0, 10),
         comment: FLIP_ORDER_COMMENT,
         prefetched: undefined,
       }).catch(() => ({ ok: false, state: "unknown", code: "ERR", message: "order error" } as TwOrderOutcome));
