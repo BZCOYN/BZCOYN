@@ -135,8 +135,8 @@ export function computeFlipDistances(p: {
       pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
       trailStep: Math.max(p.tickSize * 5, 0.05),
       minStopDist: brokerMin, maxSpreadPrice,
-      trailCooldownMs: (p.mode === "hft" ? 200 : 1200) * Math.max(1, legFactor * 0.7),
-      pendCooldownMs: (p.mode === "hft" ? 200 : 1500) * Math.max(1, legFactor * 0.7),
+      trailCooldownMs: (p.mode === "hft" ? 50 : 600) * Math.max(1, legFactor * 0.5),
+      pendCooldownMs: (p.mode === "hft" ? 50 : 700) * Math.max(1, legFactor * 0.5),
       rearmDelayMs: p.mode === "hft" ? 400 : 1200,
       pairPatienceMs: p.mode === "hft" ? 12000 : 20000,
       momentumOpts: {
@@ -157,8 +157,8 @@ export function computeFlipDistances(p: {
     pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
     trailStep: Math.max(p.tickSize * 5, atr * 0.03),
     minStopDist: brokerMin, maxSpreadPrice,
-    trailCooldownMs: (p.mode === "hft" ? 200 : 1400) * Math.max(1, legFactor * 0.7),
-    pendCooldownMs: (p.mode === "hft" ? 200 : 1800) * Math.max(1, legFactor * 0.7),
+    trailCooldownMs: (p.mode === "hft" ? 50 : 700) * Math.max(1, legFactor * 0.5),
+    pendCooldownMs: (p.mode === "hft" ? 50 : 800) * Math.max(1, legFactor * 0.5),
     rearmDelayMs: p.mode === "hft" ? 600 : 1500,
     pairPatienceMs: p.mode === "hft" ? 12000 : 20000,
     momentumOpts: {
