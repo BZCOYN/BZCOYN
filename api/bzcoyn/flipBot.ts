@@ -270,7 +270,7 @@ async function executePlanActions(base: TickwireBase, symbol: string, actions: F
       } else {
         clearRecentPlacementFor(st, a.side, a.openPrice);
         if (r.code !== "LOCAL_RATE_BUDGET") {
-          placeBlock.set(`${base}:${a.side}`, Date.now() + (r.code === "STOP_TOO_CLOSE" ? 1500 : 2_500));
+          placeBlock.set(`${base}:${a.side}`, Date.now() + (r.code === "STOP_TOO_CLOSE" ? 400 : 800));
         }
         onLog("error", `${a.side === "buy" ? "BUY STOP" : "SELL STOP"} not on MT5: ${r.code || "rejected"} · ${(r.message || "no broker reason").slice(0, 140)}`);
       }
