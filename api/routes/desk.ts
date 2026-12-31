@@ -8,6 +8,7 @@ import {
 import { baseOfBrokerSymbol, tickwireConfig, configDiagnostics } from "../bzcoyn/tickwire";
 import {
   closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
+  placeTickwirePendingOrder, twTradeLimited,
 } from "../bzcoyn/tickwireTrading";
 import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
@@ -352,6 +353,85 @@ route.post("/ai/scan", async (c) => {
     });
   } catch (e) {
     return c.json({ error: e instanceof Error ? e.message : "Scan failed" }, 502);
+  }
+});
+
+const executeSchema = z.object({
+  pair: z.string(),
+  action: z.string(),
+  entry: z.string(),
+  sl: z.string(),
+  tp: z.string(),
+  lot: z.string().optional(),
+  orders: z.string().optional(),
+});
+
+route.post("/ai/execute", async (c) => {
+  const p = executeSchema.safeParse(await c.req.json().catch(() => null));
+  if (!p.success) return c.json({ error: "Invalid execute request." }, 400);
+
+  const base = p.data.pair.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const allowed = base === "XAUUSD" || base === "BTCUSD" || base.includes("XAU") || base.includes("BTC");
+  if (!allowed) {
+    return c.json({ error: `Execution only available for XAUUSD and BTCUSD on the connected account. Pair "${p.data.pair}" cannot be traded from the scanner yet.` }, 422);
+  }
+
+  const side = /sell/i.test(p.data.action) ? "sell" : "buy";
+  const isLimit = /limit/i.test(p.data.action);
+  const isMarket = /now/i.test(p.data.action) && !isLimit;
+
+  const entry = parseFloat(p.data.entry.replace(/[^0-9.]/g, "")) || 0;
+  const sl = parseFloat(p.data.sl.replace(/[^0-9.]/g, "")) || 0;
+  const tp = parseFloat(p.data.tp.replace(/[^0-9.]/g, "")) || 0;
+  const volume = p.data.lot || "0.01";
+  const orders = Math.max(1, Math.min(20, parseInt(p.data.orders || "1", 10) || 1));
+
+  if (!sl) return c.json({ error: "Stop loss is required to place the order." }, 400);
+
+  try {
+    const results = [];
+    for (let i = 0; i < orders; i++) {
+      const key = `scan-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`;
+      if (isLimit && entry > 0) {
+        const r = await placeTickwirePendingOrder({
+          base: base.includes("BTC") ? "BTCUSD" : "XAUUSD",
+          side,
+          volume,
+          openPrice: entry,
+          stopLoss: sl,
+          idempotencyKey: key,
+          comment: "Coyn Booster V1.0",
+        });
+        results.push(r);
+      } else if (isMarket) {
+        const r = await twTradeLimited(
+          {
+            actionType: side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL",
+            symbol: base.includes("BTC") ? "BTCUSD" : "XAUUSD",
+            volume: Number(volume),
+            stopLoss: sl,
+            takeProfit: tp || undefined,
+            comment: "Coyn Booster V1.0",
+          },
+          key,
+          "Scanner market entry",
+        );
+        results.push(r);
+      } else {
+        return c.json({ error: `Action "${p.data.action}" is not an executable order type.` }, 422);
+      }
+    }
+
+    const ok = results.filter((r) => r.ok).length;
+    invalidateCache("desk:");
+    return c.json({
+      ok: ok > 0,
+      placed: ok,
+      total: results.length,
+      message: ok > 0 ? `Placed ${ok} of ${results.length} order(s).` : (results[0]?.message || "Order not placed."),
+    });
+  } catch (e) {
+    return c.json({ error: e instanceof Error ? e.message : "Execute failed" }, 502);
   }
 });
 
