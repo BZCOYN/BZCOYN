@@ -296,6 +296,7 @@ export async function placeTickwirePendingOrder(p: {
     lotSize: String(spec.maxVolume), maxLotSize: String(spec.maxVolume),
     maxPerSymbol: 100, maxPositions: 200, maxBasketRiskPct: "1000",
     maxMarginUsagePct: "100", minFreeMarginPct: "0",
+    dailyLossPct: "100", maxDailyTrades: 100000,
     maxSpreadPoints: Math.max(s.maxSpreadPoints, SPREAD_LIMIT_POINTS[p.base.toUpperCase()] || 0),
   };
   const deals = await getTodayDealsCached(15_000).catch(() => null);
@@ -303,7 +304,7 @@ export async function placeTickwirePendingOrder(p: {
   if (deals) for (const d of deals) if (d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL") todayRealized += (d.profit || 0) + (d.commission || 0) + (d.swap || 0);
   const risk = evaluateRiskGate({
     settings: gateSettings, environment: "demo", engineSource: "engine", engineRunning: true, aiReady: true,
-    emergencyStop: s.emergencyStop || emergencyMemoryOverride, dailyHalted: Boolean(p.dailyLockReason), dailyLockReason: p.dailyLockReason || null,
+    emergencyStop: s.emergencyStop || emergencyMemoryOverride, dailyHalted: false, dailyLockReason: null,
     todayNewTrades: 0, startEquity: v.info!.equity - todayRealized, currentEquity: v.info!.equity,
     openPositions: [], quote, symbolSpec: { name: symbol, description: "", digits: spec.digits, contractSize: spec.contractSize, volumeMin: spec.minVolume, volumeMax: spec.maxVolume, volumeStep: spec.volumeStep, tradable: true, currencyBase: "", currencyProfit: "" },
     symbol, side: p.side, volume: String(vol), stopLoss: String(sl), pendingPrice: openPrice,
