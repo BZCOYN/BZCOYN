@@ -316,20 +316,22 @@ export function nextCommonFlipStop(
   spreadPrice = 0,
 ): number {
   const minD = Math.max(minStopDist, tickSize);
-  // Stage 1: once the move covers the spread plus a little, lock at entry so it cannot lose.
-  // Stage 2: once it is further in profit, follow close to price. Works on any lot and balance.
-  const cover = Math.max(spreadPrice * 2, tickSize * 4);
+  // Stage 1: lock at entry as soon as the move covers a tiny amount (spread or 2 ticks).
+  // Stage 2: once further in profit, trail tighter than the normal trailDist.
+  const cover = Math.max(spreadPrice * 1.2, tickSize * 2);
   if (side === "buy") {
     const profit = bid - entryRef;
     const be = profit >= cover ? entryRef : entryRef - initStopDist;
+    const activeTrail = profit > cover * 2 ? trailDist * 0.6 : trailDist;
     const floor = Math.max(...currentStops.map((sl) => (sl != null && sl > 0 ? sl : be)), be);
-    const common = Math.min(Math.max(floor, bid - trailDist), bid - minD);
+    const common = Math.min(Math.max(floor, bid - activeTrail), bid - minD);
     return roundTick(Math.max(tickSize, common), tickSize, digits, "down");
   }
   const profit = entryRef - ask;
   const be = profit >= cover ? entryRef : entryRef + initStopDist;
+  const activeTrail = profit > cover * 2 ? trailDist * 0.6 : trailDist;
   const ceiling = Math.min(...currentStops.map((sl) => (sl != null && sl > 0 ? sl : be)), be);
-  const common = Math.max(Math.min(ceiling, ask + trailDist), ask + minD);
+  const common = Math.max(Math.min(ceiling, ask + activeTrail), ask + minD);
   return roundTick(common, tickSize, digits, "up");
 }
 
