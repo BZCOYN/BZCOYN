@@ -549,7 +549,26 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
   if (mOk && aiOk) {
     s.disarmSince = null;
     if (pairClean) {
-      return { actions, status: `Armed · BUY STOP ${buyOrders[0]?.openPrice.toFixed(input.digits) || "..."} / SELL STOP ${sellOrders[0]?.openPrice.toFixed(input.digits) || "..."} · ${input.momentum.reason}` };
+      // Stops follow price. As the market moves, both the buy stop and the sell stop move with it.
+      const lv = planInitialPairLevels(input.bid, input.ask, input.tickSize, input.digits, dist.minStopDist, dist.pairHalfGap, dist.initStopDist);
+      const canMove = now - s.lastPendModifyAt >= dist.pendCooldownMs;
+      if (canMove) {
+        let moved = false;
+        for (const o of buyOrders) {
+          if (Math.abs(o.openPrice - lv.buyStop) >= dist.trailStep) {
+            actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.buyStop, stopLoss: lv.buySl });
+            moved = true;
+          }
+        }
+        for (const o of sellOrders) {
+          if (Math.abs(o.openPrice - lv.sellStop) >= dist.trailStep) {
+            actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.sellStop, stopLoss: lv.sellSl });
+            moved = true;
+          }
+        }
+        if (moved) s.lastPendModifyAt = now;
+      }
+      return { actions, status: `Armed · BUY STOP ${lv.buyStop.toFixed(input.digits)} / SELL STOP ${lv.sellStop.toFixed(input.digits)} · following price` };
     }
     if (now < s.cooldownUntil || now - s.lastPairPlaceAt < dist.rearmDelayMs || now < s.placeBlockUntil) {
       return { actions, status: `Re-arm cooldown · ${input.momentum.reason}` };
@@ -613,8 +632,24 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
 
   // Filter says do not arm a new pair right now.
   if (ownPend.length > 0) {
-    // Videos: stops appear, move and get replaced with price. They are not cancelled after a timer.
     s.disarmSince = null;
+    const lv = planInitialPairLevels(input.bid, input.ask, input.tickSize, input.digits, dist.minStopDist, dist.pairHalfGap, dist.initStopDist);
+    if (now - s.lastPendModifyAt >= dist.pendCooldownMs) {
+      let moved = false;
+      for (const o of buyOrders) {
+        if (Math.abs(o.openPrice - lv.buyStop) >= dist.trailStep) {
+          actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.buyStop, stopLoss: lv.buySl });
+          moved = true;
+        }
+      }
+      for (const o of sellOrders) {
+        if (Math.abs(o.openPrice - lv.sellStop) >= dist.trailStep) {
+          actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.sellStop, stopLoss: lv.sellSl });
+          moved = true;
+        }
+      }
+      if (moved) s.lastPendModifyAt = now;
+    }
     return { actions, status: "Stops live · following price" };
   }
   return { actions, status: !aiOk ? "Paused by Grok background filter (rules continue)" : `Waiting for M1 momentum · ${input.momentum.reason}` };
