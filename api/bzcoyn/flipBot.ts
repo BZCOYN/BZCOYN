@@ -359,7 +359,17 @@ export async function runFlipTick(ctx: FlipLoopContext): Promise<void> {
       for (const p of positions) {
         await closeTickwirePosition(p.id, `bzf-bask-${p.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
       }
-      ctx.onLog({ kind: "trade", text: overallHit ? `Overall $${ctx.overall} hit. Closed all open trades.` : `Per trade $${ctx.basket} hit. Closed all open trades.` });
+      // Cancel all bot pending so it cannot immediately re-enter and give the profit back.
+      const botOrders = orders.filter((o) => isBotOwnedPending(o));
+      for (const o of botOrders) {
+        await cancelTickwirePendingOrder(o.id, `bzf-bask-can-${o.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
+      }
+      // Short cooldown so the next tick does not re-arm instantly.
+      for (const b of ctx.selectedSymbols) {
+        const st = getFlipSymbolState(b);
+        st.cooldownUntil = Date.now() + 8_000;
+      }
+      ctx.onLog({ kind: "trade", text: overallHit ? `Overall $${ctx.overall} hit. Closed all open trades and cancelled pending. Cooling 8s.` : `Per trade $${ctx.basket} hit. Closed all open trades and cancelled pending. Cooling 8s.` });
       return;
     }
   }
