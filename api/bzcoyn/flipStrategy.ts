@@ -149,10 +149,10 @@ export function computeFlipDistances(p: {
     };
   }
 
-  // BTCUSD (and other high-priced bases): ATR-relative distances.
-  const pairGap = Math.max(1.3 * atr, 2 * brokerMin + p.spreadPrice);
-  const initStopDist = Math.max(0.85 * atr, brokerMin + p.spreadPrice);
-  const trailDist = Math.max(0.18 * atr, brokerMin);
+  // BTCUSD: tight scalp distances. A wide ATR was leaving the stop thousands of points away.
+  const pairGap = Math.max(8, Math.min(20, 0.25 * atr), 2 * brokerMin + p.spreadPrice);
+  const initStopDist = Math.max(10, Math.min(25, 0.3 * atr), brokerMin + p.spreadPrice);
+  const trailDist = Math.max(5, Math.min(12, 0.12 * atr), brokerMin);
   const maxSpreadPrice = Math.min(25, Math.max(8, 0.28 * atr));
   return {
     pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,

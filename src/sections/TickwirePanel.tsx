@@ -13,9 +13,9 @@ function loadPrefs(): Prefs {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
       const p = JSON.parse(raw) as Partial<Prefs>;
-      const pick = Array.isArray(p.pick) ? p.pick.filter((x) => x === "XAUUSD" || x === "BTCUSD") : ["XAUUSD", "BTCUSD"];
+      const pick = Array.isArray(p.pick) ? p.pick.filter((x) => x === "XAUUSD" || x === "BTCUSD") : [];
       return {
-        pick: pick.length ? pick : ["XAUUSD", "BTCUSD"], useAi: Boolean(p.useAi),
+        pick, useAi: Boolean(p.useAi),
         target: "", hideNumbers: Boolean(p.hideNumbers),
         lotSize: "0.01",
         orders: typeof p.orders === "string" && p.orders ? p.orders : "1",
@@ -23,7 +23,7 @@ function loadPrefs(): Prefs {
       };
     }
   } catch { /* ignore */ }
-  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "", hideNumbers: false, lotSize: "0.01", orders: "1", basket: "5", overall: "0" };
+  return { pick: [], useAi: false, target: "", hideNumbers: false, lotSize: "0.01", orders: "1", basket: "5", overall: "0" };
 }
 
 function pairLogo(base: string): string {
@@ -124,7 +124,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
     setActionErr(null);
     try {
       await apiFetch("/api/desk/bot/reset", { method: "POST", body: "{}" });
-      await onRefresh();
+      window.location.reload();
     } catch (e) {
       setActionErr(e instanceof Error ? e.message : "Reset failed");
     } finally {
