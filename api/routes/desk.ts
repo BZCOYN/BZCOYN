@@ -257,10 +257,10 @@ route.post("/ai/scan", async (c) => {
   const style = p.data.style || "scalping";
   const styleHint =
     style === "scalping"
-      ? "Focus on tight scalping setups (M1–M15, quick entries, small targets)."
+      ? "Style: SCALPING. Prefer tight, quick setups on lower timeframes (M1–M15). Small targets, fast entries."
       : style === "day"
-      ? "Focus on day-trading setups (M15–H1, intraday moves, hold within the session)."
-      : "Focus on swing setups (H1–Daily, larger moves that can last hours to days).";
+      ? "Style: DAY TRADING. Prefer intraday setups (M15–H1). Moves that can play out within the session."
+      : "Style: SWING. Prefer larger setups (H1–Daily). Moves that can last hours to days.";
 
   let liveContext = "";
   if (p.data.mode === "live") {
@@ -270,7 +270,7 @@ route.post("/ai/scan", async (c) => {
         const m = await getMarketCached(base as TickwireBase, 2_000);
         const q = m?.quote;
         if (q && q.bid && q.ask) {
-          liveContext = `\nLive market data for ${base}: Bid ${q.bid}, Ask ${q.ask}, Spread ${q.spread ?? "n/a"} points. Market open: ${q.marketOpen}. Use this current price for any entry/SL/TP levels.`;
+          liveContext = `\nLive market data for ${base}: Bid ${q.bid}, Ask ${q.ask}, Spread ${q.spread ?? "n/a"} points. Market open: ${q.marketOpen}. Use this current price together with any uploaded charts.`;
         } else {
           liveContext = `\nLive quote for ${base} is currently unavailable.`;
         }
@@ -278,7 +278,7 @@ route.post("/ai/scan", async (c) => {
         liveContext = `\nCould not fetch live quote for ${base}.`;
       }
     } else {
-      liveContext = `\nLive quotes are only available for XAUUSD and BTCUSD on the connected account. For other pairs use screenshots.`;
+      liveContext = `\nLive quotes only available for XAUUSD/BTCUSD on the connected account. Using screenshots if provided.`;
     }
   }
 
@@ -286,22 +286,24 @@ route.post("/ai/scan", async (c) => {
     {
       type: "text",
       text: [
-        "You are a multi-strategy chart scanner for any market: forex, gold, crypto, synthetics, volatility indices, boom/crash, etc.",
+        "You are a multi-strategy chart scanner. You MUST combine strategies from ALL the playbooks, not rely on only one.",
+        "Strategies to combine: ICT/SMC (structure, OTE, liquidity sweeps, order blocks, FVG/IFVG, SMT), Alchemist MSNR, Trendline Break, AMD, Fibo+AMD, Candle Range, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, and others.",
+        "Look for confluence across multiple strategies. Prefer a setup when 2 or more strategies line up. Only say Skip if truly nothing aligns.",
         p.data.mode === "live"
-          ? "Analyze the current live market based on the provided price data and standard multi-timeframe structure."
-          : "Analyze the uploaded chart screenshot(s). They may be different timeframes (Daily, H1, M30, M15, M5, M1).",
+          ? "Analyze the current market. Use live price data if given, and any uploaded chart screenshots together."
+          : "Analyze the uploaded chart screenshot(s). They may be different timeframes (Daily, H1, M30, M15, M5, M1). Read all of them together.",
         styleHint,
-        "Combine ALL strategies from the playbooks: ICT/SMC (structure, OTE, liquidity, order blocks, FVG/IFVG, SMT), Alchemist MSNR, Trendline Break, AMD, Fibo+AMD, Candle Range, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, and others.",
         "Keep the response short. No long explanations.",
+        "In 'strategies' field, briefly say which strategies combined and which did not.",
         "Return JSON only: {\"pair\":\"detected pair name\",\"action\":\"Buy now / Sell now / Wait for retest / Place buy limit / Place sell limit / Skip\",\"entry\":\"zone or price\",\"sl\":\"price\",\"tp\":\"prices\",\"strategies\":\"which strategies lined up together and which did not\",\"note\":\"one short line\",\"followUp\":\"optional short line about recheck level\"}",
-        "Auto-detect pair if visible. If no clear setup, say Skip.",
+        "Auto-detect pair if visible. Give concrete entry/SL/TP levels when possible.",
         p.data.pair ? `User-specified pair: ${p.data.pair}` : "",
         liveContext,
       ].filter(Boolean).join("\n"),
     },
   ];
 
-  if (p.data.mode === "screenshot" && p.data.images) {
+  if (p.data.images && p.data.images.length) {
     for (const img of p.data.images) {
       content.push({
         type: "image_url",
@@ -321,10 +323,10 @@ route.post("/ai/scan", async (c) => {
       body: JSON.stringify({
         model: modelId,
         messages: [{ role: "user", content }],
-        max_tokens: 500,
+        max_tokens: 600,
         temperature: 0.2,
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(35_000),
     });
 
     if (!res.ok) {
