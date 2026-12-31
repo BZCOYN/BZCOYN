@@ -350,12 +350,17 @@ export async function runFlipTick(ctx: FlipLoopContext): Promise<void> {
   }
   invalidateCache(`tw:positions:${id}`);
   ctx.onFloating(positions);
-  if (ctx.basket > 0 && positions.some((p) => (p.profit ?? 0) >= ctx.basket)) {
-    for (const p of positions) {
-      await closeTickwirePosition(p.id, `bzf-bask-${p.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
+  const netOf = (p: TwPosition) => (p.profit ?? 0) + (p.swap ?? 0) + (p.commission ?? 0);
+  if (ctx.basket > 0 && positions.length) {
+    const anyHit = positions.some((p) => netOf(p) >= ctx.basket || (p.unrealizedProfit ?? 0) >= ctx.basket);
+    const total = positions.reduce((s, p) => s + netOf(p), 0);
+    if (anyHit || total >= ctx.basket) {
+      for (const p of positions) {
+        await closeTickwirePosition(p.id, `bzf-bask-${p.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
+      }
+      ctx.onLog({ kind: "trade", text: `Basket $${ctx.basket} hit. Closed all open trades.` });
+      return;
     }
-    ctx.onLog({ kind: "trade", text: `Basket ${ctx.basket} hit on one order. Closed all open trades.` });
-    return;
   }
 
   const [newsInfo, deals] = await Promise.all([
@@ -422,6 +427,29 @@ async function runFlipBaseTick(
     const lotNum = Number(ctx.lotSize), orders = ctx.orders;
     if (base === "XAUUSD") { const g = await goldStopPoints(); setGoldStopRange(g.min, g.max); }
     const dist = computeFlipDistances({ base, mode: ctx.mode, atr: atrQuick, point, tickSize, stopsLevelPoints: spec.stopsLevel, spreadPrice, orders });
+    // Basket is a real take-profit. $5 means the position closes at +$5 on MT5.
+    if (ctx.basket > 0 && posHere.length) {
+      const tickValue = price.profitTickValue ?? price.lossTickValue ?? 0;
+      if (tickValue > 0 && tickSize > 0) {
+        for (const pos of posHere) {
+          const isBuy = pos.type === "POSITION_TYPE_BUY" || pos.type === "buy";
+          const dist = (ctx.basket / (tickValue * Math.max(pos.volume, 0.01))) * tickSize;
+          const tp = isBuy ? pos.openPrice + dist : pos.openPrice - dist;
+          const have = pos.takeProfit ?? 0;
+          if (Math.abs(have - tp) > tickSize * 2) {
+            await modifyTickwirePosition(pos.id, pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss : (isBuy ? pos.openPrice - dist : pos.openPrice + dist), Number(tp.toFixed(spec.digits)), `bzf-tp-${pos.id}-${ctx.basket}`).catch(() => null);
+          }
+        }
+      }
+    }
+    // Drop pending orders above the count the user set, so they do not pile up.
+    const cap = Math.max(1, ctx.orders) * 2;
+    if (pendHere.length > cap) {
+      for (const o of pendHere.slice(cap)) {
+        await cancelTickwirePendingOrder(o.id, `bzf-cap-${o.id}`).catch(() => null);
+      }
+      ctx.onLog({ kind: "info", symbol: base, text: `${base} · cleared ${pendHere.length - cap} extra pending orders.` });
+    }
     const midQuote = (price.bid + price.ask) / 2;
     const formingCandle: Candle | null = forming ? { timeMs: Date.parse(forming.time), open: forming.open, high: Math.max(forming.high, midQuote), low: Math.min(forming.low, midQuote), close: midQuote, spread: forming.spread ?? 0 } : null;
     const momentum = computeBaseMomentum(base, ctx.mode, c1, formingCandle, price.bid, price.ask, orders, point, tickSize, spec.stopsLevel);
