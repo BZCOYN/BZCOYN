@@ -242,7 +242,8 @@ route.post("/positions/close", async (c) => {
 
 const scanSchema = z.object({
   mode: z.enum(["screenshot", "live"]).optional().default("screenshot"),
-  pair: z.enum(["XAUUSD", "BTCUSD"]).optional(),
+  pair: z.string().optional(),
+  style: z.enum(["scalping", "day", "swing"]).optional().default("scalping"),
   images: z.array(z.object({ name: z.string(), data: z.string() })).max(10).optional(),
   lot: z.string().optional(),
   orders: z.string().optional(),
@@ -253,19 +254,31 @@ route.post("/ai/scan", async (c) => {
   if (!p.success) return c.json({ error: "Invalid scan request." }, 400);
   if (!process.env.XAI_API_KEY) return c.json({ error: "Grok API key not configured on server." }, 503);
 
+  const style = p.data.style || "scalping";
+  const styleHint =
+    style === "scalping"
+      ? "Focus on tight scalping setups (M1–M15, quick entries, small targets)."
+      : style === "day"
+      ? "Focus on day-trading setups (M15–H1, intraday moves, hold within the session)."
+      : "Focus on swing setups (H1–Daily, larger moves that can last hours to days).";
+
   let liveContext = "";
   if (p.data.mode === "live") {
-    const base = p.data.pair || "XAUUSD";
-    try {
-      const m = await getMarketCached(base as TickwireBase, 2_000);
-      const q = m?.quote;
-      if (q && q.bid && q.ask) {
-        liveContext = `\nLive market data for ${base}: Bid ${q.bid}, Ask ${q.ask}, Spread ${q.spread ?? "n/a"} points. Market open: ${q.marketOpen}. Use this current price for any entry/SL/TP levels.`;
-      } else {
-        liveContext = `\nLive quote for ${base} is currently unavailable.`;
+    const base = (p.data.pair || "XAUUSD").toUpperCase();
+    if (base === "XAUUSD" || base === "BTCUSD") {
+      try {
+        const m = await getMarketCached(base as TickwireBase, 2_000);
+        const q = m?.quote;
+        if (q && q.bid && q.ask) {
+          liveContext = `\nLive market data for ${base}: Bid ${q.bid}, Ask ${q.ask}, Spread ${q.spread ?? "n/a"} points. Market open: ${q.marketOpen}. Use this current price for any entry/SL/TP levels.`;
+        } else {
+          liveContext = `\nLive quote for ${base} is currently unavailable.`;
+        }
+      } catch {
+        liveContext = `\nCould not fetch live quote for ${base}.`;
       }
-    } catch {
-      liveContext = `\nCould not fetch live quote for ${p.data.pair}.`;
+    } else {
+      liveContext = `\nLive quotes are only available for XAUUSD and BTCUSD on the connected account. For other pairs use screenshots.`;
     }
   }
 
@@ -273,14 +286,16 @@ route.post("/ai/scan", async (c) => {
     {
       type: "text",
       text: [
-        "You are a multi-strategy chart scanner for XAUUSD and BTCUSD.",
+        "You are a multi-strategy chart scanner for any market: forex, gold, crypto, synthetics, volatility indices, boom/crash, etc.",
         p.data.mode === "live"
           ? "Analyze the current live market based on the provided price data and standard multi-timeframe structure."
-          : "Analyze the uploaded chart screenshot(s).",
+          : "Analyze the uploaded chart screenshot(s). They may be different timeframes (Daily, H1, M30, M15, M5, M1).",
+        styleHint,
         "Combine ALL strategies from the playbooks: ICT/SMC (structure, OTE, liquidity, order blocks, FVG/IFVG, SMT), Alchemist MSNR, Trendline Break, AMD, Fibo+AMD, Candle Range, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, and others.",
         "Keep the response short. No long explanations.",
-        "Return JSON only: {\"pair\":\"XAUUSD or BTCUSD or detected\",\"action\":\"Buy now / Sell now / Wait for retest / Place buy limit / Place sell limit / Skip\",\"entry\":\"zone or price\",\"sl\":\"price\",\"tp\":\"prices\",\"strategies\":\"which strategies lined up together and which did not\",\"note\":\"one short line\",\"followUp\":\"optional short line about recheck level\"}",
-        "Focus on high-probability scalps. If no clear setup, say Skip.",
+        "Return JSON only: {\"pair\":\"detected pair name\",\"action\":\"Buy now / Sell now / Wait for retest / Place buy limit / Place sell limit / Skip\",\"entry\":\"zone or price\",\"sl\":\"price\",\"tp\":\"prices\",\"strategies\":\"which strategies lined up together and which did not\",\"note\":\"one short line\",\"followUp\":\"optional short line about recheck level\"}",
+        "Auto-detect pair if visible. If no clear setup, say Skip.",
+        p.data.pair ? `User-specified pair: ${p.data.pair}` : "",
         liveContext,
       ].filter(Boolean).join("\n"),
     },
