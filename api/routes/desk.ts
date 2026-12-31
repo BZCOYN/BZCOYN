@@ -109,7 +109,6 @@ async function buildSnapshot() {
       quote: q ? { bid: q.bid ?? "", ask: q.ask ?? "", spread: q.spread ?? null, digits: q.digits ?? null, stale: Boolean(q.stale), marketOpen: q.marketOpen !== false, ageMs: q.ageMs ?? null } : null,
     };
   };
-  // Market scan ALWAYS contains both pairs, even while quotes are still warming up.
   const market: MarketRow[] = [mkMarket("XAUUSD", xauR), mkMarket("BTCUSD", btcR)];
 
   const session = await getSession().catch(() => null);
@@ -124,7 +123,6 @@ async function buildSnapshot() {
         return Number.isFinite(t) && Number.isFinite(startMs) && t >= startMs;
       })
     : rawDeals;
-  // Open P&L only counts positions opened after the reset.
   const countedPositions = session
     ? positions.filter((p) => {
         const t = Date.parse(p.openedAt || "");
@@ -147,7 +145,6 @@ async function buildSnapshot() {
       byPos.set(key, (byPos.get(key) || 0) + net);
       if (d.entryType && d.entryType.includes("OUT")) closedIds.add(key);
     }
-    // Fallback when broker omits entryType: count non-entry deals with non-zero position close groups.
     if (closedIds.size === 0 && deals.length) {
       for (const d of deals) {
         if ((d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL") && d.entryType !== "DEAL_ENTRY_IN" && d.positionId) closedIds.add(String(d.positionId));
@@ -202,10 +199,10 @@ route.get("/state", async (c) => {
 });
 
 route.post("/bot/start", async (c) => {
-  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; orders?: unknown };
-  const rawSymbols = Array.isArray(b.symbols) ? b.symbols : ["XAUUSD", "BTCUSD"];
+  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; orders?: unknown; basket?: unknown; overall?: unknown };
+  const rawSymbols = Array.isArray(b.symbols) ? b.symbols : [];
   const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
-  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.orders);
+  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.orders, b.basket, b.overall);
   invalidateCache("desk:");
   if (!r.ok) return c.json({ error: r.error, bot: publicBot() }, 422);
   return c.json(publicBot());
