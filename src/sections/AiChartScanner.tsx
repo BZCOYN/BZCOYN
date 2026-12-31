@@ -13,6 +13,24 @@ interface ScanResult {
   followUp?: string;
 }
 
+const HISTORY_KEY = "bzcoyn_scanner_history_v1";
+
+function saveToHistory(result: ScanResult, mode: string) {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const entry = {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      at: new Date().toISOString(),
+      mode,
+      ...result,
+    };
+    list.unshift(entry);
+    // keep last 200
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 200)));
+  } catch { /* ignore */ }
+}
+
 export default function AiChartScanner() {
   const [mode, setMode] = useState<"screenshot" | "live">("screenshot");
   const [files, setFiles] = useState<File[]>([]);
@@ -56,6 +74,7 @@ export default function AiChartScanner() {
         body: JSON.stringify(body),
       });
       setResult(r);
+      saveToHistory(r, mode);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Scan failed");
     } finally {
