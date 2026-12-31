@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import { Upload, Copy, Play, Loader2, Radio } from "lucide-react";
+import { Upload, Copy, Play, Loader2, Radio, Zap } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 
 interface ScanResult {
@@ -35,6 +35,11 @@ function copyText(text: string) {
   navigator.clipboard.writeText(text).catch(() => undefined);
 }
 
+function canExecute(action: string) {
+  const a = action.toLowerCase();
+  return a.includes("buy now") || a.includes("sell now") || a.includes("buy limit") || a.includes("sell limit");
+}
+
 export default function AiChartScanner() {
   const [mode, setMode] = useState<"screenshot" | "live">("screenshot");
   const [files, setFiles] = useState<File[]>([]);
@@ -44,8 +49,10 @@ export default function AiChartScanner() {
   const [pair, setPair] = useState("");
   const [style, setStyle] = useState<"scalping" | "day" | "swing">("scalping");
   const [scanning, setScanning] = useState(false);
+  const [executing, setExecuting] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [execMsg, setExecMsg] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   function onFiles(e: React.ChangeEvent<HTMLInputElement>) {
@@ -54,6 +61,7 @@ export default function AiChartScanner() {
     setPreviews(list.map((f) => URL.createObjectURL(f)));
     setResult(null);
     setError(null);
+    setExecMsg(null);
   }
 
   async function scan() {
@@ -61,9 +69,9 @@ export default function AiChartScanner() {
     setScanning(true);
     setError(null);
     setResult(null);
+    setExecMsg(null);
     try {
       const body: any = { lot, orders, mode, pair: pair.trim() || undefined, style };
-      // Always send uploaded images if present, even in live mode, so they can be used together
       if (files.length) {
         const images = await Promise.all(files.map(async (f) => {
           const b64 = await new Promise<string>((res) => {
@@ -85,6 +93,31 @@ export default function AiChartScanner() {
       setError(e instanceof Error ? e.message : "Scan failed");
     } finally {
       setScanning(false);
+    }
+  }
+
+  async function execute() {
+    if (!result || !canExecute(result.action)) return;
+    setExecuting(true);
+    setExecMsg(null);
+    try {
+      const r = await apiFetch<{ ok: boolean; message: string; placed?: number }>("/api/desk/ai/execute", {
+        method: "POST",
+        body: JSON.stringify({
+          pair: result.pair,
+          action: result.action,
+          entry: result.entry,
+          sl: result.sl,
+          tp: result.tp,
+          lot,
+          orders,
+        }),
+      });
+      setExecMsg(r.message || (r.ok ? "Order placed." : "Order not placed."));
+    } catch (e) {
+      setExecMsg(e instanceof Error ? e.message : "Execute failed");
+    } finally {
+      setExecuting(false);
     }
   }
 
@@ -141,7 +174,7 @@ export default function AiChartScanner() {
         </div>
 
         {mode === "live" && (
-          <p className="mt-2 text-[11px] text-[#8fb3a0]">Live mode uses connected quotes when available and also any screenshots you uploaded.</p>
+          <p className="mt-2 text-[11px] text-[#8fb3a0]">Live mode uses connected quotes when available and also any screenshots you uploaded. You can execute the signal on XAUUSD / BTCUSD.</p>
         )}
 
         <div className="mt-4 grid grid-cols-2 gap-2">
@@ -189,6 +222,19 @@ export default function AiChartScanner() {
           <p className="mt-3 text-[11px] leading-relaxed text-[#8fb3a0]">{result.strategies}</p>
           {result.note && <p className="mt-1 text-[11px] text-[#8fb3a0]">{result.note}</p>}
           {result.followUp && <p className="mt-2 text-[11px] font-medium text-[#7dffc2]">{result.followUp}</p>}
+
+          {canExecute(result.action) && (
+            <button
+              type="button"
+              onClick={execute}
+              disabled={executing}
+              className="btn-primary mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold"
+            >
+              {executing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
+              {executing ? "Placing…" : result.action}
+            </button>
+          )}
+          {execMsg && <p className="mt-2 text-[11px] text-[#8fb3a0]">{execMsg}</p>}
         </div>
       )}
     </div>
