@@ -12,7 +12,7 @@ import {
 import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
 import type { TickwireBase } from "../bzcoyn/tickwire";
-import { callModel, providerKeyConfigured } from "../bzcoyn/ai";
+import { providerKeyConfigured } from "../bzcoyn/ai";
 
 const route = new Hono();
 const failCounts = new Map<string, { n: number; first: number }>();
@@ -250,32 +250,56 @@ const scanSchema = z.object({
 route.post("/ai/scan", async (c) => {
   const p = scanSchema.safeParse(await c.req.json().catch(() => null));
   if (!p.success) return c.json({ error: "Up to 10 images required." }, 400);
-  if (!providerKeyConfigured("xai") && !process.env.XAI_API_KEY) return c.json({ error: "Grok API key not configured on server." }, 503);
+  if (!process.env.XAI_API_KEY) return c.json({ error: "Grok API key not configured on server." }, 503);
 
-  const prompt = [
-    "You are a multi-strategy chart scanner for XAUUSD and BTCUSD.",
-    "Analyze the uploaded chart screenshot(s). Combine ALL strategies from the playbooks: ICT/SMC (structure, OTE, liquidity, order blocks, FVG/IFVG, SMT), Alchemist MSNR, Trendline Break, AMD, Fibo+AMD, Candle Range, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, and others.",
-    "Keep the response short. No long explanations.",
-    "Return JSON only: {\"pair\":\"XAUUSD or BTCUSD or detected\",\"action\":\"Buy now / Sell now / Wait for retest / Place buy limit / Place sell limit / Skip\",\"entry\":\"zone or price\",\"sl\":\"price\",\"tp\":\"prices\",\"strategies\":\"which strategies lined up together and which did not\",\"note\":\"one short line\"}",
-    "Auto-detect pair if visible. Focus on high-probability scalps. If no clear setup, say Skip.",
-  ].join("\n");
+  const content: any[] = [
+    {
+      type: "text",
+      text: [
+        "You are a multi-strategy chart scanner for XAUUSD and BTCUSD.",
+        "Analyze the uploaded chart screenshot(s). Combine ALL strategies from the playbooks: ICT/SMC (structure, OTE, liquidity, order blocks, FVG/IFVG, SMT), Alchemist MSNR, Trendline Break, AMD, Fibo+AMD, Candle Range, Measured Move, Open Failure Wave, Break and Retest, Momentum, Vertex, Liquidity playbooks, Market Structure, and others.",
+        "Keep the response short. No long explanations.",
+        "Return JSON only: {\"pair\":\"XAUUSD or BTCUSD or detected\",\"action\":\"Buy now / Sell now / Wait for retest / Place buy limit / Place sell limit / Skip\",\"entry\":\"zone or price\",\"sl\":\"price\",\"tp\":\"prices\",\"strategies\":\"which strategies lined up together and which did not\",\"note\":\"one short line\",\"followUp\":\"optional short line about recheck level\"}",
+        "Auto-detect pair if visible. Focus on high-probability scalps. If no clear setup, say Skip.",
+      ].join("\n"),
+    },
+  ];
+
+  for (const img of p.data.images) {
+    content.push({
+      type: "image_url",
+      image_url: { url: `data:image/jpeg;base64,${img.data}` },
+    });
+  }
 
   try {
     const modelId = process.env.XAI_MODEL || "grok-4";
-    const r = await callModel({
-      provider: "xai",
-      modelId,
-      role: "chart-scanner",
-      prompt,
-      priceIn: "0",
-      priceOut: "0",
-      maxOutputTokens: 400,
-      timeoutMs: 25_000,
+    const res = await fetch("https://api.x.ai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.XAI_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: modelId,
+        messages: [{ role: "user", content }],
+        max_tokens: 500,
+        temperature: 0.2,
+      }),
+      signal: AbortSignal.timeout(30_000),
     });
-    // Basic parse; full image support requires vision message format update in ai.ts
-    const start = r.text.indexOf("{"), end = r.text.lastIndexOf("}");
+
+    if (!res.ok) {
+      const err = await res.text();
+      return c.json({ error: `Grok vision failed: ${err.slice(0, 200)}` }, 502);
+    }
+
+    const json = await res.json() as any;
+    const text = json.choices?.[0]?.message?.content || "";
+    const start = text.indexOf("{"), end = text.lastIndexOf("}");
     if (start < 0 || end <= start) return c.json({ error: "AI returned no structured result." }, 502);
-    const parsed = JSON.parse(r.text.slice(start, end + 1));
+    const parsed = JSON.parse(text.slice(start, end + 1));
+
     return c.json({
       pair: parsed.pair || "Unknown",
       action: parsed.action || "Skip",
@@ -284,6 +308,7 @@ route.post("/ai/scan", async (c) => {
       tp: parsed.tp || "—",
       strategies: parsed.strategies || "No clear combination",
       note: parsed.note || "",
+      followUp: parsed.followUp || "",
     });
   } catch (e) {
     return c.json({ error: e instanceof Error ? e.message : "Scan failed" }, 502);
