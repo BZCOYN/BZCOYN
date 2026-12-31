@@ -86,7 +86,8 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const broker = snapshot?.broker ?? null;
   const figures = snapshot?.figures ?? null;
   const stats = snapshot?.stats ?? null;
-  const positions = snapshot?.positions ?? [];
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  const positions = (snapshot?.positions ?? []).filter((p) => !hiddenIds.includes(p.id));
   const currency = figures?.currency || "ZAR";
   const sym = moneySymbol(currency);
   const targetNum = Number(target) || 0;
@@ -180,22 +181,31 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   }
 
   async function closePosition(id: string) {
-    if (closingId) return;
+    setHiddenIds((h) => h.includes(id) ? h : [...h, id]);
     setActionErr(null);
-    setClosingId(id);
     try {
       await apiFetch("/api/desk/positions/close", {
         method: "POST",
         body: JSON.stringify({ positionId: id, idempotencyKey: crypto.randomUUID() }),
-        timeoutMs: 25_000,
+        timeoutMs: 10_000,
       });
-      await onRefresh();
     } catch (e) {
+      setHiddenIds((h) => h.filter((x) => x !== id));
       setActionErr(e instanceof Error ? e.message : "Could not close position.");
-      await onRefresh().catch(() => undefined);
-    } finally {
-      setClosingId(null);
     }
+    void onRefresh().catch(() => undefined);
+  }
+
+  async function closeAll() {
+    const ids = positions.map((p) => p.id);
+    setHiddenIds((h) => [...new Set([...h, ...ids])]);
+    setActionErr(null);
+    try {
+      await apiFetch("/api/desk/positions/close-all", { method: "POST", body: "{}", timeoutMs: 12_000 });
+    } catch (e) {
+      setActionErr(e instanceof Error ? e.message : "Could not close all.");
+    }
+    void onRefresh().catch(() => undefined);
   }
 
   async function disconnect() {
@@ -463,6 +473,9 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <h2 className="font-display text-base font-semibold text-white">Live trades</h2>
             <div className="flex items-center gap-2">
               <span className={`font-mono-num text-sm font-bold ${profitColor}`}>{hideNumbers ? "••••" : formatMoney(floating, true)}</span>
+              {positions.length > 0 && (
+                <button type="button" onClick={() => void closeAll()} className="rounded-full border border-[#ff5d6d]/40 bg-[#ff5d6d]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#ff8b96]">Close all</button>
+              )}
               <span className="rounded-full border border-[#00F48E]/25 bg-[#00F48E]/10 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-[#00F48E]">{positions.length}</span>
             </div>
           </div>

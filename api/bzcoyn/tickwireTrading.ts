@@ -463,7 +463,11 @@ async function positionAction(positionId: string, body: Record<string, unknown>,
   return out;
 }
 /** Closing always reduces risk, so only demo verification and symbol checks apply. */
-export function closeTickwirePosition(positionId: string, key: string) { return positionAction(positionId, { actionType: "POSITION_CLOSE_ID" }, key, "BZCOYN close"); }
+export async function closeTickwirePosition(positionId: string, key: string): Promise<TwOrderOutcome> {
+  const v = await verifyDemoAccountCached(4_000);
+  if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
+  return twTradeLimited({ actionType: "POSITION_CLOSE_ID", positionId: String(positionId) }, key, "BZCOYN close", { priority: "urgent", timeoutMs: 8_000 });
+}
 /** SL can be moved but never removed. */
 export function modifyTickwirePosition(positionId: string, stopLoss: number, takeProfit: number | null, key: string) {
   if (!Number.isFinite(stopLoss) || stopLoss <= 0) return Promise.resolve<TwOrderOutcome>({ ok: false, state: "not_sent", code: "SL_REQUIRED", message: "A stop loss is mandatory." });

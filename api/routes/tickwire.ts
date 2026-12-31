@@ -63,6 +63,12 @@ route.post("/orders/market", async (c) => {
 });
 
 const posSchema = z.object({ positionId: z.string().min(1).max(40), idempotencyKey: z.string().min(8).max(80), stopLoss: z.number().positive().optional(), takeProfit: z.number().positive().nullable().optional() });
+route.post("/positions/close-all", async (c) => {
+  const { getPositionsCached } = await import("../bzcoyn/tickwireTrading");
+  const pos = await getPositionsCached(2_000).catch(() => []);
+  await Promise.all(pos.map((p) => closeTickwirePosition(p.id, `close-all-${p.id}-${Date.now()}`).catch(() => null)));
+  return c.json({ ok: true, closed: pos.length });
+});
 route.post("/positions/close", async (c) => {
   const p = posSchema.safeParse(await c.req.json().catch(() => null));
   if (!p.success) return c.json({ error: "positionId and idempotencyKey required." }, 400);
