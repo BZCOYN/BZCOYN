@@ -559,36 +559,15 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
       return { actions, status: "Cleared a lone SELL STOP. Waiting for a pair.", logText: "Cleared a lone SELL STOP. A pair needs both sides.", logKind: "info" };
     }
     if (pairClean) {
-      // Stops follow price every tick. They do not freeze.
-      const lv = planInitialPairLevels(input.bid, input.ask, input.tickSize, input.digits, dist.minStopDist, dist.pairHalfGap, dist.initStopDist);
-      const canMove = now - s.lastPendModifyAt >= Math.min(dist.pendCooldownMs, 300);
-      if (canMove) {
-        let moved = false;
-        for (const o of buyOrders) {
-          if (Math.abs(o.openPrice - lv.buyStop) >= Math.min(dist.trailStep, input.tickSize * 2)) {
-            actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.buyStop, stopLoss: lv.buySl });
-            moved = true;
-          }
-        }
-        for (const o of sellOrders) {
-          if (Math.abs(o.openPrice - lv.sellStop) >= Math.min(dist.trailStep, input.tickSize * 2)) {
-            actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.sellStop, stopLoss: lv.sellSl });
-            moved = true;
-          }
-        }
-        if (moved) s.lastPendModifyAt = now;
-      }
-      return { actions, status: `Armed · BUY STOP ${lv.buyStop.toFixed(input.digits)} / SELL STOP ${lv.sellStop.toFixed(input.digits)} · following price` };
+      // Hold the pair fixed. Do not trail the pending stops outward when the market is coming hard.
+      // Moving them further away causes late entries after the move has already happened.
+      const buyPx = buyOrders[0]?.openPrice ?? 0;
+      const sellPx = sellOrders[0]?.openPrice ?? 0;
+      return { actions, status: `Armed · BUY STOP ${buyPx.toFixed(input.digits)} / SELL STOP ${sellPx.toFixed(input.digits)} · holding` };
     }
     if (now < s.cooldownUntil || now - s.lastPairPlaceAt < dist.rearmDelayMs || now < s.placeBlockUntil) {
-      // Even in cooldown, trail the pair that is already out so it does not freeze.
-      const lv = planInitialPairLevels(input.bid, input.ask, input.tickSize, input.digits, dist.minStopDist, dist.pairHalfGap, dist.initStopDist);
-      if (now - s.lastPendModifyAt >= Math.min(dist.pendCooldownMs, 300)) {
-        for (const o of buyOrders) if (Math.abs(o.openPrice - lv.buyStop) >= Math.min(dist.trailStep, input.tickSize * 2)) actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.buyStop, stopLoss: lv.buySl });
-        for (const o of sellOrders) if (Math.abs(o.openPrice - lv.sellStop) >= Math.min(dist.trailStep, input.tickSize * 2)) actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.sellStop, stopLoss: lv.sellSl });
-        if (actions.length) s.lastPendModifyAt = now;
-      }
-      return { actions, status: `Re-arm cooldown · following price · ${input.momentum.reason}` };
+      // Hold existing pair fixed during cooldown. Do not trail it outward.
+      return { actions, status: `Re-arm cooldown · holding pair · ${input.momentum.reason}` };
     }
     // Partial pair (e.g. one side rejected or still in flight): top up missing side instead of churning the healthy side.
     const keepBuy = buyOrders.filter((o) => Math.abs(o.volume - input.lotSize) <= 1e-9 && o.openPrice > input.ask + dist.minStopDist * 0.8);
