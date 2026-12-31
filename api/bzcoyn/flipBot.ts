@@ -293,6 +293,7 @@ export interface FlipLoopContext {
   lotSize: string;
   orders: number;
   basket: number;
+  overall: number;
   selectedSymbols: TickwireBase[];
   onStatus: (base: string, status: string) => void;
   onLog: (e: { kind: "info" | "trade" | "skip" | "error"; symbol?: string; text: string }) => void;
@@ -351,14 +352,15 @@ export async function runFlipTick(ctx: FlipLoopContext): Promise<void> {
   invalidateCache(`tw:positions:${id}`);
   ctx.onFloating(positions);
   const netOf = (p: TwPosition) => (p.profit ?? 0) + (p.swap ?? 0) + (p.commission ?? 0);
-  if (ctx.basket > 0 && positions.length) {
-    const anyHit = positions.some((p) => netOf(p) >= ctx.basket || (p.unrealizedProfit ?? 0) >= ctx.basket);
+  if (positions.length) {
     const total = positions.reduce((s, p) => s + netOf(p), 0);
-    if (anyHit || total >= ctx.basket) {
+    const overallHit = ctx.overall > 0 && total >= ctx.overall;
+    const oneHit = ctx.basket > 0 && positions.some((p) => netOf(p) >= ctx.basket || (p.unrealizedProfit ?? 0) >= ctx.basket);
+    if (overallHit || oneHit) {
       for (const p of positions) {
         await closeTickwirePosition(p.id, `bzf-bask-${p.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
       }
-      ctx.onLog({ kind: "trade", text: `Basket $${ctx.basket} hit. Closed all open trades.` });
+      ctx.onLog({ kind: "trade", text: overallHit ? `Overall $${ctx.overall} hit. Closed all open trades.` : `Per trade $${ctx.basket} hit. Closed all open trades.` });
       return;
     }
   }

@@ -7,7 +7,7 @@ import type { DeskBot, DeskPosition, DeskSnapshot } from "@/lib/deskTypes";
 const PAIRS = ["XAUUSD", "BTCUSD"] as const;
 const PREFS_KEY = "bzcoyn_desk_prefs_v1";
 
-type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean; lotSize: string; orders: string; basket: string };
+type Prefs = { pick: string[]; useAi: boolean; target: string; hideNumbers: boolean; lotSize: string; orders: string; basket: string; overall: string };
 function loadPrefs(): Prefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
@@ -19,11 +19,11 @@ function loadPrefs(): Prefs {
         target: "", hideNumbers: Boolean(p.hideNumbers),
         lotSize: "0.01",
         orders: typeof p.orders === "string" && p.orders ? p.orders : "1",
-        basket: "5",
+        basket: "5", overall: "0",
       };
     }
   } catch { /* ignore */ }
-  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "", hideNumbers: false, lotSize: "0.01", orders: "1", basket: "5" };
+  return { pick: ["XAUUSD", "BTCUSD"], useAi: false, target: "", hideNumbers: false, lotSize: "0.01", orders: "1", basket: "5", overall: "0" };
 }
 
 function pairLogo(base: string): string {
@@ -67,10 +67,11 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const lotSize = overrides.lotSize ?? bot?.lotSize ?? initialPrefs.lotSize;
   const orders = overrides.orders ?? (bot?.orders != null ? String(bot.orders) : initialPrefs.orders);
   const basket = overrides.basket ?? (bot?.basket != null && bot.basket > 0 ? String(bot.basket) : initialPrefs.basket);
+  const overall = overrides.overall ?? initialPrefs.overall;
 
   useEffect(() => {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ pick, useAi, target, hideNumbers, lotSize, orders, basket } satisfies Prefs)); } catch { /* ignore */ }
-  }, [pick, useAi, target, hideNumbers, lotSize, orders, basket]);
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ pick, useAi, target, hideNumbers, lotSize, orders, basket, overall } satisfies Prefs)); } catch { /* ignore */ }
+  }, [pick, useAi, target, hideNumbers, lotSize, orders, basket, overall]);
 
 
 
@@ -146,7 +147,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       } else {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode, lotSize: lotSize || "0.01", orders: Number(orders) || 1, basket: Number(basket) || 0 }),
+          body: JSON.stringify({ symbols: pick, useAi: true, target: Number(target) || 0, mode, lotSize: lotSize || "0.01", orders: Number(orders) || 1, basket: Number(basket) || 0, overall: Number(overall) || 0 }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -381,7 +382,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </div>
             <div>
               <label htmlFor="bzcoyn-basket" className="flex items-center justify-between text-[11px]">
-                <span className="text-[#8fb3a0]">Basket</span>
+                <span className="text-[#8fb3a0]">Per trade</span>
               </label>
               <input
                 id="bzcoyn-basket"
@@ -390,8 +391,24 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                 disabled={live}
                 value={basket}
                 onChange={(e) => setOverrides((o) => ({ ...o, basket: e.target.value.replace(/[^0-9.]/g, "") }))}
-                placeholder="5.80"
-                aria-label="Basket take profit"
+                placeholder="5"
+                aria-label="Per trade take profit"
+                className="input-dark mt-1.5 min-h-[44px] w-full py-2 font-mono-num text-sm disabled:opacity-60"
+              />
+            </div>
+            <div>
+              <label htmlFor="bzcoyn-overall" className="flex items-center justify-between text-[11px]">
+                <span className="text-[#8fb3a0]">Overall</span>
+              </label>
+              <input
+                id="bzcoyn-overall"
+                type="text"
+                inputMode="decimal"
+                disabled={live}
+                value={overall}
+                onChange={(e) => setOverrides((o) => ({ ...o, overall: e.target.value.replace(/[^0-9.]/g, "") }))}
+                placeholder="0"
+                aria-label="Overall close amount"
                 className="input-dark mt-1.5 min-h-[44px] w-full py-2 font-mono-num text-sm disabled:opacity-60"
               />
             </div>

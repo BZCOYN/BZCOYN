@@ -34,7 +34,7 @@ export const bot = {
   mode: "scalp" as "scalp" | "hft",
   lotSize: "0.01",
   orders: 1,
-  basket: 0,
+  basket: 0, overall: 0,
   accountFp: null as string | null,
   accountKey: null as string | null,
   startedAt: null as string | null,
@@ -72,7 +72,7 @@ export function publicBot() {
     mode: bot.mode,
     lotSize: bot.lotSize,
     orders: bot.orders,
-    basket: bot.basket,
+    basket: bot.basket, overall: bot.overall,
     grokReady: Boolean(process.env.XAI_API_KEY),
     startedAt: bot.startedAt,
     lastTickAt: bot.lastTickAt,
@@ -114,7 +114,7 @@ export async function startBot(
   mode: "scalp" | "hft" = "scalp",
   lotSizeRaw?: unknown,
   ordersRaw?: unknown,
-  basketRaw?: unknown,
+  basketRaw?: unknown, overallRaw?: unknown,
 ) {
   const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
   if (!cleanSymbols.length) return { ok: false as const, error: "Pick at least one pair (XAUUSD or BTCUSD)." };
@@ -150,6 +150,7 @@ export async function startBot(
     bot.lotSize = lot.text;
     bot.orders = ord.num;
     bot.basket = Number.isFinite(Number(basketRaw)) && Number(basketRaw) > 0 ? Number(basketRaw) : 0;
+    bot.overall = Number.isFinite(Number(overallRaw)) && Number(overallRaw) > 0 ? Number(overallRaw) : 0;
     bot.accountFp = fp;
     bot.accountKey = v.info ? `${v.info.login}@${v.info.server}` : null;
     resetFlipBotRuntime();
@@ -542,7 +543,7 @@ export async function tick() {
     }
     await runFlipTick({
       mode: bot.mode, settings: s, verification: v, useAi: bot.useAi,
-      lotSize: bot.lotSize, orders: bot.orders, basket: bot.basket, selectedSymbols: bot.symbols,
+      lotSize: bot.lotSize, orders: bot.orders, basket: bot.basket, overall: bot.overall, selectedSymbols: bot.symbols,
       onStatus: (base, status) => {
         bot.status[base] = status;
         const key = `st:${base}`;
