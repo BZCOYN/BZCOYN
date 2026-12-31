@@ -103,7 +103,7 @@ export function roundTick(price: number, tickSize: number, digits: number, mode:
 /** Broker minimum distance in price for SL/pending placement (stops level, spread and tick buffer). */
 export function brokerMinStopDist(point: number, tickSize: number, stopsLevelPoints: number | null | undefined, spreadPrice: number): number {
   const tick = tickSize > 0 ? tickSize : point;
-  return Math.max((stopsLevelPoints || 0) * point * 1.05 + tick, spreadPrice * 1.02, tick * 5);
+  return Math.max((stopsLevelPoints || 0) * point * 1.15 + tick, spreadPrice * 1.05, tick * 20);
 }
 
 /**
@@ -111,7 +111,7 @@ export function brokerMinStopDist(point: number, tickSize: number, stopsLevelPoi
  * ~0.30 flip distance from the brief) and scaled by ATR for BTCUSD. Every distance is also
  * bounded from below by broker stops level and current spread so orders are not rejected.
  */
-export const goldStopRange = { min: 8, max: 15 };
+export const goldStopRange = { min: 25, max: 70 };
 export function setGoldStopRange(min: number, max: number) { goldStopRange.min = min; goldStopRange.max = max; }
 export function computeFlipDistances(p: {
   base: "XAUUSD" | "BTCUSD"; mode: FlipMode; atr: number; point: number; tickSize: number;
@@ -125,11 +125,12 @@ export function computeFlipDistances(p: {
   if (isGold) {
     // 25 to 70 points. Quiet candle uses 25, a bigger candle steps to 30, 50, then 70.
     const pt = 0.01;
-    // Always the smallest. No ATR step-up.
-    const stopPts = goldStopRange.min;
-    const pairGap = Math.max(8 * pt, brokerMin + p.spreadPrice);
-    const initStopDist = Math.max(stopPts * pt, brokerMin);
-    const trailDist = Math.max(4 * pt, brokerMin * 0.4);
+    const atrPts = atr / pt;
+    const lo = goldStopRange.min, hi = goldStopRange.max;
+    const stopPts = atrPts < 20 ? lo : atrPts < 35 ? Math.round(lo + (hi - lo) * 0.15) : atrPts < 55 ? Math.round(lo + (hi - lo) * 0.55) : hi;
+    const pairGap = Math.max(25 * pt, 2 * brokerMin + p.spreadPrice);
+    const initStopDist = Math.max(stopPts * pt, brokerMin + p.spreadPrice);
+    const trailDist = Math.max(15 * pt, brokerMin * 0.5);
     const maxSpreadPrice = Math.min(0.35, Math.max(0.3, 0.25 * atr));
     return {
       pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
@@ -149,9 +150,9 @@ export function computeFlipDistances(p: {
   }
 
   // BTCUSD: tight scalp distances. A wide ATR was leaving the stop thousands of points away.
-  const pairGap = Math.max(3, Math.min(6, 0.08 * atr), brokerMin + p.spreadPrice);
-  const initStopDist = Math.max(4, Math.min(8, 0.1 * atr), brokerMin);
-  const trailDist = Math.max(2, Math.min(4, 0.04 * atr), brokerMin * 0.6);
+  const pairGap = Math.max(8, Math.min(20, 0.25 * atr), 2 * brokerMin + p.spreadPrice);
+  const initStopDist = Math.max(10, Math.min(25, 0.3 * atr), brokerMin + p.spreadPrice);
+  const trailDist = Math.max(5, Math.min(12, 0.12 * atr), brokerMin);
   const maxSpreadPrice = Math.min(25, Math.max(8, 0.28 * atr));
   return {
     pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
@@ -559,15 +560,36 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
       return { actions, status: "Cleared a lone SELL STOP. Waiting for a pair.", logText: "Cleared a lone SELL STOP. A pair needs both sides.", logKind: "info" };
     }
     if (pairClean) {
-      // Hold the pair fixed. Do not trail the pending stops outward when the market is coming hard.
-      // Moving them further away causes late entries after the move has already happened.
-      const buyPx = buyOrders[0]?.openPrice ?? 0;
-      const sellPx = sellOrders[0]?.openPrice ?? 0;
-      return { actions, status: `Armed · BUY STOP ${buyPx.toFixed(input.digits)} / SELL STOP ${sellPx.toFixed(input.digits)} · holding` };
+      // Stops follow price every tick. They do not freeze.
+      const lv = planInitialPairLevels(input.bid, input.ask, input.tickSize, input.digits, dist.minStopDist, dist.pairHalfGap, dist.initStopDist);
+      const canMove = now - s.lastPendModifyAt >= Math.min(dist.pendCooldownMs, 300);
+      if (canMove) {
+        let moved = false;
+        for (const o of buyOrders) {
+          if (Math.abs(o.openPrice - lv.buyStop) >= Math.min(dist.trailStep, input.tickSize * 2)) {
+            actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.buyStop, stopLoss: lv.buySl });
+            moved = true;
+          }
+        }
+        for (const o of sellOrders) {
+          if (Math.abs(o.openPrice - lv.sellStop) >= Math.min(dist.trailStep, input.tickSize * 2)) {
+            actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.sellStop, stopLoss: lv.sellSl });
+            moved = true;
+          }
+        }
+        if (moved) s.lastPendModifyAt = now;
+      }
+      return { actions, status: `Armed · BUY STOP ${lv.buyStop.toFixed(input.digits)} / SELL STOP ${lv.sellStop.toFixed(input.digits)} · following price` };
     }
     if (now < s.cooldownUntil || now - s.lastPairPlaceAt < dist.rearmDelayMs || now < s.placeBlockUntil) {
-      // Hold existing pair fixed during cooldown. Do not trail it outward.
-      return { actions, status: `Re-arm cooldown · holding pair · ${input.momentum.reason}` };
+      // Even in cooldown, trail the pair that is already out so it does not freeze.
+      const lv = planInitialPairLevels(input.bid, input.ask, input.tickSize, input.digits, dist.minStopDist, dist.pairHalfGap, dist.initStopDist);
+      if (now - s.lastPendModifyAt >= Math.min(dist.pendCooldownMs, 300)) {
+        for (const o of buyOrders) if (Math.abs(o.openPrice - lv.buyStop) >= Math.min(dist.trailStep, input.tickSize * 2)) actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.buyStop, stopLoss: lv.buySl });
+        for (const o of sellOrders) if (Math.abs(o.openPrice - lv.sellStop) >= Math.min(dist.trailStep, input.tickSize * 2)) actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.sellStop, stopLoss: lv.sellSl });
+        if (actions.length) s.lastPendModifyAt = now;
+      }
+      return { actions, status: `Re-arm cooldown · following price · ${input.momentum.reason}` };
     }
     // Partial pair (e.g. one side rejected or still in flight): top up missing side instead of churning the healthy side.
     const keepBuy = buyOrders.filter((o) => Math.abs(o.volume - input.lotSize) <= 1e-9 && o.openPrice > input.ask + dist.minStopDist * 0.8);
