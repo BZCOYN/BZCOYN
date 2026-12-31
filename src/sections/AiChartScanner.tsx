@@ -10,6 +10,7 @@ interface ScanResult {
   tp: string;
   strategies: string;
   note: string;
+  followUp?: string;
 }
 
 export default function AiChartScanner() {
@@ -73,11 +74,27 @@ export default function AiChartScanner() {
           <button type="button" onClick={() => inputRef.current?.click()} className="btn-ghost flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm">
             <Upload className="h-4 w-4" /> Choose images (max 10)
           </button>
+
           {previews.length > 0 && (
-            <div className="mt-3 grid grid-cols-5 gap-2">
-              {previews.map((src, i) => (
-                <img key={i} src={src} alt="" className="h-16 w-full rounded-lg object-cover border border-white/10" />
-              ))}
+            <div className={`relative mx-auto mt-6 flex h-64 w-64 items-center justify-center ${scanning ? "animate-spin" : ""}`} style={{ animationDuration: scanning ? "8s" : undefined }}>
+              {previews.map((src, i) => {
+                const angle = (i / previews.length) * 360;
+                const radius = 90;
+                const x = Math.cos((angle * Math.PI) / 180) * radius;
+                const y = Math.sin((angle * Math.PI) / 180) * radius;
+                return (
+                  <img
+                    key={i}
+                    src={src}
+                    alt=""
+                    className="absolute h-20 w-20 rounded-xl object-cover border-2 border-[#00F48E]/40 shadow-lg"
+                    style={{ transform: `translate(${x}px, ${y}px)` }}
+                  />
+                );
+              })}
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div className={`h-3 w-3 rounded-full ${scanning ? "bg-[#00F48E] animate-pulse" : "bg-white/20"}`} />
+              </div>
             </div>
           )}
         </div>
@@ -115,6 +132,7 @@ export default function AiChartScanner() {
           </div>
           <p className="mt-3 text-[11px] leading-relaxed text-[#8fb3a0]">{result.strategies}</p>
           {result.note && <p className="mt-1 text-[11px] text-[#8fb3a0]">{result.note}</p>}
+          {result.followUp && <p className="mt-2 text-[11px] font-medium text-[#7dffc2]">{result.followUp}</p>}
         </div>
       )}
     </div>
