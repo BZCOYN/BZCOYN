@@ -111,7 +111,7 @@ export function brokerMinStopDist(point: number, tickSize: number, stopsLevelPoi
  * ~0.30 flip distance from the brief) and scaled by ATR for BTCUSD. Every distance is also
  * bounded from below by broker stops level and current spread so orders are not rejected.
  */
-export const goldStopRange = { min: 25, max: 70 };
+export const goldStopRange = { min: 8, max: 30 };
 export function setGoldStopRange(min: number, max: number) { goldStopRange.min = min; goldStopRange.max = max; }
 export function computeFlipDistances(p: {
   base: "XAUUSD" | "BTCUSD"; mode: FlipMode; atr: number; point: number; tickSize: number;
@@ -128,9 +128,9 @@ export function computeFlipDistances(p: {
     const atrPts = atr / pt;
     const lo = goldStopRange.min, hi = goldStopRange.max;
     const stopPts = atrPts < 20 ? lo : atrPts < 35 ? Math.round(lo + (hi - lo) * 0.15) : atrPts < 55 ? Math.round(lo + (hi - lo) * 0.55) : hi;
-    const pairGap = Math.max(25 * pt, 2 * brokerMin + p.spreadPrice);
+    const pairGap = Math.max(10 * pt, 2 * brokerMin + p.spreadPrice);
     const initStopDist = Math.max(stopPts * pt, brokerMin + p.spreadPrice);
-    const trailDist = Math.max(15 * pt, brokerMin * 0.5);
+    const trailDist = Math.max(5 * pt, brokerMin * 0.5);
     const maxSpreadPrice = Math.min(0.35, Math.max(0.3, 0.25 * atr));
     return {
       pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
@@ -150,9 +150,9 @@ export function computeFlipDistances(p: {
   }
 
   // BTCUSD: tight scalp distances. A wide ATR was leaving the stop thousands of points away.
-  const pairGap = Math.max(8, Math.min(20, 0.25 * atr), 2 * brokerMin + p.spreadPrice);
-  const initStopDist = Math.max(10, Math.min(25, 0.3 * atr), brokerMin + p.spreadPrice);
-  const trailDist = Math.max(5, Math.min(12, 0.12 * atr), brokerMin);
+  const pairGap = Math.max(3, Math.min(8, 0.12 * atr), 2 * brokerMin + p.spreadPrice);
+  const initStopDist = Math.max(4, Math.min(12, 0.15 * atr), brokerMin + p.spreadPrice);
+  const trailDist = Math.max(2, Math.min(6, 0.06 * atr), brokerMin);
   const maxSpreadPrice = Math.min(25, Math.max(8, 0.28 * atr));
   return {
     pairGap, pairHalfGap: pairGap / 2, initStopDist, trailDist,
