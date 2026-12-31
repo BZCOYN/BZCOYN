@@ -33,11 +33,11 @@ import { ORDER_COMMENT, isBrokerSessionOpen } from "./config";
 import { logAudit, getKv } from "./store";
 
 const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
-let goldSl = { min: 8, max: 15, at: 0 };
+let goldSl = { min: 25, max: 70, at: 0 };
 async function goldStopPoints(): Promise<{ min: number; max: number }> {
   if (Date.now() - goldSl.at < 30_000) return goldSl;
   const v = await getKv<{ min: number; max: number }>("gold_sl_points").catch(() => null);
-  goldSl = { min: Math.min(v?.min ?? 8, 10), max: Math.min(v?.max ?? 15, 20), at: Date.now() };
+  goldSl = { min: v?.min ?? 25, max: v?.max ?? 70, at: Date.now() };
   return goldSl;
 }
 export const FLIP_ORDER_COMMENT = ORDER_COMMENT; // brand comment on the trade
