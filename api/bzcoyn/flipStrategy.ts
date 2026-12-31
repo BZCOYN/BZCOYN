@@ -548,20 +548,29 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
 
   if (mOk && aiOk) {
     s.disarmSince = null;
+    // A lone side is not a pair. Clear it so it cannot sit there alone.
+    if (buyOrders.length > 0 && sellOrders.length === 0 && recentSell === 0) {
+      for (const o of buyOrders) actions.push({ kind: "cancel_pending", orderId: o.id });
+      return { actions, status: "Cleared a lone BUY STOP. Waiting for a pair.", logText: "Cleared a lone BUY STOP. A pair needs both sides.", logKind: "info" };
+    }
+    if (sellOrders.length > 0 && buyOrders.length === 0 && recentBuy === 0) {
+      for (const o of sellOrders) actions.push({ kind: "cancel_pending", orderId: o.id });
+      return { actions, status: "Cleared a lone SELL STOP. Waiting for a pair.", logText: "Cleared a lone SELL STOP. A pair needs both sides.", logKind: "info" };
+    }
     if (pairClean) {
-      // Stops follow price. As the market moves, both the buy stop and the sell stop move with it.
+      // Stops follow price every tick. They do not freeze.
       const lv = planInitialPairLevels(input.bid, input.ask, input.tickSize, input.digits, dist.minStopDist, dist.pairHalfGap, dist.initStopDist);
-      const canMove = now - s.lastPendModifyAt >= dist.pendCooldownMs;
+      const canMove = now - s.lastPendModifyAt >= Math.min(dist.pendCooldownMs, 300);
       if (canMove) {
         let moved = false;
         for (const o of buyOrders) {
-          if (Math.abs(o.openPrice - lv.buyStop) >= dist.trailStep) {
+          if (Math.abs(o.openPrice - lv.buyStop) >= Math.min(dist.trailStep, input.tickSize * 2)) {
             actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.buyStop, stopLoss: lv.buySl });
             moved = true;
           }
         }
         for (const o of sellOrders) {
-          if (Math.abs(o.openPrice - lv.sellStop) >= dist.trailStep) {
+          if (Math.abs(o.openPrice - lv.sellStop) >= Math.min(dist.trailStep, input.tickSize * 2)) {
             actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.sellStop, stopLoss: lv.sellSl });
             moved = true;
           }
@@ -571,7 +580,14 @@ export function planFlipActions(input: FlipPlannerInput): FlipPlanResult {
       return { actions, status: `Armed · BUY STOP ${lv.buyStop.toFixed(input.digits)} / SELL STOP ${lv.sellStop.toFixed(input.digits)} · following price` };
     }
     if (now < s.cooldownUntil || now - s.lastPairPlaceAt < dist.rearmDelayMs || now < s.placeBlockUntil) {
-      return { actions, status: `Re-arm cooldown · ${input.momentum.reason}` };
+      // Even in cooldown, trail the pair that is already out so it does not freeze.
+      const lv = planInitialPairLevels(input.bid, input.ask, input.tickSize, input.digits, dist.minStopDist, dist.pairHalfGap, dist.initStopDist);
+      if (now - s.lastPendModifyAt >= Math.min(dist.pendCooldownMs, 300)) {
+        for (const o of buyOrders) if (Math.abs(o.openPrice - lv.buyStop) >= Math.min(dist.trailStep, input.tickSize * 2)) actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.buyStop, stopLoss: lv.buySl });
+        for (const o of sellOrders) if (Math.abs(o.openPrice - lv.sellStop) >= Math.min(dist.trailStep, input.tickSize * 2)) actions.push({ kind: "modify_pending", orderId: o.id, openPrice: lv.sellStop, stopLoss: lv.sellSl });
+        if (actions.length) s.lastPendModifyAt = now;
+      }
+      return { actions, status: `Re-arm cooldown · following price · ${input.momentum.reason}` };
     }
     // Partial pair (e.g. one side rejected or still in flight): top up missing side instead of churning the healthy side.
     const keepBuy = buyOrders.filter((o) => Math.abs(o.volume - input.lotSize) <= 1e-9 && o.openPrice > input.ask + dist.minStopDist * 0.8);
