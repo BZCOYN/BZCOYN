@@ -11,7 +11,7 @@
  */
 import crypto from "node:crypto";
 
-export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD"] as const;
+export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL40", "FXVOL60", "PAINX600", "GAINX600", "FLIPX", "SFXVOL40"] as const;
 export type TickwireBase = (typeof TICKWIRE_ALLOWED_BASES)[number];
 
 export interface TwConfig {
@@ -172,18 +172,33 @@ function isBrokerSuffix(rest: string): boolean {
 }
 
 /** Map an allowed base (XAUUSD) to the broker's exact name (XAUUSD.ecn on RoboForex, XAUUSD.m, XAUUSDm …). */
+function normSym(s: string): string {
+  return s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
 export function resolveBrokerSymbol(base: string, brokerSymbols: string[]): string | null {
   const b = base.toUpperCase();
   if (!(TICKWIRE_ALLOWED_BASES as readonly string[]).includes(b)) return null;
+  const nb = normSym(b);
+  const exact = brokerSymbols.find((s) => normSym(s) === nb);
+  if (exact) return exact;
   if (brokerSymbols.includes(b)) return b;
-  const cand = brokerSymbols.filter((s) => s.toUpperCase().startsWith(b) && isBrokerSuffix(s.slice(b.length)));
+  const cand = brokerSymbols.filter((s) => {
+    const u = s.toUpperCase();
+    const n = normSym(s);
+    return (u.startsWith(b) && isBrokerSuffix(u.slice(b.length))) || n.startsWith(nb);
+  });
   return cand.sort((x, y) => x.length - y.length || x.localeCompare(y))[0] || null;
 }
 
-/** The allowed base for a broker symbol name, or null if it is not XAUUSD/BTCUSD. */
+/** The allowed base for a broker symbol name, or null if it is not on the list. */
 export function baseOfBrokerSymbol(symbol: string): TickwireBase | null {
   const u = symbol.toUpperCase();
-  for (const b of TICKWIRE_ALLOWED_BASES) if (u === b || (u.startsWith(b) && isBrokerSuffix(u.slice(b.length)))) return b;
+  const n = normSym(symbol);
+  for (const b of TICKWIRE_ALLOWED_BASES) {
+    const nb = normSym(b);
+    if (u === b || (u.startsWith(b) && isBrokerSuffix(u.slice(b.length))) || n === nb || n.startsWith(nb)) return b;
+  }
   return null;
 }
 

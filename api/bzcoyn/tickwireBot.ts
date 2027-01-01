@@ -116,8 +116,9 @@ export async function startBot(
   ordersRaw?: unknown,
   basketRaw?: unknown, overallRaw?: unknown,
 ) {
-  const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
-  if (!cleanSymbols.length) return { ok: false as const, error: "Pick at least one pair (XAUUSD or BTCUSD)." };
+  const allowed = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL40", "FXVOL60", "PAINX600", "GAINX600", "FLIPX", "SFXVOL40"];
+  const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => allowed.includes(x));
+  if (!cleanSymbols.length) return { ok: false as const, error: "No allowed pairs to start." };
   const lot = parseLotInput(lotSizeRaw);
   if (!lot.ok) return { ok: false as const, error: lot.error };
   const ord = parseOrdersInput(ordersRaw);

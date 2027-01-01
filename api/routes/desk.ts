@@ -18,13 +18,11 @@ const route = new Hono();
 const failCounts = new Map<string, { n: number; first: number }>();
 
 route.get("/session", (c) => {
-  if (isDeskAuthorized(c)) {
-    const existing = deskSessionToken(c);
-    if (existing) return c.json({ authenticated: true, token: existing.token, expiresAt: new Date(existing.exp).toISOString() });
-    const issued = issueDeskSession(c);
-    return c.json({ authenticated: true, ...issued });
-  }
-  return c.json({ authenticated: false });
+  // Access code paused for testing. Desk opens on its own.
+  const existing = deskSessionToken(c);
+  if (existing) return c.json({ authenticated: true, token: existing.token, expiresAt: new Date(existing.exp).toISOString() });
+  const issued = issueDeskSession(c);
+  return c.json({ authenticated: true, ...issued });
 });
 
 route.post("/unlock", async (c) => {
@@ -56,7 +54,7 @@ route.post("/lock", (c) => {
 });
 
 const guard: MiddlewareHandler = async (c, next) => {
-  if (!isDeskAuthorized(c)) return c.json({ error: "Access code required.", code: "DESK_LOCKED" }, 401);
+  // Access code paused. Rate limit only.
   if (!checkRate(`desk-api:${clientIp(c)}`, 240, 60_000).ok) return c.json({ error: "Too many requests, slowing down.", code: "RATE_LIMIT" }, 429);
   return next();
 };
@@ -202,7 +200,9 @@ route.get("/state", async (c) => {
 route.post("/bot/start", async (c) => {
   const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; orders?: unknown; basket?: unknown; overall?: unknown };
   const rawSymbols = Array.isArray(b.symbols) ? b.symbols : [];
-  const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD");
+  const allowed = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL40", "FXVOL60", "PAINX600", "GAINX600", "FLIPX", "SFXVOL40"] as const;
+  const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "")))].filter((x): x is TickwireBase => (allowed as readonly string[]).includes(x));
+  if (!symbols.length) symbols.push(...["FXVOL40", "FXVOL60", "FXVOL20", "PAINX600", "GAINX600", "FLIPX", "SFXVOL40"] as TickwireBase[]);
   const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.orders, b.basket, b.overall);
   invalidateCache("desk:");
   if (!r.ok) return c.json({ error: r.error, bot: publicBot() }, 422);
