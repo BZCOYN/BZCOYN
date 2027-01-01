@@ -88,7 +88,7 @@ export default function CoinScene({ className = "" }: { className?: string }) {
       // Front official logo texture on circle
       const loader = new THREE.TextureLoader();
       const logoTex = await new Promise<InstanceType<typeof THREE.Texture>>((resolve) => {
-        loader.load("/brand/bzcoyn-logo-transparent.svg", (t) => resolve(t), undefined, () => resolve(logoCanvasFallback(THREE)));
+        loader.load("/brand/coyn-logo.png", (t) => resolve(t), undefined, () => resolve(logoCanvasFallback(THREE)));
       });
       logoTex.colorSpace = THREE.SRGBColorSpace;
       const faceMatFront = new THREE.MeshStandardMaterial({ map: logoTex, transparent: true, metalness: 0.25, roughness: 0.4 });
@@ -177,7 +177,7 @@ export default function CoinScene({ className = "" }: { className?: string }) {
         <div className="absolute inset-0 flex items-center justify-center" style={{ perspective: "1000px" }}>
           <div className="coin-3d relative h-[68%] aspect-square rounded-full shadow-[0_0_80px_rgba(30,123,255,0.4)]" style={{ transformStyle: "preserve-3d" }}>
             <div className="absolute inset-0 rounded-full bg-gradient-to-r from-[#0a4fb5] via-[#58a5ff] to-[#0a4fb5]" style={{ transform: "translateZ(0px)" }} />
-            <img src="/brand/bzcoyn-logo-transparent.svg" alt="" className="absolute inset-0 h-full w-full rounded-full" style={{ transform: "translateZ(7px)" }} />
+            <img src="/brand/coyn-logo.png" alt="" className="absolute inset-0 h-full w-full rounded-full" style={{ transform: "translateZ(7px)" }} />
             <div className="absolute inset-0 flex items-center justify-center rounded-full bg-[#0a101b] border-[10px] border-[#1E7BFF]" style={{ transform: "rotateY(180deg) translateZ(7px)" }}>
               <span className="font-display text-7xl font-bold text-[#1E7BFF]">Z</span>
             </div>

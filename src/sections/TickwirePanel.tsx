@@ -95,7 +95,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       <div className="mx-auto w-full max-w-[560px] px-3 pb-10 pt-4">
         <header className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <img src="/brand/coyn-logo.jpg" alt="COYN" className="h-10 w-10 rounded-full object-cover" />
+            <img src="/brand/coyn-logo.png" alt="COYN" className="h-10 w-10 rounded-full object-cover" />
             <div>
               <p className="text-sm font-semibold tracking-wide">COYN</p>
               <p className="text-[10px] uppercase tracking-[0.18em] text-white/45">{fresh ? (syncing ? "Updating" : "Live") : "Connecting"}</p>

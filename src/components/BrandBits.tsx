@@ -6,7 +6,7 @@ export function BrandLogo({ size = "md", showTag = false }: { size?: "sm" | "md"
   const px = size === "lg" ? "h-11 w-11" : size === "sm" ? "h-7 w-7" : "h-9 w-9";
   return (
     <div className="flex items-center gap-3">
-      <img src="/brand/bzcoyn-logo-transparent.svg" alt="BZCOYN logo" className={`${px} rounded-full object-contain`} />
+      <img src="/brand/coyn-logo.png" alt="BZCOYN logo" className={`${px} rounded-full object-contain`} />
       <div className="leading-none">
         <div className={`font-display font-bold tracking-[0.08em] ${size === "lg" ? "text-xl" : size === "sm" ? "text-sm" : "text-base"}`}>
           BZCOYN <span className="text-[#00F48E]">AI</span>
