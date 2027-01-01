@@ -1,5 +1,5 @@
 /**
- * Eagle Way scalping strategy (pure functions).
+ * Eagle Way scalping strategy (pure functions + live helper).
  *
  * Higher timeframe (H1) sets direction only (continuation).
  * M15 / M5 mark the zones where price has touched.
@@ -10,6 +10,8 @@
  * No HFT stop-flip. No mixed strategies.
  */
 import type { Candle } from "./indicators";
+import { tw, tickwireConfig, type TwCandle } from "./tickwire";
+import { cachedLoad } from "./cache";
 
 export type EagleSide = "buy" | "sell" | null;
 
@@ -53,7 +55,6 @@ export function higherTimeframeTrend(h1: Candle[]): EagleSide {
   }
   if (hh >= 3 && hl >= 2) return "buy";
   if (lh >= 3 && ll >= 2) return "sell";
-  // Fallback: close vs EMA-ish average of last 5
   const avg = recent.reduce((s, c) => s + c.close, 0) / recent.length;
   const last = recent[recent.length - 1].close;
   if (last > avg * 1.001) return "buy";
@@ -67,16 +68,13 @@ export function findZones(bars: Candle[], lookback = 30): EagleZone[] {
   const start = Math.max(2, bars.length - lookback);
   for (let i = start; i < bars.length - 2; i++) {
     const b = bars[i];
-    // Swing low (demand)
     if (b.low < bars[i - 1].low && b.low < bars[i + 1].low && b.low <= bars[i - 2].low) {
       zones.push({ side: "buy", price: b.low, strength: 1 });
     }
-    // Swing high (supply)
     if (b.high > bars[i - 1].high && b.high > bars[i + 1].high && b.high >= bars[i - 2].high) {
       zones.push({ side: "sell", price: b.high, strength: 1 });
     }
   }
-  // Merge nearby zones of the same side
   const merged: EagleZone[] = [];
   for (const z of zones) {
     const near = merged.find((m) => m.side === z.side && Math.abs(m.price - z.price) / z.price < 0.0015);
@@ -102,13 +100,20 @@ export interface EagleInput {
   stopsLevelPoints?: number | null;
 }
 
+function roundToTick(price: number, tickSize: number, digits: number, mode: "up" | "down" | "nearest" = "nearest"): number {
+  const ts = tickSize > 0 ? tickSize : Math.pow(10, -digits);
+  const q = price / ts;
+  const n = mode === "up" ? Math.ceil(q - 1e-7) : mode === "down" ? Math.floor(q + 1e-7) : Math.round(q);
+  return Number((n * ts).toFixed(digits));
+}
+
 /**
  * Eagle Way signal.
  * - Direction from H1.
  * - Zone from M15/M5 that price is approaching or touching.
- * - Limit order placed at the zone (BUY LIMIT below current for demand, SELL LIMIT above for supply).
+ * - Limit order at the zone (BUY LIMIT below current for demand, SELL LIMIT above for supply).
  * - Stop beyond the zone.
- * - Short scalp target (1.5R or next opposite swing).
+ * - Short scalp target (~1.5R).
  */
 export function eagleWaySignal(input: EagleInput): EagleSignal {
   const { h1, m15, m5, bid, ask, point, tickSize, digits, stopsLevelPoints } = input;
@@ -125,7 +130,6 @@ export function eagleWaySignal(input: EagleInput): EagleSignal {
     return { direction: trend, reason: `H1 ${trend} but no clear zone yet`, zone: null, limitPrice: null, stopLoss: null, takeProfit: null, atr: atrVal };
   }
 
-  // Prefer the zone closest to price that price is approaching or just touching
   let best: EagleZone | null = null;
   let bestDist = Infinity;
   for (const z of relevant) {
@@ -148,13 +152,11 @@ export function eagleWaySignal(input: EagleInput): EagleSignal {
   let takeProfit: number;
 
   if (trend === "buy") {
-    // BUY LIMIT at or slightly above the demand zone
     limitPrice = roundToTick(Math.min(best.price + buffer * 0.3, mid - minDist), tickSize, digits, "down");
     stopLoss = roundToTick(best.price - buffer, tickSize, digits, "down");
     const risk = limitPrice - stopLoss;
     takeProfit = roundToTick(limitPrice + risk * 1.5, tickSize, digits, "up");
   } else {
-    // SELL LIMIT at or slightly below the supply zone
     limitPrice = roundToTick(Math.max(best.price - buffer * 0.3, mid + minDist), tickSize, digits, "up");
     stopLoss = roundToTick(best.price + buffer, tickSize, digits, "up");
     const risk = stopLoss - limitPrice;
@@ -172,9 +174,34 @@ export function eagleWaySignal(input: EagleInput): EagleSignal {
   };
 }
 
-function roundToTick(price: number, tickSize: number, digits: number, mode: "up" | "down" | "nearest" = "nearest"): number {
-  const ts = tickSize > 0 ? tickSize : Math.pow(10, -digits);
-  const q = price / ts;
-  const n = mode === "up" ? Math.ceil(q - 1e-7) : mode === "down" ? Math.floor(q + 1e-7) : Math.round(q);
-  return Number((n * ts).toFixed(digits));
+function mapCandle(c: TwCandle): Candle {
+  return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, spread: c.spread ?? 0 };
+}
+
+async function loadTf(symbol: string, tf: "1h" | "15m" | "5m", count: number): Promise<Candle[]> {
+  const id = tickwireConfig().accountId;
+  return cachedLoad(
+    `tw:candles:${id}:${symbol}:${tf}`,
+    15_000,
+    () => tw.candles(id, symbol, tf, count, 6_000).then((rows) => rows.map(mapCandle).sort((a, b) => a.timeMs - b.timeMs)),
+    { timeoutMs: 7_000, staleForMs: 60_000 },
+  ).then((all) => all.filter((c) => Number.isFinite(c.timeMs)).slice(-count)).catch(() => [] as Candle[]);
+}
+
+/** Load H1 + M15 + M5 and return the Eagle Way signal for the live bot. */
+export async function computeEagleWayLive(
+  symbol: string,
+  bid: number,
+  ask: number,
+  point: number,
+  tickSize: number,
+  digits: number,
+  stopsLevelPoints?: number | null,
+): Promise<EagleSignal> {
+  const [h1, m15, m5] = await Promise.all([
+    loadTf(symbol, "1h", 30),
+    loadTf(symbol, "15m", 60),
+    loadTf(symbol, "5m", 80),
+  ]);
+  return eagleWaySignal({ h1, m15, m5, bid, ask, point, tickSize, digits, stopsLevelPoints });
 }
