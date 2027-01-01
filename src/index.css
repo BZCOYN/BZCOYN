@@ -4,20 +4,42 @@
 
 :root {
   --bg: #000000;
-  --blue: #3b82f6;
-  --red: #ef4444;
-  --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --green: #00F48E;
+  --green-dim: #00E676;
+  --red: #ff4d5e;
+  --font-sans: "IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 
 * { box-sizing: border-box; }
 html, body {
   background: #000;
-  color: #fff;
+  color: #f4f4f4;
   font-family: var(--font-sans);
   min-height: 100dvh;
   margin: 0;
+  letter-spacing: -0.01em;
 }
 button, input { font: inherit; }
 button { cursor: pointer; }
-.font-mono { font-family: var(--font-mono); }
+.font-mono, .font-mono-num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.font-display { font-family: var(--font-display); }
+
+@keyframes desk-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.desk-live-dot {
+  animation: desk-pulse 1.6s ease-in-out infinite;
+}
+@keyframes desk-flash-up {
+  0% { color: #00F48E; }
+  100% { color: inherit; }
+}
+@keyframes desk-flash-down {
+  0% { color: #ff4d5e; }
+  100% { color: inherit; }
+}
+.desk-flash-up { animation: desk-flash-up 0.7s ease-out; }
+.desk-flash-down { animation: desk-flash-down 0.7s ease-out; }

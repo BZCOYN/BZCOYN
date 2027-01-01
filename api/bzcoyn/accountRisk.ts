@@ -71,6 +71,21 @@ export function exposureAllows(opts: {
   return { ok: true };
 }
 
+export const DAILY_LOSS_REACHED = "Daily loss reached - set a new amount to continue";
+
+/** Dollar loss since the amount was set. 0 means off. Realized and floating are both inside equity. */
+export function dailyLossAmountAllows(opts: { baselineEquity: number; equity: number; amount: number }): { ok: true } | { ok: false; reason: string; lost: number } {
+  if (!(opts.amount > 0) || !(opts.baselineEquity > 0)) return { ok: true };
+  const lost = opts.baselineEquity - opts.equity;
+  if (lost >= opts.amount) return { ok: false, reason: DAILY_LOSS_REACHED, lost };
+  return { ok: true };
+}
+
+export function profitTargetReached(opts: { baselineProfit: number; profit: number; target: number }): boolean {
+  if (!(opts.target > 0) || !(opts.baselineProfit > 0) || !(opts.profit > 0)) return false;
+  return opts.profit - opts.baselineProfit >= opts.target;
+}
+
 export function dailyLossAllows(opts: { startEquity: number; equity: number; maxDailyLossPct: number }): { ok: true } | { ok: false; reason: string } {
   if (!(opts.maxDailyLossPct > 0) || !(opts.startEquity > 0)) return { ok: true };
   const drop = ((opts.startEquity - opts.equity) / opts.startEquity) * 100;

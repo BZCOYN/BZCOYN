@@ -14,7 +14,7 @@
  */
 import { atrSeries, ema, type Candle, type SetupCandidate } from "./indicators";
 import { getKv, setKv, logAudit } from "./store";
-import { tw, tickwireConfig, tickwireConfigured, tickwireAccountFingerprint, configDiagnostics, baseOfBrokerSymbol, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
+import { tw, tickwireConfig, tickwireConfigured, tickwireAccountFingerprint, configDiagnostics, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
 import { fiveSocketConfigured, fsBalance } from "./fivesocket";
 import {
   closeTickwirePosition, getMarketCached, getTodayDealsCached,
@@ -23,10 +23,10 @@ import {
 import { resetFlipBotRuntime, cancelAllBotPendingOrders } from "./flipBot";
 import { ORDER_COMMENT } from "./config";
 import { cachedLoad } from "./cache";
-import { runCoynTick, resetCoynRuntime, applyBreakEvenAll, closeCoynPositions, strategyForPosition, gradeForPosition } from "./coynEngine";
+import { runCoynTick, resetCoynRuntime, applyBreakEvenAll, strategyForPosition, gradeForPosition, publicPendingSignals, allowPendingSignal, denyPendingSignal } from "./coynEngine";
 import { DEFAULT_GRADE_ORDERS, parseGradeOrders, type GradeOrderMap } from "./setupGrade";
 import { DEFAULT_WATCH_PAIRS, SELECTABLE_PAIRS } from "./coynTrade";
-import { DEFAULT_ACCOUNT_RISK, parseOptionalLimit } from "./accountRisk";
+import { DAILY_LOSS_REACHED, DEFAULT_ACCOUNT_RISK, dailyLossAmountAllows, profitTargetReached } from "./accountRisk";
 import { STRATEGY_IDS, type StrategyId } from "./syntxStrategies";
 import { verifyTradingAccount } from "./tickwireTrading";
 
@@ -48,6 +48,8 @@ export const bot = {
   maxOpenLots: DEFAULT_ACCOUNT_RISK.maxOpenLots,
   maxMarginUsagePct: DEFAULT_ACCOUNT_RISK.maxMarginUsagePct,
   maxDailyLossPct: DEFAULT_ACCOUNT_RISK.maxDailyLossPct,
+  dailyLossAmount: 0,
+  lossBaselineEquity: 0,
   dayStartEquity: 0,
   dayKey: "",
   liveEnabled: false,
@@ -78,9 +80,11 @@ function addBotLog(e: Omit<BotLog, "at">) {
 function persist() {
   return setKv("tw_bot", {
     running: bot.running, symbols: bot.symbols, useAi: bot.useAi, mode: bot.mode,
-    startedAt: bot.startedAt, target: bot.target, lotSize: bot.lotSize, autoLot: bot.autoLot, orders: bot.orders, accountFp: bot.accountFp,
-    pairStrategies: bot.pairStrategies, maxOpenLots: bot.maxOpenLots, maxMarginUsagePct: bot.maxMarginUsagePct, liveEnabled: bot.liveEnabled,
+    startedAt: bot.startedAt, target: bot.target, targetBase: bot.targetBase, lotSize: bot.lotSize, autoLot: bot.autoLot, orders: bot.orders, accountFp: bot.accountFp,
+    pairStrategies: bot.pairStrategies, maxOpenLots: 0, maxMarginUsagePct: bot.maxMarginUsagePct, liveEnabled: bot.liveEnabled,
     multiOrder: bot.multiOrder, gradeOrders: bot.gradeOrders,
+    dailyLossAmount: bot.dailyLossAmount, lossBaselineEquity: bot.lossBaselineEquity,
+    dayKey: bot.dayKey, dayStartEquity: bot.dayStartEquity,
   });
 }
 
@@ -114,7 +118,76 @@ export function publicBot() {
     target: bot.target,
     targetHit: bot.targetHit,
     floatingProfit: Number(bot.floatingProfit.toFixed(2)),
+    dailyLossAmount: bot.dailyLossAmount,
+    pending: publicPendingSignals().map((p) => ({ base: p.base, side: p.side, grade: p.grade, label: p.label })),
   };
+}
+
+async function liveEquity(fallback: number): Promise<number> {
+  try {
+    const v = await verifyTradingAccount(bot.liveEnabled);
+    const equity = Number(v.info?.equity);
+    if (Number.isFinite(equity) && equity > 0) return equity;
+  } catch { /* use the desk figure only if the broker read fails */ }
+  return fallback > 0 ? fallback : 0;
+}
+
+function johannesburgDayKey(now = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+
+export async function updateDeskLimits(dailyLossAmount: number, profitTarget: number, equity: number) {
+  const loss = Number.isFinite(dailyLossAmount) && dailyLossAmount > 0 ? Number(dailyLossAmount.toFixed(2)) : 0;
+  const target = Number.isFinite(profitTarget) && profitTarget > 0 ? Number(profitTarget.toFixed(2)) : 0;
+  const equityNow = await liveEquity(equity);
+  if (loss !== bot.dailyLossAmount) {
+    bot.dailyLossAmount = loss;
+    bot.lossBaselineEquity = equityNow > 0 ? equityNow : bot.lossBaselineEquity;
+    if (bot.phase === DAILY_LOSS_REACHED) bot.phase = bot.running ? "Scanning" : "Idle";
+  } else if (loss > 0 && !(bot.lossBaselineEquity > 0) && equityNow > 0) {
+    bot.lossBaselineEquity = equityNow;
+  }
+  if (target !== bot.target) {
+    bot.target = target;
+    bot.targetHit = false;
+    bot.targetBase = equityNow > 0 ? equityNow : bot.baselineEquity || 0;
+    if (bot.phase.startsWith("Profit target reached")) bot.phase = bot.running ? "Scanning" : "Idle";
+  }
+  void persist();
+  return publicBot();
+}
+
+export async function allowDeskSignal(base: string) {
+  const equity = await liveEquity(0);
+  if ((bot.dailyLossAmount > 0 || bot.target > 0) && !(equity > 0)) {
+    const message = "Broker equity did not answer. Signal not opened.";
+    addBotLog({ kind: "skip", symbol: base, text: message });
+    return { ok: false, message };
+  }
+  const day = dailyLossAmountAllows({ baselineEquity: bot.lossBaselineEquity || bot.dayStartEquity, equity, amount: bot.dailyLossAmount });
+  if (!day.ok) {
+    addBotLog({ kind: "skip", symbol: base, text: day.reason });
+    return { ok: false, message: day.reason };
+  }
+  if (profitTargetReached({ baselineProfit: bot.targetBase, profit: equity, target: bot.target })) {
+    const message = "Profit target reached - set a new amount to continue";
+    addBotLog({ kind: "skip", symbol: base, text: message });
+    return { ok: false, message };
+  }
+  if (bot.emergencyStop || !bot.running) {
+    const message = "Robot is stopped. Start it before allowing a signal.";
+    addBotLog({ kind: "skip", symbol: base, text: message });
+    return { ok: false, message };
+  }
+  const r = await allowPendingSignal(base);
+  addBotLog({ kind: r.ok ? "trade" : "skip", symbol: base, text: r.message });
+  return r;
+}
+
+export function denyDeskSignal(base: string) {
+  const ok = denyPendingSignal(base);
+  if (ok) addBotLog({ kind: "skip", symbol: base, text: `Denied ${base}.` });
+  return { ok, bot: publicBot() };
 }
 
 function parseLotInput(raw: unknown): { ok: true; text: string; num: number } | { ok: false; error: string } {
@@ -160,9 +233,9 @@ export async function startBot(
   const ord = parseOrdersInput(ordersRaw);
   if (!ord.ok) return { ok: false as const, error: ord.error };
   bot.pairStrategies = parsePairStrategies(extra?.pairStrategies, cleanSymbols);
-  bot.maxOpenLots = parseOptionalLimit(extra?.maxOpenLots, 0);
+  bot.maxOpenLots = 0;
   bot.maxMarginUsagePct = 0;
-  bot.maxDailyLossPct = parseOptionalLimit((extra as { maxDailyLossPct?: unknown } | undefined)?.maxDailyLossPct, DEFAULT_ACCOUNT_RISK.maxDailyLossPct);
+  bot.maxDailyLossPct = 0;
   bot.liveEnabled = false;
   bot.multiOrder = false;
   bot.gradeOrders = parseGradeOrders(extra?.gradeOrders);
@@ -224,12 +297,16 @@ export async function startBot(
     (globalThis as { __bzArm?: () => void }).__bzArm?.();
     bot.running = true;
     bot.startedAt = bot.startedAt && wasRunning ? bot.startedAt : new Date().toISOString();
-    bot.target = Number.isFinite(Number(target)) && Number(target) > 0 ? Number(target) : 0;
+    if (Number.isFinite(Number(target)) && Number(target) > 0 && (bot.target !== Number(target) || !(bot.targetBase > 0))) {
+      bot.target = Number(target);
+      bot.targetBase = Number(v.info?.equity) || bot.baselineEquity || 0;
+    }
     bot.targetHit = false;
     bot.status = {};
+    if (!(bot.lossBaselineEquity > 0) && v.info?.equity) bot.lossBaselineEquity = Number(v.info.equity);
     addBotLog({
       kind: "info",
-      text: `${wasRunning ? "Robot settings updated" : "Robot started"}. Scanning ${cleanSymbols.join(", ")}. One pair at a time. ${bot.lotSize} lot${bot.autoLot ? " (auto)" : ""}.`,
+      text: `${wasRunning ? "Robot settings updated" : "Robot started"}. Scanning ${cleanSymbols.join(", ")} for CP Structure. ${bot.lotSize} lot${bot.autoLot ? " (auto)" : ""}.`,
     });
     void persist();
     void logAudit("admin", "tickwire_bot_start", `${cleanSymbols.join(",")} ${bot.mode} ${bot.lotSize}x${bot.orders}`);
@@ -260,7 +337,7 @@ export async function stopBot(reason = "Robot stopped. Pending BUY STOP/SELL STO
 export async function updateBotTarget(target: number) {
   bot.target = Number.isFinite(target) && target > 0 ? Number(target) : 0;
   bot.targetHit = false;
-  bot.targetBase = bot.floatingProfit;
+  bot.targetBase = bot.baselineEquity || 0;
   addBotLog({ kind: "info", text: bot.target > 0 ? `Target set to ${bot.target}. It counts from now.` : "Target cleared." });
   void persist();
   return publicBot();
@@ -579,7 +656,6 @@ export function shouldEarlyProfitClose(ageMs: number, netProfit: number, timeExi
 
 // ---- Flip tick loop and startup ----
 
-let targetStopping = false;
 
 export async function tick() {
   if (!bot.running || !tickwireConfigured()) return;
@@ -592,10 +668,13 @@ export async function tick() {
       addBotLog({ kind: "skip", text: `Account check: ${msg.slice(0, 140)}` });
       return;
     }
-    const today = new Date().toISOString().slice(0, 10);
+    const today = johannesburgDayKey();
     if (bot.dayKey !== today) {
       bot.dayKey = today;
       bot.dayStartEquity = Number(v.info.equity) || 0;
+      if (bot.dailyLossAmount > 0 && bot.dayStartEquity > 0) bot.lossBaselineEquity = bot.dayStartEquity;
+      if (bot.phase === DAILY_LOSS_REACHED) bot.phase = "Scanning";
+      void persist();
     }
     const accountKey = `${v.info.login}@${v.info.server}`;
     if (bot.accountKey !== accountKey) {
@@ -625,14 +704,19 @@ export async function tick() {
       risk: {
         maxOpenLots: bot.maxOpenLots,
         maxMarginUsagePct: 0,
-        maxPositions: bot.orders,
-        maxDailyLossPct: bot.maxDailyLossPct,
+        maxPositions: 8,
+        maxDailyLossPct: 0,
         liveEnabled: false,
         emergencyStop: bot.emergencyStop,
       },
       dayStartEquity: bot.dayStartEquity || Number(v.info.equity) || 0,
       equity: Number(v.info.equity) || 0,
       margin: Number(v.info.margin) || 0,
+      dailyLossAmount: bot.dailyLossAmount,
+      lossBaselineEquity: bot.lossBaselineEquity || bot.dayStartEquity || Number(v.info.equity) || 0,
+      profitTarget: bot.target,
+      profitBaseline: bot.targetBase || 0,
+      floatingProfit: bot.floatingProfit,
       isDemo: v.isDemo,
       onAutoLot: (lot) => { bot.autoLotLast = lot; },
       onStatus: (base, status) => {
@@ -644,18 +728,13 @@ export async function tick() {
       onLog: (e) => addBotLog(e),
     });
 
-    if (bot.target > 0 && !bot.targetHit && !targetStopping) {
-      const since = bot.floatingProfit - (bot.targetBase || 0);
-      if (since >= bot.target) {
-        targetStopping = true;
+    if (bot.target > 0 && !bot.targetHit) {
+      const since = (Number(v.info.equity) || 0) - (bot.targetBase || 0);
+      if (bot.targetBase > 0 && since >= bot.target) {
         bot.targetHit = true;
-        try {
-          const pos = await tw.positions(tickwireConfig().accountId, 5_000).catch(() => []);
-          await Promise.all(pos.filter((p) => baseOfBrokerSymbol(p.symbol) !== null).map((p, i) => closeTickwirePosition(String(p.id), `target-hit-${p.id}-${Math.floor(Date.now() / 60_000)}-${i}`).catch(() => null)));
-          await stopBot(`Target hit: +${since.toFixed(2)} reached (target ${bot.target}). Open trades closed and pending stops cancelled. Set a new target and press Start to trade again.`);
-        } finally {
-          targetStopping = false;
-        }
+        bot.phase = "Profit target reached - set a new amount to continue";
+        addBotLog({ kind: "info", text: "Profit target reached - set a new amount to continue" });
+        void persist();
       }
     }
   } catch (e) {
@@ -678,6 +757,15 @@ export function startTickwireBotLoop() {
     }
     if (v && typeof v === "object") {
       const sameAccount = v.accountFp === curFp;
+      if (sameAccount) {
+        bot.dailyLossAmount = typeof v.dailyLossAmount === "number" ? v.dailyLossAmount : 0;
+        bot.lossBaselineEquity = typeof v.lossBaselineEquity === "number" ? v.lossBaselineEquity : 0;
+        bot.dayKey = typeof v.dayKey === "string" ? v.dayKey : bot.dayKey;
+        bot.dayStartEquity = typeof v.dayStartEquity === "number" ? v.dayStartEquity : bot.dayStartEquity;
+        bot.target = typeof v.target === "number" ? v.target : bot.target;
+        bot.targetBase = typeof v.targetBase === "number" ? v.targetBase : 0;
+        bot.maxOpenLots = 0;
+      }
       if (v.running === true && sameAccount && !cfgDiag.errors.length) {
         bot.running = true;
         bot.symbols = Array.isArray(v.symbols) ? (v.symbols.filter((x): x is TickwireBase => (SELECTABLE_PAIRS as readonly string[]).includes(String(x))) as TickwireBase[]) : bot.symbols;
@@ -690,6 +778,12 @@ export function startTickwireBotLoop() {
         bot.orders = 1;
         bot.startedAt = typeof v.startedAt === "string" ? v.startedAt : new Date().toISOString();
         bot.target = typeof v.target === "number" ? v.target : 0;
+        bot.targetBase = typeof v.targetBase === "number" ? v.targetBase : 0;
+        bot.dailyLossAmount = typeof v.dailyLossAmount === "number" ? v.dailyLossAmount : 0;
+        bot.lossBaselineEquity = typeof v.lossBaselineEquity === "number" ? v.lossBaselineEquity : 0;
+        bot.dayKey = typeof v.dayKey === "string" ? v.dayKey : bot.dayKey;
+        bot.dayStartEquity = typeof v.dayStartEquity === "number" ? v.dayStartEquity : bot.dayStartEquity;
+        bot.maxOpenLots = 0;
         addBotLog({ kind: "info", text: "Resumed running robot after restart on the same account; reconciling with broker positions and orders." });
       } else {
         // Never resume a saved robot onto a different account (or legacy un-fingerprinted state).
@@ -722,15 +816,25 @@ function parsePairStrategies(raw: unknown, symbols: string[]): Record<string, St
   return out;
 }
 
-export async function emergencyShutdown(closeCoyn: boolean) {
+export async function emergencyShutdown() {
   bot.emergencyStop = true;
   bot.running = false;
   resetCoynRuntime();
-  let closed = 0;
-  if (closeCoyn) closed = await closeCoynPositions().catch(() => 0);
-  addBotLog({ kind: "info", text: closeCoyn ? `Emergency shutdown. New trades stopped. Closed ${closed} COYN position(s).` : "Emergency shutdown. New trades stopped. Open trades keep their stop loss." });
+  try {
+    await Promise.race([
+      cancelAllBotPendingOrders(),
+      new Promise((resolve) => setTimeout(resolve, 12_000)),
+    ]);
+  } catch { /* next start reconciles */ }
+  addBotLog({ kind: "info", text: "Emergency shutdown. Robot stopped. Pending signals cancelled. Open trades keep their stop loss. Use Close all to close trades." });
   void persist();
-  return { ok: true as const, closed, bot: publicBot() };
+  return { ok: true as const, closed: 0, bot: publicBot() };
+}
+
+export async function closeAllDeskPositions(): Promise<{ closed: number; failed: number }> {
+  const positions = await tw.positions(tickwireConfig().accountId, 6_000).catch(() => [] as TwPosition[]);
+  const results = await Promise.all(positions.map((p, i) => closeTickwirePosition(String(p.id), `close-all-${p.id}-${Date.now()}-${i}`).catch(() => null)));
+  return { closed: results.filter((r) => r?.ok).length, failed: results.filter((r) => !r?.ok).length };
 }
 
 export function positionStrategy(id: string): string | null {

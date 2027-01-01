@@ -28,6 +28,8 @@ export interface DeskBot {
   target: number;
   targetHit: boolean;
   floatingProfit: number;
+  dailyLossAmount?: number;
+  pending?: Array<{ base: string; side: "buy" | "sell"; grade: string; label: string }>;
 }
 
 export interface DeskMarket {
@@ -54,6 +56,23 @@ export interface DeskPosition {
   openedAt: string;
   strategy?: string | null;
   grade?: string | null;
+  comment?: string | null;
+}
+
+export type DeskTfName = "D" | "H4" | "H1" | "M30" | "M15" | "M5";
+export type DeskTfBias = "bull" | "bear";
+
+export interface DeskPairAnalysis {
+  pair: string;
+  label: string;
+  bid: string | null;
+  ask: string | null;
+  frames: Record<DeskTfName, DeskTfBias | null>;
+}
+
+export interface DeskAnalysis {
+  computedAt: string | null;
+  pairs: DeskPairAnalysis[];
 }
 
 export interface DeskSnapshot {
@@ -83,6 +102,7 @@ export interface DeskSnapshot {
     dealsAvailable: boolean;
   };
   market: DeskMarket[];
+  analysis?: DeskAnalysis;
   positions: DeskPosition[];
   bot: DeskBot;
 }

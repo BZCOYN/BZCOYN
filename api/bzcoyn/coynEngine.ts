@@ -13,7 +13,7 @@ import {
 } from "./syntxStrategies";
 import { pickBestSetup, type RankedSetup } from "./setupPick";
 import { gradeFromComment } from "./setupGrade";
-import { dailyLossAllows, exposureAllows, tradingAllowed, type AccountRiskSettings } from "./accountRisk";
+import { dailyLossAmountAllows, exposureAllows, profitTargetReached, tradingAllowed, type AccountRiskSettings } from "./accountRisk";
 import { h1Structure, structureAllows } from "./marketStructure";
 import { detectCoynStructure, reentryRejection } from "./coynStructure";
 import { coynStrategyMode } from "./strategyMode";
@@ -45,6 +45,11 @@ export interface CoynTickInput {
   dayStartEquity: number;
   equity: number;
   margin: number;
+  dailyLossAmount: number;
+  lossBaselineEquity: number;
+  profitTarget: number;
+  profitBaseline: number;
+  floatingProfit: number;
   isDemo: boolean | null;
   onLog: (e: CoynLog) => void;
   onStatus: (base: string, status: string) => void;
@@ -73,6 +78,33 @@ let liveSetup: {
   reentries: number;
 } | null = null;
 
+export interface PendingSignal {
+  base: string;
+  symbol: string;
+  side: "buy" | "sell";
+  grade: string;
+  lot: number;
+  stop: number;
+  target: number;
+  zoneLo: number;
+  zoneHi: number;
+  label: string;
+  reason: string;
+  createdAt: number;
+  idx: number;
+}
+
+const pendingByPair = new Map<string, PendingSignal>();
+const CONFIRM_MS = 15 * 60_000;
+
+export function publicPendingSignals(): PendingSignal[] {
+  return [...pendingByPair.values()];
+}
+
+export function denyPendingSignal(base: string): boolean {
+  return pendingByPair.delete(base);
+}
+
 function logOnce(onLog: (e: CoynLog) => void, text: string, symbol?: string) {
   const now = Date.now();
   if (text === lastSkipLog && now - lastSkipAt < 60_000) return;
@@ -97,6 +129,7 @@ export function resetCoynRuntime() {
   gradeByPos.clear();
   missingLogged.clear();
   liveSetup = null;
+  pendingByPair.clear();
 }
 
 function toBar(c: TwCandle): Bar {
@@ -325,12 +358,6 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     logOnce(input.onLog, gate.reason);
     return;
   }
-  const day = dailyLossAllows({ startEquity: input.dayStartEquity, equity: input.equity, maxDailyLossPct: input.risk.maxDailyLossPct });
-  if (!day.ok) {
-    logOnce(input.onLog, day.reason);
-    return;
-  }
-
   let positions: TwPosition[] = [];
   try {
     positions = await getPositionsCached(1_500);
@@ -354,33 +381,33 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   await syncManualStops(positions, input.onLog);
   await maybeAutoBreakEven(positions, input.onLog);
 
+  const day = dailyLossAmountAllows({ baselineEquity: input.lossBaselineEquity || input.dayStartEquity, equity: input.equity, amount: input.dailyLossAmount });
+  if (!day.ok) {
+    pendingByPair.clear();
+    input.onPhase?.(day.reason);
+    logOnce(input.onLog, day.reason);
+    return;
+  }
+  if (profitTargetReached({ baselineProfit: input.profitBaseline, profit: input.equity, target: input.profitTarget })) {
+    const msg = "Profit target reached - set a new amount to continue";
+    pendingByPair.clear();
+    input.onPhase?.(msg);
+    logOnce(input.onLog, msg);
+    return;
+  }
+
   const openCount = positions.length;
   const openLots = positions.reduce((s, p) => s + (Number(p.volume) || 0), 0);
   const openBases = [...new Set(positions.map((p) => baseOfBrokerSymbol(p.symbol) || p.symbol))];
-  if (openBases.length > 1) {
-    input.onPhase?.(`In trade on ${openBases.join(", ")}. Other pairs stay closed until this pair is flat.`);
-    for (const base of input.symbols) {
-      input.onStatus(base, openBases.includes(base) ? "In trade · one pair at a time" : "Scanning paused · another pair is open");
-    }
-    return;
+  if (liveSetup && openBases.includes(liveSetup.base) && liveSetup.reentries < 1) {
+    await tryReentry(liveSetup, positions, input);
   }
-  if (liveSetup && (openBases.length === 0 || openBases[0] === liveSetup.base) && liveSetup.reentries < 1) {
-    const opened = await tryReentry(liveSetup, positions, input);
-    if (opened || openBases.length > 0) {
-      input.onPhase?.(`In trade on ${liveSetup.base}. Watching for one re-entry on the same zone.`);
-      for (const base of input.symbols) {
-        input.onStatus(base, base === liveSetup.base ? "In trade · one re-entry allowed on the same zone" : "Scanning paused · another pair is open");
-      }
-      return;
-    }
-  } else if (openBases.length > 0) {
-    input.onPhase?.(`In trade on ${openBases.join(", ")}. Other pairs stay closed until this pair is flat.`);
-    for (const base of input.symbols) {
-      input.onStatus(base, openBases.includes(base) ? "In trade · one pair at a time" : "Scanning paused · another pair is open");
-    }
-    return;
+  await refreshPendingSignals(input);
+  if (openCount === 0 && pendingByPair.size > 0) {
+    const opened = await openBestPendingWhenFlat(input);
+    if (opened) return;
   }
-  input.onPhase?.("Scanning all four pairs for one high-probability setup.");
+  input.onPhase?.(openBases.length ? `In trade on ${openBases.join(", ")}. Scanning the other pairs.` : "Scanning all four pairs for a CP Structure setup.");
 
   type Candidate = RankedSetup & {
     symbol: string;
@@ -436,7 +463,8 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     const last = m5[m5.length - 1];
     const prevSeen = lastBarByPair.get(base);
     if (prevSeen === last.timeMs) {
-      input.onStatus(base, "Scanning · waiting for next M5 close");
+      const pending = pendingByPair.get(base);
+      input.onStatus(base, pending ? `Allow or Deny · ${pending.grade} ${pending.side.toUpperCase()}` : openBases.includes(base) ? "In trade" : "Scanning · waiting for next M5 close");
       continue;
     }
     scannedFresh = true;
@@ -446,13 +474,14 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     if (coynStrategyMode() === "structure") {
       const found = detectCoynStructure(m5, m15, h1, spread, PAIR_LABELS[base] || base, m30);
       if (!found) {
-        input.onStatus(base, "Scanning · no COYN Structure setup");
+        pendingByPair.delete(base);
+        input.onStatus(base, openBases.includes(base) ? "In trade" : "Scanning · no CP Structure setup");
         continue;
       }
       const gapKeyS = `${base}:coyn_structure`;
       const lastSigS = lastSignalBarByStrat.get(gapKeyS);
       if (lastSigS != null && found.idx - lastSigS < 6) {
-        input.onStatus(base, "COYN Structure too soon on this pair");
+        input.onStatus(base, "CP Structure too soon on this pair");
         continue;
       }
       const fillS = found.side === "buy" ? price.ask : price.bid;
@@ -470,10 +499,10 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       }
       const lotS = normalizeLot(requestedS, spS.minVolume, spS.volumeStep);
       if (input.autoLot) input.onAutoLot(lotS);
-      input.onStatus(base, `COYN Structure · ${found.side} · score ${found.score}`);
+      input.onStatus(base, `CP Structure · ${found.side} · ${found.grade}`);
       candidates.push({
         base, symbol, sig: { side: found.side, idx: found.idx, entry: found.entry, stop: stopS, target: targetS, reason: found.reason, strategy: "coyn_structure" },
-        fill: fillS, stop: stopS, target: targetS, lot: lotS, lastTime: last.timeMs, structureNote: found.reason, label: `COYN Structure ${found.grade}`,
+        fill: fillS, stop: stopS, target: targetS, lot: lotS, lastTime: last.timeMs, structureNote: found.reason, label: `CP Structure ${found.grade}`,
         side: found.side, strategy: "coyn_structure", msnr: false, agreeCount: found.score, rr: found.score, structureOk: true,
         zoneLo: found.zoneLo, zoneHi: found.zoneHi,
       });
@@ -554,13 +583,36 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   const best = structureMode
     ? [...candidates].sort((a, b) => b.agreeCount - a.agreeCount)[0] ?? null
     : pickBestSetup(candidates);
-  if (!best) {
-    input.onPhase?.(scannedFresh ? (structureMode ? "Scanning · no COYN Structure setup on this M5 close." : "Scanning · no high-probability setup on this M5 close.") : "Scanning · waiting for the next M5 close.");
-    if (scannedFresh) logOnce(input.onLog, structureMode ? "Scanning FX Vol 20, FX Vol 60, FlipX 4, FlipX 5 for COYN Structure. One pair at a time." : "Scanning FX Vol 20, FX Vol 60, FlipX 4, FlipX 5. No high-probability setup yet. One pair at a time.");
+  if (openBases.length > 0) {
+    for (const cand of candidates) {
+      if (openBases.includes(cand.base)) {
+        input.onStatus(cand.base, `In trade · ${cand.label}`);
+        continue;
+      }
+      const grade = cand.label.includes("A+") ? "A+" : cand.label.endsWith(" A") || cand.label.includes(" A ") ? "A" : cand.label.split(" ").pop() || "";
+      if (grade !== "A+" && grade !== "A") {
+        input.onStatus(cand.base, `${cand.label} ${cand.sig.side} · waiting, only A+ and A can be allowed while another pair is open`);
+        continue;
+      }
+      pendingByPair.set(cand.base, {
+        base: cand.base, symbol: cand.symbol, side: cand.sig.side, grade, lot: cand.lot,
+        stop: cand.stop, target: cand.target,
+        zoneLo: cand.zoneLo ?? Math.min(cand.fill, cand.stop), zoneHi: cand.zoneHi ?? Math.max(cand.fill, cand.stop),
+        label: cand.label, reason: cand.structureNote, createdAt: Date.now(), idx: cand.sig.idx,
+      });
+      input.onStatus(cand.base, `Allow or Deny · ${grade} ${cand.sig.side.toUpperCase()}`);
+    }
+    input.onPhase?.(`In trade on ${openBases.join(", ")}. A new A+ or A on another pair waits for Allow.`);
     return;
   }
 
-  input.onPhase?.(`Best setup: ${best.base} ${best.sig.side} · ${best.label}. Opening one order on this pair only.`);
+  if (!best) {
+    input.onPhase?.(scannedFresh ? (structureMode ? "Scanning · no CP Structure setup on this M5 close." : "Scanning · no high-probability setup on this M5 close.") : "Scanning · waiting for the next M5 close.");
+    if (scannedFresh) logOnce(input.onLog, structureMode ? "Scanning FX Vol 20, FX Vol 60, FlipX 4, FlipX 5 for CP Structure." : "Scanning FX Vol 20, FX Vol 60, FlipX 4, FlipX 5. No high-probability setup yet.");
+    return;
+  }
+
+  input.onPhase?.(`Best setup: ${best.base} ${best.sig.side} · ${best.label}. Opening one order.`);
   for (const other of candidates) {
     if (other.base !== best.base) input.onStatus(other.base, `Skipped · ${best.base} had the stronger setup`);
   }
@@ -568,7 +620,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   const room = exposureAllows({
     openLots, addLots: best.lot, maxOpenLots: input.risk.maxOpenLots,
     margin: input.margin, equity: input.equity, maxMarginUsagePct: input.risk.maxMarginUsagePct,
-    openCount, maxPositions: liveSetup && liveSetup.base === best.base ? 2 : 1,
+    openCount, maxPositions: Math.max(input.risk.maxPositions, 8),
   });
   if (!room.ok) {
     logOnce(input.onLog, room.reason, best.base);
@@ -578,7 +630,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   input.onLog({
     kind: "trade",
     symbol: best.base,
-    text: structureMode ? `${best.structureNote} Lot ${best.lot}. SL ${best.stop}. TP ${best.target}.` : `${best.sig.side === "buy" ? "Buy" : "Sell"} ${best.symbol} because ${best.label} is the strongest high-probability setup and ${best.structureNote}. One pair, one order, lot ${best.lot}, SL ${best.stop}, TP ${best.target}.`,
+      text: structureMode ? `${best.structureNote} Lot ${best.lot}. SL ${best.stop}. TP ${best.target}.` : `${best.sig.side === "buy" ? "Buy" : "Sell"} ${best.symbol} because ${best.label} is the strongest high-probability setup and ${best.structureNote}. Lot ${best.lot}, SL ${best.stop}, TP ${best.target}.`,
   });
 
   const spec = await getSpecCached(best.symbol).catch(() => null);
@@ -609,7 +661,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
         text: `Filled ${best.sig.side.toUpperCase()} ${chunk} ${best.symbol} @ ${sent.price ?? best.fill} SL ${best.stop} TP ${best.target} · ${best.label}`,
       });
       input.onStatus(best.base, `In trade · ${best.label} ${best.sig.side}`);
-      input.onPhase?.(`In trade on ${best.base}. Other pairs stay closed until this pair is flat.`);
+      input.onPhase?.(`In trade on ${best.base}. Other pairs keep scanning.`);
       if (structureMode) {
         liveSetup = {
           base: best.base, symbol: best.symbol, side: best.sig.side, lot: best.lot,
@@ -622,4 +674,75 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     }
     input.onLog({ kind: "error", symbol: best.base, text: `Order not filled: ${sent.message.slice(0, 140)}` });
   }
+}
+
+async function refreshPendingSignals(input: CoynTickInput) {
+  const now = Date.now();
+  for (const [base, pending] of [...pendingByPair.entries()]) {
+    if (now - pending.createdAt > CONFIRM_MS) {
+      pendingByPair.delete(base);
+      input.onStatus(base, "Signal expired");
+      continue;
+    }
+    try {
+      const px = await tw.price(tickwireConfig().accountId, pending.symbol, 4_000);
+      const price = pending.side === "buy" ? px.ask : px.bid;
+      if (!(price >= pending.zoneLo && price <= pending.zoneHi)) {
+        pendingByPair.delete(base);
+        input.onStatus(base, "Signal removed · price left the entry zone");
+      } else {
+        input.onStatus(base, `Allow or Deny · ${pending.grade} ${pending.side.toUpperCase()}`);
+      }
+    } catch {
+      input.onStatus(base, `Allow or Deny · ${pending.grade} ${pending.side.toUpperCase()}`);
+    }
+  }
+}
+
+async function openBestPendingWhenFlat(input: CoynTickInput): Promise<boolean> {
+  const waiting = [...pendingByPair.values()].sort((a, b) => (a.grade === "A+" ? 0 : 1) - (b.grade === "A+" ? 0 : 1));
+  const best = waiting[0];
+  if (!best) return false;
+  const result = await allowPendingSignal(best.base);
+  input.onLog({ kind: result.ok ? "trade" : "skip", symbol: best.base, text: result.message });
+  if (result.ok) {
+    for (const extra of waiting.slice(1)) pendingByPair.delete(extra.base);
+    input.onStatus(best.base, `In trade · ${best.label} ${best.side}`);
+    input.onPhase?.(`In trade on ${best.base}. Other pairs keep scanning.`);
+  }
+  return result.ok;
+}
+
+export async function allowPendingSignal(base: string): Promise<{ ok: boolean; message: string }> {
+  const pending = pendingByPair.get(base);
+  if (!pending) return { ok: false, message: "That signal is no longer waiting." };
+  if (Date.now() - pending.createdAt > CONFIRM_MS) {
+    pendingByPair.delete(base);
+    return { ok: false, message: "That signal expired." };
+  }
+  const px = await tw.price(tickwireConfig().accountId, pending.symbol, 4_000);
+  const fill = pending.side === "buy" ? px.ask : px.bid;
+  if (!(fill >= pending.zoneLo && fill <= pending.zoneHi)) {
+    pendingByPair.delete(base);
+    return { ok: false, message: "Price already left the entry zone. Signal skipped." };
+  }
+  const key = `coyn-allow-${pending.base}-${pending.idx}-${crypto.randomUUID().slice(0, 8)}`;
+  const sent = await sendMarket({
+    actionType: pending.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL",
+    symbol: pending.symbol,
+    volume: pending.lot,
+    stopLoss: pending.stop,
+    takeProfit: pending.target,
+    comment: "COYN POWER 1.0",
+    magic: COYN_MAGIC,
+    fillingModes: ["ORDER_FILLING_FOK"],
+  }, key);
+  if (!sent.ok) return { ok: false, message: sent.message || "Order was not filled." };
+  pendingByPair.delete(base);
+  lastSignalBarByStrat.set(`${pending.base}:coyn_structure`, pending.idx);
+  if (sent.positionId) {
+    initialRiskByPos.set(String(sent.positionId), Math.abs(fill - pending.stop));
+    strategyByPos.set(String(sent.positionId), pending.label);
+  }
+  return { ok: true, message: `Allowed ${pending.side.toUpperCase()} ${pending.base} at ${sent.price ?? fill}.` };
 }

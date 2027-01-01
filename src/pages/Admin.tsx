@@ -29,6 +29,51 @@ function GoldStopCard() {
   );
 }
 
+function AdminKeyEditor() {
+  const [password, setPassword] = React.useState("");
+  const [unlocked, setUnlocked] = React.useState(false);
+  const [note, setNote] = React.useState("");
+  const [meta, setMeta] = React.useState<{ tickwireApiKeyLast4?: string | null; tickwireTradingKeyLast4?: string | null; fiveSocketKeyLast4?: string | null; tickwireAccountId?: string } | null>(null);
+  const [form, setForm] = React.useState({ tickwireApiKey: "", tickwireTradingKey: "", tickwireAccountId: "", fiveSocketKey: "", fiveSocketAccountId: "" });
+  async function openEditor() {
+    setNote("");
+    try {
+      const r = await apiFetch<NonNullable<typeof meta>>("/api/desk/connection", { headers: { "x-admin-password": password } });
+      setMeta(r);
+      setUnlocked(true);
+    } catch (e) {
+      setUnlocked(false);
+      setNote(e instanceof Error ? e.message : "Key editor is off.");
+    }
+  }
+  if (!unlocked) {
+    return (
+      <div className="panel rounded-2xl p-4">
+        <p className="font-semibold">Broker keys</p>
+        <p className="mt-1 text-xs text-[#9aa4b2]">Keys normally come from Render environment variables. The manual editor stays off unless ADMIN_PASSWORD is set. Full keys are never shown again.</p>
+        <input type="password" className="input-dark mt-3 font-mono-num" placeholder="ADMIN_PASSWORD" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <button className="btn-ghost mt-2 rounded-xl px-3 py-2 text-xs" onClick={() => void openEditor()}>Open key editor</button>
+        {note && <p className="mt-2 text-xs text-red-200">{note}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="panel rounded-2xl p-4 text-xs text-[#9aa4b2]">
+      <p className="font-semibold text-white">Broker keys</p>
+      <p className="mt-1">Saved keys show only the last 4 characters.</p>
+      <label className="mt-2 block">Tickwire API key {meta?.tickwireApiKeyLast4 ? `· saved …${meta.tickwireApiKeyLast4}` : ""}<input type="password" className="input-dark mt-1 font-mono-num" value={form.tickwireApiKey} onChange={(e) => setForm((f) => ({ ...f, tickwireApiKey: e.target.value }))} /></label>
+      <label className="mt-2 block">Tickwire trading key {meta?.tickwireTradingKeyLast4 ? `· saved …${meta.tickwireTradingKeyLast4}` : ""}<input type="password" className="input-dark mt-1 font-mono-num" value={form.tickwireTradingKey} onChange={(e) => setForm((f) => ({ ...f, tickwireTradingKey: e.target.value }))} /></label>
+      <label className="mt-2 block">Tickwire account ID<input className="input-dark mt-1 font-mono-num" value={form.tickwireAccountId} onChange={(e) => setForm((f) => ({ ...f, tickwireAccountId: e.target.value }))} /></label>
+      <label className="mt-2 block">FiveSocket key {meta?.fiveSocketKeyLast4 ? `· saved …${meta.fiveSocketKeyLast4}` : ""}<input type="password" className="input-dark mt-1 font-mono-num" value={form.fiveSocketKey} onChange={(e) => setForm((f) => ({ ...f, fiveSocketKey: e.target.value }))} /></label>
+      <div className="mt-3 flex gap-2">
+        <button className="btn-ghost rounded-xl px-3 py-2" onClick={() => { void apiFetch<{ message: string }>("/api/desk/connection", { method: "POST", body: JSON.stringify({ ...form, adminPassword: password }) }).then((r) => setNote(r.message)).catch((e) => setNote(e instanceof Error ? e.message : "Save failed")); }}>Save</button>
+        <button className="btn-ghost rounded-xl px-3 py-2" onClick={() => { void apiFetch<{ message: string }>("/api/desk/connection/test", { method: "POST", body: JSON.stringify({ ...form, adminPassword: password }) }).then((r) => setNote(r.message)).catch((e) => setNote(e instanceof Error ? e.message : "Test failed")); }}>Test</button>
+      </div>
+      {note && <p className="mt-2 text-white/80">{note}</p>}
+    </div>
+  );
+}
+
 function CoynStrategyCard() {
   const [mode, setMode] = React.useState("structure");
   const [note, setNote] = React.useState("");
@@ -36,9 +81,9 @@ function CoynStrategyCard() {
   return (
     <div className="panel mt-4 rounded-2xl p-4">
       <p className="font-semibold">Robot strategy</p>
-      <p className="mt-1 text-xs text-[#9aa4b2]">Default is COYN Structure. The five older tools stay in the code and can be switched back here. This switch is not on the main board.</p>
+      <p className="mt-1 text-xs text-[#9aa4b2]">Default is CP Structure. The five older tools stay in the code and can be switched back here. This switch is not on the main board.</p>
       <div className="mt-3 flex gap-2">
-        <button className="btn-ghost rounded-xl px-3 py-2 text-xs" onClick={async () => { const r = await apiFetch<{ mode: string }>("/api/admin/coyn-strategy", { method: "POST", body: JSON.stringify({ mode: "structure" }) }); setMode(r.mode); setNote("COYN Structure is on."); }}>Use COYN Structure</button>
+        <button className="btn-ghost rounded-xl px-3 py-2 text-xs" onClick={async () => { const r = await apiFetch<{ mode: string }>("/api/admin/coyn-strategy", { method: "POST", body: JSON.stringify({ mode: "structure" }) }); setMode(r.mode); setNote("CP Structure is on."); }}>Use CP Structure</button>
         <button className="btn-ghost rounded-xl px-3 py-2 text-xs" onClick={async () => { const r = await apiFetch<{ mode: string }>("/api/admin/coyn-strategy", { method: "POST", body: JSON.stringify({ mode: "five-tool" }) }); setMode(r.mode); setNote("Five-tool mode is on."); }}>Use five tools</button>
       </div>
       <p className="mt-2 text-xs text-[#9ec8ff]">Current: {mode}{note ? ` · ${note}` : ""}</p>
@@ -107,7 +152,7 @@ export default function Admin() {
         <div className="panel mt-4 rounded-2xl p-4"><p className="text-[10px] uppercase tracking-[0.16em] text-[#6fb1ff]">Desk mode</p><p className="font-display mt-1 text-base font-semibold">HFT</p><p className="mt-1 text-xs leading-relaxed text-[#9aa4b2]">The main desk is locked to HFT. Scalping stays here if you ever need it. Clients do not see this switch.</p></div>
 {tab === "trading" && <><GoldStopCard /><SessionReport /><CoynStrategyCard /></>}
       {tab === "trading" && <div className="mt-4 space-y-5"><TargetRiskPanel overview={ov} reload={reload} setMsg={setMsg} /><div className="panel rounded-3xl p-5"><p className="font-semibold">Live trading switch: {ov.settings.liveTradingEnabled ? "ON" : "OFF (default)"}</p><p className="mt-1 text-xs text-[#9aa4b2]">Unknown account environment is treated as live. Demo verification still obeys all risk gates.</p><div className="mt-3 flex flex-wrap gap-2"><input className="input-dark max-w-xs font-mono-num" placeholder="Type ENABLE LIVE TRADING" value={liveConfirm} onChange={(e) => setLiveConfirm(e.target.value)} /><button onClick={async () => { await apiFetch("/api/admin/settings", { method: "POST", body: JSON.stringify({ liveTradingEnabled: !ov.settings.liveTradingEnabled, confirmText: liveConfirm }) }); setLiveConfirm(""); await reload(); }} className="btn-ghost rounded-xl px-4 text-xs">{ov.settings.liveTradingEnabled ? "Turn live OFF" : "Confirm & turn live ON"}</button></div></div></div>}
-      {tab === "connections" && <div className="mt-4 grid gap-3 sm:grid-cols-2">{connTargets.map((t) => <div key={t} className="panel rounded-2xl p-4"><div className="flex items-center justify-between"><span className="font-mono-num text-xs uppercase">{t}</span><button onClick={async () => { const r = await apiFetch<{ message: string; ok: boolean }>("/api/admin/connections/test", { method: "POST", body: JSON.stringify({ target: t }) }); setResults((x) => ({ ...x, [t]: r.message })); }} className="btn-ghost rounded-xl px-3 py-2 text-xs">Test</button></div>{results[t] && <p className="mt-2 text-xs text-[#9ec8ff]">{results[t]}</p>}</div>)}</div>}
+      {tab === "connections" && <div className="mt-4 space-y-4"><div className="grid gap-3 sm:grid-cols-2">{connTargets.map((t) => <div key={t} className="panel rounded-2xl p-4"><div className="flex items-center justify-between"><span className="font-mono-num text-xs uppercase">{t}</span><button onClick={async () => { const r = await apiFetch<{ message: string; ok: boolean }>("/api/admin/connections/test", { method: "POST", body: JSON.stringify({ target: t }) }); setResults((x) => ({ ...x, [t]: r.message })); }} className="btn-ghost rounded-xl px-3 py-2 text-xs">Test</button></div>{results[t] && <p className="mt-2 text-xs text-[#9ec8ff]">{results[t]}</p>}</div>)}</div><AdminKeyEditor /></div>}
       {tab === "members" && <div className="panel mt-4 rounded-3xl p-6"><p className="font-display text-lg font-semibold">Members</p><p className="mt-2 text-sm text-[#9aa4b2]">Coming soon. Sign-up stays off until the robot itself is solid. Only you can use it for now.</p></div>}
       {tab === "audit" && <div className="panel mt-4 rounded-2xl p-4 text-xs">{ov.audit.map((a) => <p key={a.id} className="border-b border-white/5 py-2 font-mono-num"><span className="text-[#6fb1ff]">{a.action}</span> · {a.detail}</p>)}</div>}
     </div></div>

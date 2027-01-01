@@ -38,8 +38,7 @@ export default function UserApp() {
 
     const schedule = (delay?: number) => {
       window.clearTimeout(timer);
-      const running = snapshotRef.current?.bot.running;
-      timer = window.setTimeout(run, delay ?? (running ? 1_500 : 4_000));
+      timer = window.setTimeout(run, delay ?? 1_500);
     };
 
     const run = async () => {
