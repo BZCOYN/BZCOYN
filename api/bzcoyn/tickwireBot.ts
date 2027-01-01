@@ -47,6 +47,9 @@ export const bot = {
   pairStrategies: {} as Record<string, StrategyId[]>,
   maxOpenLots: DEFAULT_ACCOUNT_RISK.maxOpenLots,
   maxMarginUsagePct: DEFAULT_ACCOUNT_RISK.maxMarginUsagePct,
+  maxDailyLossPct: DEFAULT_ACCOUNT_RISK.maxDailyLossPct,
+  dayStartEquity: 0,
+  dayKey: "",
   liveEnabled: false,
   emergencyStop: false,
   multiOrder: true,
@@ -143,7 +146,7 @@ export async function startBot(
   autoLotRaw?: unknown,
   ordersRaw?: unknown,
   basketRaw?: unknown, overallRaw?: unknown,
-  extra?: { pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; liveEnabled?: unknown; multiOrder?: unknown; gradeOrders?: unknown },
+  extra?: { pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; maxDailyLossPct?: unknown; liveEnabled?: unknown; multiOrder?: unknown; gradeOrders?: unknown },
 ) {
   const allowed = [...SELECTABLE_PAIRS];
   const cleanSymbols = [...new Set(symbols.map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "")))].filter((x): x is TickwireBase => (allowed as readonly string[]).includes(x));
@@ -155,10 +158,11 @@ export async function startBot(
   const ord = parseOrdersInput(ordersRaw);
   if (!ord.ok) return { ok: false as const, error: ord.error };
   bot.pairStrategies = parsePairStrategies(extra?.pairStrategies, cleanSymbols);
-  bot.maxOpenLots = 0;
+  bot.maxOpenLots = parseOptionalLimit(extra?.maxOpenLots, 0);
   bot.maxMarginUsagePct = 0;
-  bot.liveEnabled = extra?.liveEnabled === true;
-  bot.multiOrder = extra?.multiOrder !== false;
+  bot.maxDailyLossPct = parseOptionalLimit((extra as { maxDailyLossPct?: unknown } | undefined)?.maxDailyLossPct, DEFAULT_ACCOUNT_RISK.maxDailyLossPct);
+  bot.liveEnabled = false;
+  bot.multiOrder = false;
   bot.gradeOrders = parseGradeOrders(extra?.gradeOrders);
   bot.emergencyStop = false;
 
@@ -586,6 +590,11 @@ export async function tick() {
       addBotLog({ kind: "skip", text: `Account check: ${msg.slice(0, 140)}` });
       return;
     }
+    const today = new Date().toISOString().slice(0, 10);
+    if (bot.dayKey !== today) {
+      bot.dayKey = today;
+      bot.dayStartEquity = Number(v.info.equity) || 0;
+    }
     const accountKey = `${v.info.login}@${v.info.server}`;
     if (bot.accountKey !== accountKey) {
       if (bot.accountKey) {
@@ -610,15 +619,16 @@ export async function tick() {
       baselineBalance: bot.baselineEquity || Number(v.info.balance) || 0,
       lastAutoLot: bot.autoLotLast,
       pairStrategies: bot.pairStrategies,
-      multiOrder: bot.multiOrder,
-      gradeOrders: bot.gradeOrders,
+      multiOrder: false,
       risk: {
         maxOpenLots: bot.maxOpenLots,
-        maxMarginUsagePct: bot.maxMarginUsagePct,
+        maxMarginUsagePct: 0,
         maxPositions: bot.orders,
-        liveEnabled: bot.liveEnabled,
+        maxDailyLossPct: bot.maxDailyLossPct,
+        liveEnabled: false,
         emergencyStop: bot.emergencyStop,
       },
+      dayStartEquity: bot.dayStartEquity || Number(v.info.equity) || 0,
       equity: Number(v.info.equity) || 0,
       margin: Number(v.info.margin) || 0,
       isDemo: v.isDemo,

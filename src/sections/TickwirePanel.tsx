@@ -3,7 +3,7 @@ import { Play, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskSnapshot } from "@/lib/deskTypes";
 
-export const DEFAULT_PAIRS = ["FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1"] as const;
+export const DEFAULT_PAIRS = ["FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5"] as const;
 
 export interface TickwirePanelProps {
   snapshot: DeskSnapshot | null;
@@ -30,10 +30,9 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [lot, setLot] = useState("0.01");
   const [autoLot, setAutoLot] = useState(false);
   const [orders, setOrders] = useState("4");
-  const [liveEnabled, setLiveEnabled] = useState(false);
   const [closeOnEstop, setCloseOnEstop] = useState(false);
-  const [multiOrder, setMultiOrder] = useState(true);
-  const [gradeOrders, setGradeOrders] = useState({ "A+": "4", A: "3" });
+  const [dailyLoss, setDailyLoss] = useState("5");
+  const [maxLots, setMaxLots] = useState("0");
   const [logsOpen, setLogsOpen] = useState(true);
   const [beNote, setBeNote] = useState<string | null>(null);
   const figures = snapshot?.figures ?? null;
@@ -58,7 +57,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         const symbols = [...DEFAULT_PAIRS];
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: Number(orders) || 4, basket: 0, overall: 0, maxOpenLots: 0, maxMarginUsagePct: 0, liveEnabled, multiOrder, gradeOrders: { "A+": Number(gradeOrders["A+"]) || 4, A: Number(gradeOrders.A) || 3 } }),
+          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: Number(orders) || 4, basket: 0, overall: 0, maxOpenLots: Number(maxLots) || 0, maxMarginUsagePct: 0, maxDailyLossPct: Number(dailyLoss) || 0, liveEnabled: false, multiOrder: false }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -155,7 +154,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold">Start</p>
-              <p className="mt-0.5 text-[11px] text-white/45">Robot trades A+ and A setups.</p>
+              <p className="mt-0.5 text-[11px] text-white/45">One order per setup. H1 structure first.</p>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-white/50">
               <label>
@@ -180,22 +179,17 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </label>
             <span className="text-white/35">max open at once</span>
           </div>
+          <p className="mt-3 text-[11px] text-white/45">{snapshot?.broker?.isDemo === false ? "Live account — robot orders stay off" : "Demo account · live trading stays off"}</p>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
-            <button type="button" disabled={live} onClick={() => setLiveEnabled((v) => !v)} className={`rounded-lg border px-2 py-1.5 ${liveEnabled ? "border-red-500 text-red-400" : "border-white/15 text-white/50"}`}>
-              {liveEnabled ? "Live trading ON" : "Live trading OFF"}
-            </button>
-            <span>{snapshot?.broker?.isDemo === false ? "Live account" : "Demo account"}</span>
-          </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
-            <button type="button" disabled={live} onClick={() => setMultiOrder((v) => !v)} className={`rounded-lg border px-2 py-1.5 ${multiOrder ? "border-blue-500 text-blue-400" : "border-white/15 text-white/50"}`}>
-              {multiOrder ? "Multi-order ON" : "Multi-order OFF"}
-            </button>
-            {(["A+", "A"] as const).map((g) => (
-              <label key={g}>
-                {g}
-                <input value={gradeOrders[g]} onChange={(e) => setGradeOrders((cur) => ({ ...cur, [g]: e.target.value.replace(/[^0-9]/g, "") }))} disabled={live} className="ml-1 w-10 rounded-lg border border-white/15 bg-black px-1 py-1 font-mono text-white" />
-              </label>
-            ))}
+            <label>
+              Daily loss %
+              <input value={dailyLoss} onChange={(e) => setDailyLoss(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-14 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+            </label>
+            <label>
+              Max open lots
+              <input value={maxLots} onChange={(e) => setMaxLots(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-14 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+            </label>
+            <span className="text-white/35">0 = off</span>
           </div>
           <button type="button" onClick={() => void toggle()} disabled={busy} className={`mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${live ? "bg-red-600 text-white" : "bg-blue-600 text-white"} disabled:opacity-50`}>
             {busy ? "Working…" : live ? <><Square className="h-4 w-4" /> Stop</> : <><Play className="h-4 w-4" /> Start</>}
@@ -219,7 +213,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <h2 className="text-sm font-semibold">Live trades</h2>
             <span className="text-[11px] text-white/40">{positions.length}</span>
           </div>
-          <div className="mt-2 space-y-2">
+          <div className="mt-2 max-h-80 space-y-2 overflow-y-auto pr-1">
             {positions.length === 0 && <p className="rounded-2xl border border-white/10 bg-[#0b0b0b] px-3 py-4 text-xs text-white/40">No open trades.</p>}
             {positions.map((p) => (
               <div key={p.id} className="flex items-center justify-between rounded-2xl border border-white/10 bg-[#0b0b0b] px-3 py-3">

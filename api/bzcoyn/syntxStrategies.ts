@@ -435,6 +435,28 @@ export const STRATEGY_TIEBREAK: StrategyId[] = [
  * If several enabled strategies fire, take the strongest reward:risk.
  * Equal R:R uses STRATEGY_TIEBREAK order.
  */
+/** MSNR first when it fires. Otherwise the other enabled tools, best reward:risk. Liquidity Sweep stays off unless explicitly enabled. */
+export function pickStructuredSignal(ctx: StrategyContext, enabled: readonly StrategyId[]): SSignal | null {
+  if (ctx.n < 60) return null;
+  const last = ctx.n - 1;
+  if (enabled.includes("alchemist_msnr")) {
+    const msnr = generateStrategy("alchemist_msnr", ctx, { live: true }).filter((s) => s.idx === last);
+    if (msnr.length) return msnr[msnr.length - 1];
+  }
+  const rest = enabled.filter((id) => id !== "alchemist_msnr" && id !== "liquidity_sweep_trap");
+  const ordered: StrategyId[] = ["trendline_break_pocket", "failure_wave_scalp", "crt_candle_range"];
+  const hits: SSignal[] = [];
+  for (const name of ordered) {
+    if (!(rest as readonly string[]).includes(name)) continue;
+    const found = generateStrategy(name, ctx, { live: true }).filter((s) => s.idx === last);
+    if (found.length) hits.push(found[found.length - 1]);
+  }
+  if (!hits.length) return null;
+  hits.sort((a, b) => rewardRisk(b) - rewardRisk(a));
+  const trend = hits.find((h) => h.strategy === "trendline_break_pocket");
+  return trend && rewardRisk(trend) >= rewardRisk(hits[0]) - 1e-12 ? trend : hits[0];
+}
+
 export function pickLiveSignal(ctx: StrategyContext, enabled: readonly StrategyId[] = STRATEGY_IDS): SSignal | null {
   if (ctx.n < 60) return null;
   const last = ctx.n - 1;

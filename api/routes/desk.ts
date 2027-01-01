@@ -247,12 +247,12 @@ route.get("/state", async (c) => {
 });
 
 route.post("/bot/start", async (c) => {
-  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; autoLot?: unknown; orders?: unknown; basket?: unknown; overall?: unknown; pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; liveEnabled?: unknown; multiOrder?: unknown; gradeOrders?: unknown };
+  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; autoLot?: unknown; orders?: unknown; basket?: unknown; overall?: unknown; pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; maxDailyLossPct?: unknown; liveEnabled?: unknown; multiOrder?: unknown; gradeOrders?: unknown };
   const rawSymbols = Array.isArray(b.symbols) ? b.symbols : [];
-  const allowed = ["FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX1", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
+  const allowed = ["FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5"] as const;
   const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "")))].filter((x): x is TickwireBase => (allowed as readonly string[]).includes(x));
-  if (!symbols.length) symbols.push(...["FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1"] as TickwireBase[]);
-  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.autoLot === true, b.orders, b.basket, b.overall, { pairStrategies: b.pairStrategies, maxOpenLots: b.maxOpenLots, maxMarginUsagePct: b.maxMarginUsagePct, liveEnabled: b.liveEnabled === true, multiOrder: b.multiOrder !== false, gradeOrders: b.gradeOrders });
+  if (!symbols.length) symbols.push(...["FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5"] as TickwireBase[]);
+  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.autoLot === true, b.orders, b.basket, b.overall, { pairStrategies: b.pairStrategies, maxOpenLots: b.maxOpenLots, maxMarginUsagePct: 0, maxDailyLossPct: b.maxDailyLossPct, liveEnabled: false, multiOrder: false, gradeOrders: b.gradeOrders });
   invalidateCache("desk:");
   if (!r.ok) return c.json({ error: r.error, bot: publicBot() }, 422);
   return c.json(publicBot());
