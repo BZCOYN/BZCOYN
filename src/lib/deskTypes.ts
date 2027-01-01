@@ -17,6 +17,8 @@ export interface DeskBot {
   maxMarginUsagePct?: number;
   liveEnabled?: boolean;
   emergencyStop?: boolean;
+  multiOrder?: boolean;
+  gradeOrders?: { "A+": number; A: number; B: number; C: number };
   grokReady?: boolean;
   startedAt: string | null;
   lastTickAt: string | null;
@@ -50,6 +52,7 @@ export interface DeskPosition {
   takeProfit: number | null;
   openedAt: string;
   strategy?: string | null;
+  grade?: string | null;
 }
 
 export interface DeskSnapshot {

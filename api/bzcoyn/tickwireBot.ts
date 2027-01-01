@@ -23,7 +23,8 @@ import {
 import { resetFlipBotRuntime, cancelAllBotPendingOrders } from "./flipBot";
 import { ORDER_COMMENT } from "./config";
 import { cachedLoad } from "./cache";
-import { runCoynTick, resetCoynRuntime, applyBreakEvenAll, closeCoynPositions, strategyForPosition } from "./coynEngine";
+import { runCoynTick, resetCoynRuntime, applyBreakEvenAll, closeCoynPositions, strategyForPosition, gradeForPosition } from "./coynEngine";
+import { DEFAULT_GRADE_ORDERS, parseGradeOrders, type GradeOrderMap } from "./setupGrade";
 import { DEFAULT_WATCH_PAIRS, SELECTABLE_PAIRS } from "./coynTrade";
 import { DEFAULT_ACCOUNT_RISK, parseOptionalLimit } from "./accountRisk";
 import { STRATEGY_IDS, type StrategyId } from "./syntxStrategies";
@@ -48,6 +49,8 @@ export const bot = {
   maxMarginUsagePct: DEFAULT_ACCOUNT_RISK.maxMarginUsagePct,
   liveEnabled: false,
   emergencyStop: false,
+  multiOrder: true,
+  gradeOrders: { ...DEFAULT_GRADE_ORDERS } as GradeOrderMap,
   accountFp: null as string | null,
   accountKey: null as string | null,
   startedAt: null as string | null,
@@ -71,6 +74,7 @@ function persist() {
     running: bot.running, symbols: bot.symbols, useAi: bot.useAi, mode: bot.mode,
     startedAt: bot.startedAt, target: bot.target, lotSize: bot.lotSize, autoLot: bot.autoLot, orders: bot.orders, accountFp: bot.accountFp,
     pairStrategies: bot.pairStrategies, maxOpenLots: bot.maxOpenLots, maxMarginUsagePct: bot.maxMarginUsagePct, liveEnabled: bot.liveEnabled,
+    multiOrder: bot.multiOrder, gradeOrders: bot.gradeOrders,
   });
 }
 
@@ -92,6 +96,8 @@ export function publicBot() {
     maxMarginUsagePct: bot.maxMarginUsagePct,
     liveEnabled: bot.liveEnabled,
     emergencyStop: bot.emergencyStop,
+    multiOrder: bot.multiOrder,
+    gradeOrders: bot.gradeOrders,
     basket: bot.basket, overall: bot.overall,
     grokReady: Boolean(process.env.XAI_API_KEY),
     startedAt: bot.startedAt,
@@ -135,7 +141,7 @@ export async function startBot(
   autoLotRaw?: unknown,
   ordersRaw?: unknown,
   basketRaw?: unknown, overallRaw?: unknown,
-  extra?: { pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; liveEnabled?: unknown },
+  extra?: { pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; liveEnabled?: unknown; multiOrder?: unknown; gradeOrders?: unknown },
 ) {
   const allowed = [...SELECTABLE_PAIRS];
   const cleanSymbols = [...new Set(symbols.map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "")))].filter((x): x is TickwireBase => (allowed as readonly string[]).includes(x));
@@ -149,6 +155,8 @@ export async function startBot(
   bot.maxOpenLots = parseOptionalLimit(extra?.maxOpenLots, DEFAULT_ACCOUNT_RISK.maxOpenLots);
   bot.maxMarginUsagePct = parseOptionalLimit(extra?.maxMarginUsagePct, DEFAULT_ACCOUNT_RISK.maxMarginUsagePct);
   bot.liveEnabled = extra?.liveEnabled === true;
+  bot.multiOrder = extra?.multiOrder !== false;
+  bot.gradeOrders = parseGradeOrders(extra?.gradeOrders);
   bot.emergencyStop = false;
 
   try {
@@ -598,6 +606,8 @@ export async function tick() {
       baselineBalance: bot.baselineEquity || Number(v.info.balance) || 0,
       lastAutoLot: bot.autoLotLast,
       pairStrategies: bot.pairStrategies,
+      multiOrder: bot.multiOrder,
+      gradeOrders: bot.gradeOrders,
       risk: {
         maxOpenLots: bot.maxOpenLots,
         maxMarginUsagePct: bot.maxMarginUsagePct,
@@ -706,6 +716,10 @@ export async function emergencyShutdown(closeCoyn: boolean) {
 
 export function positionStrategy(id: string): string | null {
   return strategyForPosition(id);
+}
+
+export function positionGrade(id: string, comment?: string | null): string | null {
+  return gradeForPosition(id, comment);
 }
 
 export async function breakEvenAll() {

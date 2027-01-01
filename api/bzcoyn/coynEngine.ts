@@ -9,11 +9,12 @@ import {
 import { verifyDemoAccountCached, verifyTradingAccount, getSpecCached, modifyTickwirePosition, closeTickwirePosition } from "./tickwireTrading";
 import { cachedLoad, invalidateCache } from "./cache";
 import {
-  prepContext, pickLiveSignal, reanchorStops, resampleBars, STRATEGY_LABELS, STRATEGY_IDS, type Bar, type StrategyId,
+  prepContext, pickLiveSignal, liveHitsOnLastBar, reanchorStops, resampleBars, STRATEGY_LABELS, STRATEGY_IDS, type Bar, type StrategyId,
 } from "./syntxStrategies";
+import { gradeComment, gradeFromComment, gradeSetup, type GradeOrderMap } from "./setupGrade";
 import { exposureAllows, tradingAllowed, type AccountRiskSettings } from "./accountRisk";
 import {
-  BREAK_EVEN_R, COYN_COMMENT, COYN_MAGIC, KNOWN_SPECS, brokerMinStopDistance, decideBreakEven,
+  BREAK_EVEN_R, COYN_MAGIC, KNOWN_SPECS, brokerMinStopDistance, decideBreakEven,
   isCoynPosition, nextAutoLot, normalizeLot, splitLot, widenStopToBrokerMin,
 } from "./coynTrade";
 import { TW_SUCCESS_CODES, TickwireError } from "./tickwire";
@@ -33,6 +34,8 @@ export interface CoynTickInput {
   baselineBalance: number;
   lastAutoLot: number | null;
   pairStrategies: Record<string, StrategyId[]>;
+  multiOrder: boolean;
+  gradeOrders: GradeOrderMap;
   risk: AccountRiskSettings;
   equity: number;
   margin: number;
@@ -46,10 +49,15 @@ const lastBarByPair = new Map<string, number>();
 const lastSignalBarByStrat = new Map<string, number>();
 const initialRiskByPos = new Map<string, number>();
 const strategyByPos = new Map<string, string>();
+const gradeByPos = new Map<string, string>();
 const missingLogged = new Set<string>();
 
 export function strategyForPosition(id: string): string | null {
   return strategyByPos.get(String(id)) ?? null;
+}
+
+export function gradeForPosition(id: string, comment?: string | null): string | null {
+  return gradeByPos.get(String(id)) ?? gradeFromComment(comment);
 }
 
 export function resetCoynRuntime() {
@@ -57,6 +65,7 @@ export function resetCoynRuntime() {
   lastSignalBarByStrat.clear();
   initialRiskByPos.clear();
   strategyByPos.clear();
+  gradeByPos.clear();
   missingLogged.clear();
 }
 
@@ -220,8 +229,8 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
 
   await maybeAutoBreakEven(positions, input.onLog);
 
-  const openCount = positions.length;
-  const openLots = positions.reduce((s, p) => s + (Number(p.volume) || 0), 0);
+  let openCount = positions.length;
+  let openLots = positions.reduce((s, p) => s + (Number(p.volume) || 0), 0);
   let slots = Math.max(0, input.orders - openCount);
   const cap = exposureAllows({
     openLots, addLots: 0, maxOpenLots: input.risk.maxOpenLots,
@@ -278,6 +287,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     const spread = Math.max(0, price.ask - price.bid);
     const ctx = prepContext(m5, m15, h1, spread);
     const enabled = (input.pairStrategies[base] || [...STRATEGY_IDS]).filter((id): id is StrategyId => (STRATEGY_IDS as readonly string[]).includes(id));
+    const hits = liveHitsOnLastBar(ctx, enabled);
     const sig = pickLiveSignal(ctx, enabled);
     lastBarByPair.set(base, last.timeMs);
 
@@ -314,58 +324,77 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       : normalizeLot(input.lotSize, sp.minVolume, sp.volumeStep);
     if (input.autoLot) input.onAutoLot(lot);
 
-    const room = exposureAllows({
-      openLots: openLots, addLots: lot, maxOpenLots: input.risk.maxOpenLots,
-      margin: input.margin, equity: input.equity, maxMarginUsagePct: input.risk.maxMarginUsagePct,
-      openCount: openCount, maxPositions: input.orders,
+    const graded = gradeSetup({
+      side: sig.side, hits, h1, fill, stop, target,
+      multiOrder: input.multiOrder, gradeOrders: input.gradeOrders,
     });
-    if (!room.ok) {
-      input.onStatus(base, room.reason);
-      input.onLog({ kind: "skip", symbol: base, text: room.reason });
-      continue;
-    }
-
-    const chunks = splitLot(lot, sp.maxVolume, sp.minVolume, sp.volumeStep);
+    const wanted = graded.orders;
+    let opened = 0;
     const label = STRATEGY_LABELS[sig.strategy as StrategyId] || sig.strategy;
     input.onLog({
       kind: "trade",
       symbol: base,
-      text: `${label} ${sig.side.toUpperCase()} ${symbol} entry ${fill} SL ${stop} TP ${target} lot ${lot}${chunks.length > 1 ? ` split ${chunks.join("+")}` : ""} · ${sig.reason}`,
+      text: `${label} ${sig.side.toUpperCase()} ${symbol} grade ${graded.grade} (${graded.points} pts: ${graded.reasons.join("; ")}) entry ${fill} SL ${stop} TP ${target} lot ${lot} × ${wanted} · ${sig.reason}`,
     });
 
-    for (const chunk of chunks) {
+    for (let n = 0; n < wanted; n++) {
       if (slots <= 0) {
-        input.onLog({ kind: "skip", symbol: base, text: `Orders cap ${input.orders} reached; remaining split volume not sent.` });
+        input.onLog({ kind: "skip", symbol: base, text: `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened} because the orders cap ${input.orders} had no remaining slots.` });
         break;
       }
-      const key = `coyn-${base}-${sig.strategy}-${last.timeMs}-${chunk}-${crypto.randomUUID().slice(0, 8)}`;
-      const body: Record<string, unknown> = {
-        actionType: sig.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL",
-        symbol,
-        volume: chunk,
-        stopLoss: stop,
-        takeProfit: target,
-        comment: COYN_COMMENT,
-        magic: COYN_MAGIC,
-        fillingModes: ["ORDER_FILLING_FOK"],
-      };
-      const sent = await sendMarket(body, key);
-      if (sent.ok) {
-        slots -= 1;
-        lastSignalBarByStrat.set(gapKey, sig.idx);
-        if (sent.positionId) {
-          initialRiskByPos.set(String(sent.positionId), Math.abs(fill - stop));
-          strategyByPos.set(String(sent.positionId), label);
-        }
-        input.onLog({
-          kind: "trade",
-          symbol: base,
-          text: `Filled ${sig.side.toUpperCase()} ${chunk} ${symbol} @ ${sent.price ?? fill} SL ${stop} TP ${target} · ${label}`,
-        });
-      } else {
-        input.onLog({ kind: "error", symbol: base, text: `Order not filled: ${sent.message.slice(0, 140)}` });
+      const room = exposureAllows({
+        openLots, addLots: lot, maxOpenLots: input.risk.maxOpenLots,
+        margin: input.margin, equity: input.equity, maxMarginUsagePct: input.risk.maxMarginUsagePct,
+        openCount, maxPositions: input.orders,
+      });
+      if (!room.ok) {
+        input.onLog({ kind: "skip", symbol: base, text: `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened}. ${room.reason}` });
+        break;
       }
+      const chunks = splitLot(lot, sp.maxVolume, sp.minVolume, sp.volumeStep);
+      let placedThis = false;
+      for (const chunk of chunks) {
+        if (slots <= 0) {
+          input.onLog({ kind: "skip", symbol: base, text: `Orders cap ${input.orders} reached; remaining split volume not sent.` });
+          break;
+        }
+        const key = `coyn-${base}-${sig.strategy}-${last.timeMs}-${n}-${chunk}-${crypto.randomUUID().slice(0, 8)}`;
+        const body: Record<string, unknown> = {
+          actionType: sig.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL",
+          symbol,
+          volume: chunk,
+          stopLoss: stop,
+          takeProfit: target,
+          comment: gradeComment(graded.grade),
+          magic: COYN_MAGIC,
+          fillingModes: ["ORDER_FILLING_FOK"],
+        };
+        const sent = await sendMarket(body, key);
+        if (sent.ok) {
+          slots -= 1;
+          openCount += 1;
+          openLots += chunk;
+          placedThis = true;
+          lastSignalBarByStrat.set(gapKey, sig.idx);
+          if (sent.positionId) {
+            initialRiskByPos.set(String(sent.positionId), Math.abs(fill - stop));
+            strategyByPos.set(String(sent.positionId), `${label} · ${graded.grade}`);
+            gradeByPos.set(String(sent.positionId), graded.grade);
+          }
+          input.onLog({
+            kind: "trade",
+            symbol: base,
+            text: `Filled ${sig.side.toUpperCase()} ${chunk} ${symbol} @ ${sent.price ?? fill} SL ${stop} TP ${target} · ${label} · ${graded.grade}`,
+          });
+        } else {
+          input.onLog({ kind: "error", symbol: base, text: `Order not filled: ${sent.message.slice(0, 140)}` });
+        }
+      }
+      if (placedThis) opened += 1;
     }
-    input.onStatus(base, `${label} ${sig.side} SL ${stop} TP ${target}`);
+    if (opened < wanted && opened > 0) {
+      input.onLog({ kind: "skip", symbol: base, text: `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened}.` });
+    }
+    input.onStatus(base, `${label} ${graded.grade} ${sig.side} SL ${stop} TP ${target}`);
   }
 }

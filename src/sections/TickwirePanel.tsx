@@ -58,6 +58,8 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [maxMargin, setMaxMargin] = useState("30");
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [closeOnEstop, setCloseOnEstop] = useState(false);
+  const [multiOrder, setMultiOrder] = useState(true);
+  const [gradeOrders, setGradeOrders] = useState({ "A+": "4", A: "3", B: "2", C: "1" });
   const [logsOpen, setLogsOpen] = useState(true);
   const [beNote, setBeNote] = useState<string | null>(null);
   const figures = snapshot?.figures ?? null;
@@ -97,7 +99,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         const symbols = picked.length ? picked : [...DEFAULT_PAIRS];
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: Number(orders) || 1, basket: 0, overall: 0, pairStrategies, maxOpenLots: maxLots, maxMarginUsagePct: maxMargin, liveEnabled }),
+          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: Number(orders) || 1, basket: 0, overall: 0, pairStrategies, maxOpenLots: maxLots, maxMarginUsagePct: maxMargin, liveEnabled, multiOrder, gradeOrders: { "A+": Number(gradeOrders["A+"]) || 4, A: Number(gradeOrders.A) || 3, B: Number(gradeOrders.B) || 2, C: Number(gradeOrders.C) || 1 } }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -236,6 +238,17 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             </button>
             <span>{snapshot?.broker?.isDemo === false ? "Live account" : "Demo account"}</span>
           </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
+            <button type="button" disabled={live} onClick={() => setMultiOrder((v) => !v)} className={`rounded-lg border px-2 py-1.5 ${multiOrder ? "border-blue-500 text-blue-400" : "border-white/15 text-white/50"}`}>
+              {multiOrder ? "Multi-order ON" : "Multi-order OFF"}
+            </button>
+            {(["A+", "A", "B", "C"] as const).map((g) => (
+              <label key={g}>
+                {g}
+                <input value={gradeOrders[g]} onChange={(e) => setGradeOrders((cur) => ({ ...cur, [g]: e.target.value.replace(/[^0-9]/g, "") }))} disabled={live} className="ml-1 w-10 rounded-lg border border-white/15 bg-black px-1 py-1 font-mono text-white" />
+              </label>
+            ))}
+          </div>
           <div className="mt-3 flex flex-wrap gap-1.5">
             {SCAN_PAIRS.map((p) => {
               const on = picked.includes(p);
@@ -296,7 +309,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
                 <div>
                   <p className="text-sm font-semibold">{p.symbol} <span className={p.side === "buy" ? "text-blue-400" : "text-red-400"}>{p.side}</span></p>
                   <p className="text-[11px] text-white/40">{p.volume} · {p.openPrice} · SL {p.stopLoss ?? "—"} · TP {p.takeProfit ?? "—"}</p>
-                  <p className="text-[11px] text-white/35">{p.strategy || "manual / other"}</p>
+                  <p className="text-[11px] text-white/35">{p.strategy || "manual / other"}{p.grade ? ` · ${p.grade}` : ""}</p>
                 </div>
                 <div className="text-right">
                   <p className={`font-mono text-sm ${p.netProfit >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(p.netProfit, figures?.currency)}</p>

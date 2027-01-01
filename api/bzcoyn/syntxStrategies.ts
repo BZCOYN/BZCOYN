@@ -455,6 +455,18 @@ export function pickLiveSignal(ctx: StrategyContext, enabled: readonly StrategyI
   return hits[0];
 }
 
+/** All enabled-strategy signals on the latest closed M5 bar. Does not change entry/SL/TP. */
+export function liveHitsOnLastBar(ctx: StrategyContext, enabled: readonly StrategyId[] = STRATEGY_IDS): SSignal[] {
+  if (ctx.n < 60) return [];
+  const last = ctx.n - 1;
+  const hits: SSignal[] = [];
+  for (const name of STRATEGY_TIEBREAK.filter((id) => enabled.includes(id))) {
+    const found = generateStrategy(name, ctx, { live: true }).filter((s) => s.idx === last);
+    if (found.length) hits.push(found[found.length - 1]);
+  }
+  return hits;
+}
+
 /** Re-anchor SL/TP distances from the signal close onto the actual fill. */
 export function reanchorStops(sig: SSignal, fill: number): { stop: number; target: number; slDist: number; tpDist: number } {
   const slDist = Math.abs(sig.entry - sig.stop);
