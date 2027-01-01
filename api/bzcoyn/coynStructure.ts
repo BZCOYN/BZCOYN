@@ -103,12 +103,17 @@ export function brokenTrendlineOrigin(bars: Bar[], side: Side, last: number): nu
   return line?.origin ?? null;
 }
 
-function fairValueGap(bars: Bar[], side: Side, last: number): { lo: number; hi: number } | null {
-  for (let i = Math.max(2, last - 30); i <= last; i++) {
-    if (side === "sell" && bars[i - 2].low > bars[i].high) return { lo: bars[i].high, hi: bars[i - 2].low };
-    if (side === "buy" && bars[i - 2].high < bars[i].low) return { lo: bars[i - 2].high, hi: bars[i].low };
+function fairValueGaps(bars: Bar[], side: Side, last: number): Array<{ lo: number; hi: number }> {
+  const gaps: Array<{ lo: number; hi: number }> = [];
+  for (let i = Math.max(2, last - 60); i <= last; i++) {
+    if (side === "sell" && bars[i - 2].low > bars[i].high) gaps.push({ lo: bars[i].high, hi: bars[i - 2].low });
+    if (side === "buy" && bars[i - 2].high < bars[i].low) gaps.push({ lo: bars[i - 2].high, hi: bars[i].low });
   }
-  return null;
+  return gaps;
+}
+
+function overlapsGap(zoneLo: number, zoneHi: number, gaps: Array<{ lo: number; hi: number }>): boolean {
+  return gaps.some((g) => zoneLo <= g.hi && zoneHi >= g.lo);
 }
 
 function htfZoneRespected(bars: Bar[], side: Side): boolean {
@@ -281,7 +286,7 @@ function hsTriggers(bars: Bar[], atr: number, last: number): Trigger[] {
       const neck = lineAt(leftLow.i, leftLow.price, rightLow.i, rightLow.price, i);
       if (bars[i].close < neck) { broke = i; break; }
     }
-    if (broke < 0 || broke === last) continue; // retest only, not the break bar
+    if (broke < 0 || broke === last || last - broke > 60) continue; // retest only, within 60 bars of the break
     const half = 0.25 * atr;
     const neckNow = lineAt(leftLow.i, leftLow.price, rightLow.i, rightLow.price, last);
     out.push({ kind: "H&S", side: "sell", zoneLo: Math.min(rs.price, neckNow) - half, zoneHi: Math.max(rs.price, neckNow) + half, level: neckNow, extreme: rs.price });
@@ -300,7 +305,7 @@ function hsTriggers(bars: Bar[], atr: number, last: number): Trigger[] {
       const neck = lineAt(leftHigh.i, leftHigh.price, rightHigh.i, rightHigh.price, i);
       if (bars[i].close > neck) { broke = i; break; }
     }
-    if (broke < 0 || broke === last) continue;
+    if (broke < 0 || broke === last || last - broke > 60) continue;
     const half = 0.25 * atr;
     const neckNow = lineAt(leftHigh.i, leftHigh.price, rightHigh.i, rightHigh.price, last);
     out.push({ kind: "inverse H&S", side: "buy", zoneLo: Math.min(rs.price, neckNow) - half, zoneHi: Math.max(rs.price, neckNow) + half, level: neckNow, extreme: rs.price });
@@ -429,18 +434,15 @@ export function detectCoynStructure(m5: Bar[], m15: Bar[], h1: Bar[], spread: nu
     const grade = gradeFromScore(score);
     if (!grade) continue;
 
-    const fvg = fairValueGap(m5, side, last);
-    const ranked = [...mine].sort((a, b) => {
-      const aMix = a.kind === "CHoCH" && fvg && a.zoneLo <= fvg.hi && a.zoneHi >= fvg.lo ? 1 : 0;
-      const bMix = b.kind === "CHoCH" && fvg && b.zoneLo <= fvg.hi && b.zoneHi >= fvg.lo ? 1 : 0;
-      return bMix - aMix;
-    });
-    const primary = ranked[0];
-    if (primary.kind === "CHoCH" && fvg && primary.zoneLo <= fvg.hi && primary.zoneHi >= fvg.lo) bits.push("order block overlaps fair value gap");
+    const gaps = fairValueGaps(m5, side, last);
+    const mix = mine.filter((t) => t.kind === "CHoCH" && overlapsGap(t.zoneLo, t.zoneHi, gaps));
+    const entryPool = mix.length ? mix : mine;
+    const primary = entryPool[0];
+    if (mix.length) bits.push("order block overlaps fair value gap");
 
     const entry = bar.close;
-    const above = mine.filter((t) => side === "sell" ? t.zoneHi > entry : t.zoneLo < entry);
-    const pool = above.length ? above : mine;
+    const above = entryPool.filter((t) => side === "sell" ? t.zoneHi > entry : t.zoneLo < entry);
+    const pool = above.length ? above : entryPool;
     const nearest = side === "sell"
       ? pool.reduce((best, t) => (t.zoneHi < best.zoneHi ? t : best))
       : pool.reduce((best, t) => (t.zoneLo > best.zoneLo ? t : best));
