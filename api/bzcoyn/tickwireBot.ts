@@ -146,7 +146,8 @@ export async function startBot(
     if (!bot.baselineEquity || !wasRunning) bot.baselineEquity = v.info?.equity ?? null;
     bot.symbols = cleanSymbols;
     bot.useAi = true; // background advisor only; never sits in order path
-    bot.mode = "scalp"; // Eagle Way only — buy/sell limits at zones, no stop-flip
+    bot.mode = "scalp";
+    bot.strategyEnabled = false; // no hardcoded strategy; entries blocked until a module passes out-of-sample gate
     bot.lotSize = lot.text;
     bot.orders = ord.num;
     bot.basket = Number.isFinite(Number(basketRaw)) && Number(basketRaw) > 0 ? Number(basketRaw) : 0;

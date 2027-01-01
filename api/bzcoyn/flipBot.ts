@@ -533,8 +533,13 @@ async function runFlipBaseTick(
       ? positionsView.map((p) => ({ kind: "close_position" as const, positionId: p.id, reason: "risk lock close" }))
       : [];
 
-    // Eagle Way: scalp mode only. Higher TF trend + zone limit. Skip stop-flip arming when this fires.
-    if (ctx.mode === "scalp" && selected && positionsView.length === 0 && !sh.hardForceFlat) {
+    // Strategy removed. No Eagle Way, no stop-flip. Command center only places entries after a module beats the coin-flip gate.
+    if (selected && positionsView.length === 0 && !sh.hardForceFlat) {
+      ctx.onStatus(base, "Strategy cleared · waiting for validated module");
+      ctx.onLog({ kind: "skip", symbol: base, text: "No strategy loaded. Live entries are off until a module passes the out-of-sample gate." });
+      return;
+    }
+    if (false && ctx.mode === "scalp" && selected && positionsView.length === 0 && !sh.hardForceFlat) {
       try {
         const sig = await computeEagleWayLive(symbol, price.bid, price.ask, point, tickSize, spec.digits, spec.stopsLevel);
         if (sig.direction && sig.limitPrice && sig.stopLoss) {
