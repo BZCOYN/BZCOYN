@@ -548,7 +548,16 @@ async function runFlipBaseTick(
               prefetched: { price, spec, at: now },
             }).catch(() => null);
             if (r?.ok) {
-              ctx.onLog({ kind: "trade", symbol: base, text: `Eagle Way ${sig.direction === "buy" ? "BUY LIMIT" : "SELL LIMIT"} at ${sig.limitPrice.toFixed(spec.digits)} (${sig.reason})` });
+              const zone = sig.zone?.price;
+              const line = [
+                `Eagle Way ${sig.direction === "buy" ? "BUY LIMIT" : "SELL LIMIT"}`,
+                `zone ${zone != null ? zone.toFixed(spec.digits) : "-"}`,
+                `limit ${sig.limitPrice.toFixed(spec.digits)}`,
+                `stop ${sig.stopLoss.toFixed(spec.digits)}`,
+                sig.takeProfit ? `tp ${sig.takeProfit.toFixed(spec.digits)}` : "",
+                sig.reason,
+              ].filter(Boolean).join(" | ");
+              ctx.onLog({ kind: "trade", symbol: base, text: line });
               ctx.onStatus(base, `Eagle Way waiting for retest · ${sig.direction}`);
               return;
             } else if (r && noteSkipLog(base, r.message || r.code || "eagle")) {
