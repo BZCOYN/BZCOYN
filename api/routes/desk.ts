@@ -442,15 +442,42 @@ route.post("/ai/execute", async (c) => {
 });
 
 
+async function fetchYahooBars(symbol: string, from: string, to: string) {
+  const start = Math.floor(Date.parse(from) / 1000);
+  const end = Math.floor(Date.parse(to) / 1000);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?period1=${start}&period2=${end}&interval=1d`;
+  const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!r.ok) throw new Error(`Market data failed (${r.status})`);
+  const json = await r.json() as { chart?: { result?: Array<{ timestamp?: number[]; indicators?: { quote?: Array<{ open?: number[]; high?: number[]; low?: number[]; close?: number[] }> } }> } };
+  const res = json.chart?.result?.[0];
+  const ts = res?.timestamp || [];
+  const q = res?.indicators?.quote?.[0] || {};
+  const bars = [];
+  for (let i = 0; i < ts.length; i++) {
+    const open = q.open?.[i], high = q.high?.[i], low = q.low?.[i], close = q.close?.[i];
+    if (![open, high, low, close].every((n) => typeof n === "number" && Number.isFinite(n))) continue;
+    bars.push({ timeMs: ts[i] * 1000, open, high, low, close, volume: 0 });
+  }
+  return bars;
+}
+
 route.post("/backtest", async (c) => {
-  const body = await c.req.json().catch(() => ({})) as { csv?: string; from?: string; to?: string; strategy?: string };
-  const csv = String(body.csv || "").trim();
-  if (!csv) return c.json({ error: "Upload a CSV of bars first. Columns: time,open,high,low,close" }, 400);
+  const body = await c.req.json().catch(() => ({})) as { csv?: string; from?: string; to?: string; strategy?: string; pair?: string };
   const { parseCsvBars, testStrategies } = await import("../bzcoyn/desk/tester");
-  let bars = parseCsvBars(csv);
-  const from = Date.parse(body.from || "2018-01-01");
-  const to = Date.parse(body.to || "2026-12-31");
-  bars = bars.filter((b) => b.timeMs >= from && b.timeMs <= to);
+  const fromDate = body.from || "2018-01-01";
+  const toDate = body.to || new Date().toISOString().slice(0, 10);
+  const from = Date.parse(fromDate);
+  const to = Date.parse(toDate);
+  let bars;
+  let source = "csv";
+  const csv = String(body.csv || "").trim();
+  if (csv) {
+    bars = parseCsvBars(csv).filter((b) => b.timeMs >= from && b.timeMs <= to);
+  } else {
+    const pair = body.pair === "BTCUSD" ? "BTC-USD" : "GC=F";
+    source = pair === "BTC-USD" ? "BTCUSD" : "XAUUSD";
+    bars = await fetchYahooBars(pair, fromDate, toDate);
+  }
   if (bars.length < 50) return c.json({ error: `Only ${bars.length} bars in that range. Need at least 50.` }, 400);
 
   const strategies = [
@@ -538,8 +565,9 @@ route.post("/backtest", async (c) => {
   const best = reports.find((r) => r.passed) || reports[0];
   return c.json({
     bars: bars.length,
-    from: body.from || "2018-01-01",
-    to: body.to || "2026-12-31",
+    source,
+    from: fromDate,
+    to: toDate,
     best: best ? { name: best.name, winRate: best.winRate, testNet: best.testNet, passed: best.passed } : null,
     results: reports,
   });

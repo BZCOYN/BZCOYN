@@ -30,32 +30,20 @@ const STRATEGIES = [
 
 export default function BacktestLab() {
   const [strategy, setStrategy] = useState("all");
+  const [pair, setPair] = useState("XAUUSD");
   const [from, setFrom] = useState("2018-01-01");
-  const [to, setTo] = useState("2026-12-31");
-  const [csv, setCsv] = useState("");
-  const [fileName, setFileName] = useState("");
+  const [to, setTo] = useState(new Date().toISOString().slice(0, 10));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
 
-  async function onFile(file: File) {
-    const text = await file.text();
-    setCsv(text);
-    setFileName(file.name);
-    setError(null);
-  }
-
   async function run() {
-    if (!csv) {
-      setError("Upload a CSV first. Columns: time,open,high,low,close");
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
       const out = await apiFetch<Result>("/api/desk/backtest", {
         method: "POST",
-        body: JSON.stringify({ csv, from, to, strategy }),
+        body: JSON.stringify({ pair, from, to, strategy }),
       });
       setResult(out);
     } catch (e) {
@@ -70,9 +58,14 @@ export default function BacktestLab() {
       <div className="rounded-2xl border border-white/10 bg-black/30 p-4">
         <h2 className="font-display text-lg font-semibold text-white">Backtest Lab</h2>
         <p className="mt-1 text-xs text-[#8fb3a0]">
-          Test each strategy on its own from 2018 to 2026. Upload bars, pick one or all, and see which one has the best win rate.
+          Click run. It pulls gold or Bitcoin history from 2018 until today and scores each strategy. No file needed.
         </p>
         <div className="mt-3 grid gap-2">
+          <label className="text-xs text-[#8fb3a0]">Pair</label>
+          <select value={pair} onChange={(e) => setPair(e.target.value)} className="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white">
+            <option value="XAUUSD">Gold (XAUUSD)</option>
+            <option value="BTCUSD">Bitcoin (BTCUSD)</option>
+          </select>
           <label className="text-xs text-[#8fb3a0]">Strategy</label>
           <select
             value={strategy}
@@ -93,10 +86,6 @@ export default function BacktestLab() {
               <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white" />
             </div>
           </div>
-          <label className="mt-1 cursor-pointer rounded-xl border border-dashed border-white/20 px-3 py-3 text-center text-xs text-[#8fb3a0]">
-            {fileName ? `Loaded ${fileName}` : "Upload CSV (time, open, high, low, close)"}
-            <input type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
-          </label>
           <button
             type="button"
             onClick={run}
