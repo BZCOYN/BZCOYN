@@ -32,6 +32,7 @@ import { getFlipAiGate, kickFlipAiBackground } from "./flipAi";
 import { ORDER_COMMENT, isBrokerSessionOpen } from "./config";
 import { logAudit, getKv } from "./store";
 import { computeEagleWayLive } from "./eagleWay";
+import { computeSmcLive } from "./smcScalp";
 
 const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
 let goldSl = { min: 25, max: 70, at: 0 };
@@ -533,10 +534,51 @@ async function runFlipBaseTick(
       ? positionsView.map((p) => ({ kind: "close_position" as const, positionId: p.id, reason: "risk lock close" }))
       : [];
 
-    // Strategy removed. No Eagle Way, no stop-flip. Command center only places entries after a module beats the coin-flip gate.
+    // SMC stack: 15M bias + 5M sweep + 1M FVG / 9-21. Limit at FVG, market if already in it.
     if (selected && positionsView.length === 0 && !sh.hardForceFlat) {
-      ctx.onStatus(base, "Strategy cleared · waiting for validated module");
-      ctx.onLog({ kind: "skip", symbol: base, text: "No strategy loaded. Live entries are off until a module passes the out-of-sample gate." });
+      try {
+        const sig = await computeSmcLive(symbol, price.bid, price.ask, tickSize, spec.digits);
+        if (sig.direction && sig.limitPrice && sig.stopLoss) {
+          const already = pendView.some((o) => o.botOwned && o.side === sig.direction && Math.abs(o.openPrice - sig.limitPrice!) < Math.max(tickSize * 5, (price.ask - price.bid) * 2));
+          const line = [
+            `SMC ${sig.inZone ? (sig.direction === "buy" ? "BUY NOW" : "SELL NOW") : (sig.direction === "buy" ? "BUY LIMIT" : "SELL LIMIT")}`,
+            `fvg ${sig.limitPrice.toFixed(spec.digits)}`,
+            `stop ${sig.stopLoss.toFixed(spec.digits)}`,
+            sig.takeProfit ? `tp ${sig.takeProfit.toFixed(spec.digits)}` : "",
+            sig.reason,
+          ].filter(Boolean).join(" | ");
+          if (sig.inZone) {
+            const r = await placeTickwireOrder({
+              base, side: sig.direction, volume: String(lotNum),
+              stopLoss: String(sig.stopLoss),
+              takeProfit: sig.takeProfit ? String(sig.takeProfit) : undefined,
+              idempotencyKey: `bzf-smc-mkt-${base}-${sig.direction}-${Math.floor(now / 30_000)}`.slice(0, 120),
+              source: "engine", comment: FLIP_ORDER_COMMENT, prefetched: { price, spec, at: now },
+            }).catch(() => null);
+            if (r?.ok) { ctx.onLog({ kind: "trade", symbol: base, text: line }); ctx.onStatus(base, `SMC executed · ${sig.direction}`); }
+            else if (r && noteSkipLog(base, r.message || r.code || "smc")) ctx.onLog({ kind: "skip", symbol: base, text: `SMC market not sent: ${(r.message || r.code || "").slice(0, 120)}` });
+            return;
+          }
+          if (!already) {
+            const r = await placeTickwirePendingOrder({
+              base, side: sig.direction, volume: String(lotNum), openPrice: sig.limitPrice, stopLoss: sig.stopLoss,
+              kind: "limit",
+              idempotencyKey: `bzf-smc-${base}-${sig.direction}-${sig.limitPrice}-${Math.floor(now / 60_000)}`.slice(0, 120),
+              comment: FLIP_ORDER_COMMENT, prefetched: { price, spec, at: now },
+            }).catch(() => null);
+            if (r?.ok) { ctx.onLog({ kind: "trade", symbol: base, text: line }); ctx.onStatus(base, `SMC waiting FVG · ${sig.direction}`); return; }
+            if (r && noteSkipLog(base, r.message || r.code || "smc")) ctx.onLog({ kind: "skip", symbol: base, text: `SMC limit not placed: ${(r.message || r.code || "").slice(0, 120)}` });
+          } else {
+            ctx.onStatus(base, `SMC limit already set · ${sig.direction}`);
+            return;
+          }
+        } else if (sig.reason && noteSkipLog(base, sig.reason)) {
+          ctx.onLog({ kind: "skip", symbol: base, text: sig.reason });
+          ctx.onStatus(base, sig.reason.slice(0, 80));
+        }
+      } catch (e) {
+        ctx.onLog({ kind: "error", symbol: base, text: `SMC error: ${(e instanceof Error ? e.message : "error").slice(0, 80)}` });
+      }
       return;
     }
     if (false && ctx.mode === "scalp" && selected && positionsView.length === 0 && !sh.hardForceFlat) {
