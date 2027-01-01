@@ -1,0 +1,101 @@
+/**
+ * Desk multi-timeframe board. Reads real Tickwire candles and quotes.
+ * Missing data stays null. Never invents a bias or a price.
+ */
+import { cachedLoad, peekCache } from "./cache";
+import { DEFAULT_WATCH_PAIRS, PAIR_LABELS } from "./coynTrade";
+import { emptyFrames, framesFromBars, type TfBias, type TfName } from "./tfBias";
+import { resolveBrokerSymbol, tickwireConfig, tickwireConfigured, tw } from "./tickwire";
+import { getMarketCached } from "./tickwireTrading";
+import type { Bar } from "./syntxStrategies";
+import type { TickwireBase } from "./tickwire";
+
+export interface DeskPairAnalysis {
+  pair: string;
+  label: string;
+  bid: string | null;
+  ask: string | null;
+  frames: Record<TfName, TfBias | null>;
+}
+
+export interface DeskAnalysis {
+  computedAt: string | null;
+  pairs: DeskPairAnalysis[];
+}
+
+const EMPTY: DeskAnalysis = {
+  computedAt: null,
+  pairs: DEFAULT_WATCH_PAIRS.map((pair) => ({
+    pair,
+    label: PAIR_LABELS[pair] || pair,
+    bid: null,
+    ask: null,
+    frames: emptyFrames(),
+  })),
+};
+
+function toBar(c: { time: string; open: number; high: number; low: number; close: number }): Bar {
+  return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close };
+}
+
+function closedOnly(bars: Bar[], spanMs: number, now = Date.now()): Bar[] {
+  return bars.filter((b) => Number.isFinite(b.timeMs) && b.timeMs + spanMs <= now - 250).sort((a, b) => a.timeMs - b.timeMs);
+}
+
+async function loadClosed(symbol: string, tf: "5m" | "15m" | "1h", limit: number): Promise<Bar[]> {
+  const id = tickwireConfig().accountId;
+  const span = tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : 3_600_000;
+  const rows = await cachedLoad(
+    `tw:candles:${id}:${symbol}:${tf}:${limit}`,
+    20_000,
+    () => tw.candles(id, symbol, tf, limit, 8_000).then((r) => r.map(toBar)),
+    { timeoutMs: 9_000, staleForMs: 90_000 },
+  );
+  return closedOnly(rows, span).slice(-limit);
+}
+
+async function brokerSymbols(): Promise<string[]> {
+  const id = tickwireConfig().accountId;
+  return cachedLoad(`tw:symbols:${id}`, 5 * 60_000, () => tw.symbols(id, 8_000), { timeoutMs: 9_000, staleForMs: 30 * 60_000 });
+}
+
+async function pairRow(base: TickwireBase): Promise<DeskPairAnalysis> {
+  const label = PAIR_LABELS[base] || base;
+  const list = await brokerSymbols().catch(() => [] as string[]);
+  const symbol = resolveBrokerSymbol(base, list);
+  const market = await getMarketCached(base, 2_500).catch(() => null);
+  const bid = market?.quote?.bid ?? null;
+  const ask = market?.quote?.ask ?? null;
+  if (!symbol) return { pair: base, label, bid, ask, frames: emptyFrames() };
+  const [m5, m15, h1] = await Promise.all([
+    loadClosed(symbol, "5m", 400).catch(() => [] as Bar[]),
+    loadClosed(symbol, "15m", 200).catch(() => [] as Bar[]),
+    loadClosed(symbol, "1h", 800).catch(() => [] as Bar[]),
+  ]);
+  return { pair: base, label, bid, ask, frames: framesFromBars(m5, m15, h1) };
+}
+
+async function loadAnalysis(): Promise<DeskAnalysis> {
+  if (!tickwireConfigured()) return EMPTY;
+  const pairs = await Promise.all(DEFAULT_WATCH_PAIRS.map((pair) => pairRow(pair)));
+  return { computedAt: new Date().toISOString(), pairs };
+}
+
+export function emptyDeskAnalysis(): DeskAnalysis {
+  return EMPTY;
+}
+
+/** Cached board. First paint may be empty; the next desk poll fills real candles. */
+export async function deskAnalysisCached(): Promise<DeskAnalysis> {
+  if (!tickwireConfigured()) return EMPTY;
+  const key = `desk:mtf:${tickwireConfig().accountId}`;
+  const pending = cachedLoad(key, 15_000, loadAnalysis, { timeoutMs: 11_000, staleForMs: 120_000, swr: true });
+  const hit = peekCache<DeskAnalysis>(key);
+  if (hit) return pending;
+  return Promise.race([
+    pending,
+    new Promise<DeskAnalysis>((resolve) => {
+      setTimeout(() => resolve(peekCache<DeskAnalysis>(key)?.value ?? EMPTY), 1_800);
+    }),
+  ]);
+}

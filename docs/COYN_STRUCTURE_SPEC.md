@@ -1,4 +1,6 @@
-# COYN Structure strategy (v1 spec) — SNR + Trendline + SMC + QML + Head & Shoulders
+# CP Structure strategy (v1 spec) — SNR + Trendline + SMC + QML + Head & Shoulders
+
+Visible name on the board is CP Structure. The order comment stays COYN POWER 1.0.
 
 One combined strategy. Signals on CLOSED M5 bars; context from M15 and H1. Mirror everything for buys.
 ATR = M5 Wilder ATR(14). Swing = fractal, 3 bars each side, confirmed 3 bars later (same as existing code).
@@ -7,7 +9,8 @@ ATR = M5 Wilder ATR(14). Swing = fractal, 3 bars each side, confirmed 3 bars lat
 - H1 bias: bearish if latest two confirmed H1 swings show lower high + lower low, OR the latest H1 close broke below the last H1 higher low (CHoCH). Neutral otherwise. Never sell when H1 is clearly bullish (HH+HL and no CHoCH).
 - Classic SNR levels (MSNR style): confirmed M5/M15 swing highs/lows from the last 288 M5 bars (~24h); a level is a zone of ±0.15 ATR around the swing's candle body close extreme (wick allowed). Flipped level: a support that price has CLOSED below at least once becomes resistance (and vice versa).
 - Trendline: rising line through the two latest confirmed M5 swing lows (second higher than first). Trendline break = an M5 close below the extended line after it was respected.
-- SMC CHoCH (bearish): a sweep of a recent swing high (wick above, close back below) followed within 24 bars by an M5 close below the most recent higher low. Supply zone / order block = the last bullish candle before the displacement leg down (its high-low range). FVG optional confluence.
+- CHoCH (bearish): a close below the most recent higher low. A liquidity sweep is a separate event and adds confluence; it is not required for the CHoCH itself. Supply zone / order block = the last bullish candle before the displacement leg down (its high-low range). FVG is the three-candle gap where the first candle's low stays above the third candle's high on a sell.
+- BOS (bearish): a close below the most recent lower low, the continuation break. Entry is the retest of the order block left by that break, within 60 M5 bars.
 - QML (Quasimodo, bearish): swing sequence High H1 -> Low L1 -> Higher High H2 -> Lower Low L2 (L2 closes below L1). QML level = H1 (the left shoulder high). Valid for 60 M5 bars after L2.
 - Head & Shoulders (bearish): Left shoulder high LS, head high H > LS, right shoulder high RS < H and RS within 0.35*(H - neckline) of LS; neckline = line through the two lows between LS/H and H/RS. Confirmed when an M5 bar closes below the neckline. Inverse H&S is the bullish mirror.
 
@@ -43,3 +46,10 @@ Owner's live example (FX Vol 20, 1 Jan 2027): SELL 2 at ~114,700, SL 114,908.73,
 - Grades: score >= 4 = A+, 3 = A, 2 = B. Trade B and above; log the grade and the list of confluences in plain words.
 - Late scanning: the robot also catches setups where the break of structure already happened and price is now retesting the OB/FVG/supply zone (valid for up to 60 M5 bars after the BOS), not only fresh patterns.
 - Re-entry: after an entry, if price pulls back into the same entry zone again (zone still valid, SL not hit, TP not hit) and prints another bearish rejection close, open ONE more order with the SAME lot size, same SL and TP. Maximum 1 re-entry per setup (2 orders total). Re-entry also allowed once if the first trade hit break-even and the zone still holds.
+- Other pairs: when no trade is open, the best valid setup still opens automatically. When a trade is already open and an A+ or A setup appears on another pair, the board asks Allow or Deny. Allow opens it only if price is still inside the entry zone. The ask expires after 15 minutes, or sooner if price leaves the zone or the setup is gone.
+
+## 7. Owner structure references (1 Jan 2027)
+Checked against Market Structure, Smart Money Concept, Understanding Liquidity, Smart Money Entry Types, and MAPS price delivery.
+- Unchanged and already matching: uptrend is HH+HL, downtrend is LH+LL; BOS is the continuation break (close beyond the latest lower low or higher high); CHoCH is the trend-change break (close through the latest higher low or lower high) and does not require a sweep; a sweep is a wick through a swing that closes back inside; FVG is the three-candle gap; bearish order block is the last up-close candle before the down move, bullish order block is the last down-close candle before the up move.
+- Fixed: the order-block search started on the break candle. It now starts on the candle before the break, so the block is the last opposite candle before the displacement.
+- Not adopted: MAPS asks for at least 1:3. Owner v1.1 keeps the 1.5R minimum and the trendline-origin target. Entry, SL, and TP rules stay as in section 6.

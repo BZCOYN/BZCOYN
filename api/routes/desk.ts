@@ -11,8 +11,9 @@ import {
   closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
   placeTickwirePendingOrder, twTradeLimited,
 } from "../bzcoyn/tickwireTrading";
-import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession, breakEvenAll, emergencyShutdown, positionStrategy, positionGrade } from "../bzcoyn/tickwireBot";
+import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession, breakEvenAll, emergencyShutdown, positionStrategy, positionGrade, updateDeskLimits, closeAllDeskPositions, allowDeskSignal, denyDeskSignal } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
+import { deskAnalysisCached, emptyDeskAnalysis } from "../bzcoyn/deskAnalysis";
 import type { TickwireBase } from "../bzcoyn/tickwire";
 
 const route = new Hono();
@@ -64,7 +65,7 @@ route.use("/*", guard);
 type PositionRow = {
   id: string; symbol: string; base: string; side: "buy" | "sell"; volume: number;
   openPrice: number; currentPrice: number | null; profit: number; netProfit: number;
-  stopLoss: number | null; takeProfit: number | null; openedAt: string;
+  stopLoss: number | null; takeProfit: number | null; openedAt: string; comment?: string | null;
 };
 type MarketRow = {
   base: "XAUUSD" | "BTCUSD"; symbol: string | null;
@@ -115,6 +116,7 @@ async function buildFiveSocketSnapshot() {
       openCount: positions.length, dealsAvailable: false,
     },
     market: [],
+    analysis: emptyDeskAnalysis(),
     positions,
     bot: publicBot(),
   };
@@ -123,10 +125,11 @@ async function buildFiveSocketSnapshot() {
 async function buildSnapshot() {
   if (fiveSocketConfigured()) return buildFiveSocketSnapshot();
   const cfgDiag = configDiagnostics();
-  const [verR, posR, dealsR] = await Promise.allSettled([
-    verifyDemoAccountCached(10_000),
-    getPositionsCached(800),
+  const [verR, posR, dealsR, analysisR] = await Promise.allSettled([
+    verifyDemoAccountCached(1_500),
+    getPositionsCached(700),
     getTodayDealsCached(20_000),
+    deskAnalysisCached(),
   ]);
   const ver = verR.status === "fulfilled" ? verR.value : null;
   const info = ver?.info || null;
@@ -148,6 +151,7 @@ async function buildSnapshot() {
       openedAt: p.time,
       strategy: positionStrategy(String(p.id)),
       grade: positionGrade(String(p.id), p.comment),
+      comment: p.comment || null,
     };
   });
 
@@ -226,6 +230,7 @@ async function buildSnapshot() {
       dealsAvailable: deals !== null,
     },
     market,
+    analysis: analysisR.status === "fulfilled" ? analysisR.value : emptyDeskAnalysis(),
     positions,
     bot: publicBot(),
   };
@@ -259,8 +264,9 @@ route.post("/bot/start", async (c) => {
 });
 
 route.post("/bot/emergency", async (c) => {
-  const b = await c.req.json().catch(() => ({})) as { closeCoyn?: unknown };
-  const r = await emergencyShutdown(b.closeCoyn === true);
+  const b = await c.req.json().catch(() => ({})) as { confirm?: unknown };
+  if (b.confirm !== "EMERGENCY") return c.json({ error: "Type EMERGENCY to confirm shutdown." }, 400);
+  const r = await emergencyShutdown();
   invalidateCache("desk:");
   return c.json(r);
 });
@@ -287,6 +293,36 @@ route.post("/bot/target", async (c) => {
   return c.json(out);
 });
 
+route.post("/bot/limits", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { dailyLossAmount?: unknown; profitTarget?: unknown; equity?: unknown };
+  const dailyLossAmount = Number(b.dailyLossAmount);
+  const profitTarget = Number(b.profitTarget);
+  const equity = Number(b.equity);
+  if (!Number.isFinite(dailyLossAmount) || dailyLossAmount < 0 || !Number.isFinite(profitTarget) || profitTarget < 0) {
+    return c.json({ error: "Daily loss and profit target must be zero or more." }, 400);
+  }
+  const out = await updateDeskLimits(dailyLossAmount, profitTarget, Number.isFinite(equity) ? equity : 0);
+  invalidateCache("desk:");
+  return c.json(out);
+});
+
+route.post("/bot/signal", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { base?: unknown; action?: unknown };
+  const base = String(b.base || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!["FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5"].includes(base)) return c.json({ error: "Unknown pair." }, 400);
+  if (b.action === "deny") {
+    const out = denyDeskSignal(base);
+    invalidateCache("desk:");
+    return c.json(out);
+  }
+  if (b.action !== "allow") return c.json({ error: "Use allow or deny." }, 400);
+  const out = await allowDeskSignal(base);
+  invalidateCache("tw:positions");
+  invalidateCache("tw:verify");
+  invalidateCache("desk:");
+  return c.json(out, out.ok ? 200 : 422);
+});
+
 const closeSchema = z.object({ positionId: z.string().min(1).max(64), idempotencyKey: z.string().min(8).max(80) });
 route.post("/positions/breakeven", async (c) => {
   try {
@@ -303,8 +339,18 @@ route.post("/positions/close", async (c) => {
   if (!p.success) return c.json({ error: "positionId and idempotencyKey required." }, 400);
   const r = await closeTickwirePosition(p.data.positionId, p.data.idempotencyKey);
   invalidateCache("tw:positions");
+  invalidateCache("tw:verify");
   invalidateCache("desk:");
   return c.json(r, r.ok ? 200 : 422);
+});
+
+route.post("/positions/close-all", async (c) => {
+  const r = await closeAllDeskPositions();
+  invalidateCache("tw:positions");
+  invalidateCache("tw:verify");
+  invalidateCache("desk:");
+  if (r.failed > 0) return c.json({ ...r, error: "Some trades did not close." }, 422);
+  return c.json(r);
 });
 
 const scanSchema = z.object({
@@ -662,7 +708,17 @@ route.post("/backtest", async (c) => {
   });
 });
 
+function keysEditorEnabled() {
+  return Boolean((process.env.ADMIN_PASSWORD || "").trim());
+}
+
+function keysPasswordOk(raw: unknown) {
+  const expected = (process.env.ADMIN_PASSWORD || "").trim();
+  return Boolean(expected) && typeof raw === "string" && raw === expected;
+}
+
 route.get("/connection", async (c) => {
+  if (!keysPasswordOk(c.req.header("x-admin-password"))) return c.json({ error: keysEditorEnabled() ? "Admin password required." : "Manual key editor is off.", enabled: false }, 403);
   const { credentialOverrides, last4, loadCredentialOverrides } = await import("../bzcoyn/credentialOverrides");
   await loadCredentialOverrides().catch(() => undefined);
   const o = credentialOverrides();
@@ -676,11 +732,13 @@ route.get("/connection", async (c) => {
     fiveSocketKeyLast4: last4(o.fiveSocketKey || fs.apiKey),
     tickwireFromSite: Boolean(o.tickwireApiKey || o.tickwireAccountId),
     fiveSocketFromSite: Boolean(o.fiveSocketKey || o.fiveSocketAccountId),
+    enabled: true,
   });
 });
 
 route.post("/connection", async (c) => {
   const b = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  if (!keysPasswordOk(b.adminPassword)) return c.json({ error: keysEditorEnabled() ? "Admin password required." : "Manual key editor is off." }, 403);
   const clean = (v: unknown) => typeof v === "string" ? v.trim() : "";
   const patch = {
     tickwireApiKey: clean(b.tickwireApiKey) || undefined,
@@ -705,6 +763,7 @@ route.post("/connection", async (c) => {
 
 route.post("/connection/test", async (c) => {
   const b = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  if (!keysPasswordOk(b.adminPassword)) return c.json({ error: keysEditorEnabled() ? "Admin password required." : "Manual key editor is off." }, 403);
   const clean = (v: unknown) => typeof v === "string" ? v.trim() : "";
   const { credentialOverrides } = await import("../bzcoyn/credentialOverrides");
   const o = credentialOverrides();

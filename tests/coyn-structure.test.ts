@@ -65,6 +65,22 @@ describe("COYN Structure", () => {
     expect(sig?.side).toBe("buy");
   });
 
+  it("reads a bearish CHoCH from a close through the higher low, without requiring a sweep", () => {
+    const m5 = path([90, 104, 96, 110, 104, 108]);
+    const push = (o: number, h: number, l: number, c: number) => {
+      const i = m5.length;
+      m5.push({ timeMs: i * 300_000, open: o, high: h, low: l, close: c });
+    };
+    push(108.2, 112.4, 107.8, 111.2); // close holds above the prior high, so this is not a sweep
+    for (let n = 0; n < 4; n++) push(108.6, 109.0, 107.6, 108.0);
+    push(107.5, 107.8, 102.2, 102.6); // close below the higher low
+    for (let n = 0; n < 6; n++) push(103.0, 103.6, 102.4, 103.2);
+    push(108.4, 109.2, 107.6, 107.9); // retest supply, bearish close
+    const sig = detectCoynStructure(m5, [], bearishH1(), 0.15, "FlipX 4");
+    expect(sig?.side).toBe("sell");
+    expect(sig?.trigger).toBe("CHoCH");
+  });
+
   it("flags a bearish CHoCH supply retest as a SELL", () => {
     const m5 = path([90, 104, 96, 110, 104, 108]);
     const push = (o: number, h: number, l: number, c: number) => {

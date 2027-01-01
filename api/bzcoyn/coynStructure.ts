@@ -242,7 +242,7 @@ function sweptLow(bars: Bar[], last: number): boolean {
 }
 
 interface Trigger {
-  kind: "QML" | "H&S" | "inverse H&S" | "CHoCH";
+  kind: "QML" | "H&S" | "inverse H&S" | "CHoCH" | "BOS";
   side: Side;
   zoneLo: number;
   zoneHi: number;
@@ -313,57 +313,82 @@ function hsTriggers(bars: Bar[], atr: number, last: number): Trigger[] {
   return out;
 }
 
+function lastOppositeCandle(bars: Bar[], brk: number, bullish: boolean): number {
+  // The order block is the last opposite candle before the break, not the break candle itself.
+  for (let i = brk - 1; i >= Math.max(0, brk - 12); i--) {
+    if (bullish ? bars[i].close > bars[i].open : bars[i].close < bars[i].open) return i;
+  }
+  return -1;
+}
+
+function firstCloseBeyond(bars: Bar[], from: number, last: number, level: number, below: boolean): number {
+  for (let i = from; i <= last; i++) {
+    if (below ? bars[i].close < level : bars[i].close > level) return i;
+  }
+  return -1;
+}
+
+/**
+ * CHoCH is a change of character: a close through the swing that was protecting the trend.
+ * Bearish: close below the latest higher low. Bullish: close above the latest lower high.
+ * A liquidity sweep is a separate event and is not required for the CHoCH itself.
+ */
 function chochTriggers(bars: Bar[], last: number): Trigger[] {
   const sw = swingsOf(bars).filter((s) => s.i <= last);
   const out: Trigger[] = [];
   const highs = sw.filter((s) => s.kind === "high");
   const lows = sw.filter((s) => s.kind === "low");
-  for (let h = 1; h < highs.length; h++) {
-    const prev = highs[h - 1];
-    const sweep = highs[h];
-    if (!(sweep.price > prev.price)) continue;
-    // sweep bar: wick above prior swing, close back below
-    let swept = false;
-    for (let i = sweep.i; i <= Math.min(last, sweep.i + 2); i++) {
-      if (bars[i].high > prev.price && bars[i].close < prev.price) swept = true;
-    }
-    if (!swept) continue;
-    const hl = [...lows].reverse().find((x) => x.i < sweep.i);
-    if (!hl) continue;
-    let choch = -1;
-    for (let i = sweep.i + 1; i <= Math.min(last, sweep.i + 24); i++) {
-      if (bars[i].close < hl.price) { choch = i; break; }
-    }
-    if (choch < 0 || choch === last || last - choch > 60) continue;
-    let ob = -1;
-    for (let i = choch; i >= Math.max(0, choch - 12); i--) {
-      if (bars[i].close > bars[i].open) { ob = i; break; }
-    }
+  for (let h = 1; h < lows.length; h++) {
+    const prev = lows[h - 1];
+    const hl = lows[h];
+    if (!(hl.price > prev.price)) continue;
+    const brk = firstCloseBeyond(bars, hl.i + 1, last, hl.price, true);
+    if (brk < 0 || brk === last || last - brk > 60) continue;
+    const ob = lastOppositeCandle(bars, brk, true);
     if (ob < 0) continue;
     out.push({ kind: "CHoCH", side: "sell", zoneLo: bars[ob].low, zoneHi: bars[ob].high, level: bars[ob].high, extreme: bars[ob].high });
   }
-  for (let h = 1; h < lows.length; h++) {
-    const prev = lows[h - 1];
-    const sweep = lows[h];
-    if (!(sweep.price < prev.price)) continue;
-    let swept = false;
-    for (let i = sweep.i; i <= Math.min(last, sweep.i + 2); i++) {
-      if (bars[i].low < prev.price && bars[i].close > prev.price) swept = true;
-    }
-    if (!swept) continue;
-    const lh = [...highs].reverse().find((x) => x.i < sweep.i);
-    if (!lh) continue;
-    let choch = -1;
-    for (let i = sweep.i + 1; i <= Math.min(last, sweep.i + 24); i++) {
-      if (bars[i].close > lh.price) { choch = i; break; }
-    }
-    if (choch < 0 || choch === last || last - choch > 60) continue;
-    let ob = -1;
-    for (let i = choch; i >= Math.max(0, choch - 12); i--) {
-      if (bars[i].close < bars[i].open) { ob = i; break; }
-    }
+  for (let h = 1; h < highs.length; h++) {
+    const prev = highs[h - 1];
+    const lh = highs[h];
+    if (!(lh.price < prev.price)) continue;
+    const brk = firstCloseBeyond(bars, lh.i + 1, last, lh.price, false);
+    if (brk < 0 || brk === last || last - brk > 60) continue;
+    const ob = lastOppositeCandle(bars, brk, false);
     if (ob < 0) continue;
     out.push({ kind: "CHoCH", side: "buy", zoneLo: bars[ob].low, zoneHi: bars[ob].high, level: bars[ob].low, extreme: bars[ob].low });
+  }
+  return out;
+}
+
+/**
+ * BOS is continuation: price closes beyond the swing in the direction of the current trend.
+ * Bearish BOS breaks a lower low. Bullish BOS breaks a higher high.
+ */
+function bosTriggers(bars: Bar[], last: number): Trigger[] {
+  const sw = swingsOf(bars).filter((s) => s.i <= last);
+  const out: Trigger[] = [];
+  const highs = sw.filter((s) => s.kind === "high");
+  const lows = sw.filter((s) => s.kind === "low");
+  for (let h = 1; h < lows.length; h++) {
+    const prev = lows[h - 1];
+    const ll = lows[h];
+    if (!(ll.price < prev.price)) continue;
+    const brk = firstCloseBeyond(bars, ll.i + 1, last, ll.price, true);
+    if (brk < 0 || brk === last || last - brk > 60) continue;
+    const ob = lastOppositeCandle(bars, brk, true);
+    if (ob < 0) continue;
+    out.push({ kind: "BOS", side: "sell", zoneLo: bars[ob].low, zoneHi: bars[ob].high, level: bars[ob].high, extreme: bars[ob].high });
+  }
+  for (let h = 1; h < highs.length; h++) {
+    const prev = highs[h - 1];
+    const hh = highs[h];
+    if (!(hh.price > prev.price)) continue;
+    const brk = firstCloseBeyond(bars, hh.i + 1, last, hh.price, false);
+    if (brk < 0 || brk === last || last - brk > 60) continue;
+    const ob = lastOppositeCandle(bars, brk, false);
+    if (ob < 0) continue;
+    out.push({ kind: "BOS", side: "buy", zoneLo: bars[ob].low, zoneHi: bars[ob].high, level: bars[ob].low, extreme: bars[ob].low });
   }
   return out;
 }
@@ -385,7 +410,7 @@ export function detectCoynStructure(m5: Bar[], m15: Bar[], h1: Bar[], spread: nu
   const bias = h1Bias(h1.length >= 20 ? h1 : m5);
   const bar = m5[last];
   const zones = snrZones(m5, m15, atr, last);
-  const triggers = [...qmlTriggers(m5, atr, last), ...hsTriggers(m5, atr, last), ...chochTriggers(m5, last)];
+  const triggers = [...qmlTriggers(m5, atr, last), ...hsTriggers(m5, atr, last), ...chochTriggers(m5, last), ...bosTriggers(m5, last)];
 
   const scored: StructureSignal[] = [];
   for (const side of ["sell", "buy"] as Side[]) {
@@ -435,7 +460,7 @@ export function detectCoynStructure(m5: Bar[], m15: Bar[], h1: Bar[], spread: nu
     if (!grade) continue;
 
     const gaps = fairValueGaps(m5, side, last);
-    const mix = mine.filter((t) => t.kind === "CHoCH" && overlapsGap(t.zoneLo, t.zoneHi, gaps));
+    const mix = mine.filter((t) => (t.kind === "CHoCH" || t.kind === "BOS") && overlapsGap(t.zoneLo, t.zoneHi, gaps));
     const entryPool = mix.length ? mix : mine;
     const primary = entryPool[0];
     if (mix.length) bits.push("order block overlaps fair value gap");
