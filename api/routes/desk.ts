@@ -442,10 +442,8 @@ route.post("/ai/execute", async (c) => {
 });
 
 
-async function fetchYahooBars(symbol: string, from: string, to: string) {
-  const start = Math.floor(Date.parse(from) / 1000);
-  const end = Math.floor(Date.parse(to) / 1000);
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?period1=${start}&period2=${end}&interval=1d`;
+async function fetchYahoo(symbol: string, interval: string, range: string) {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}`;
   const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
   if (!r.ok) throw new Error(`Market data failed (${r.status})`);
   const json = await r.json() as { chart?: { result?: Array<{ timestamp?: number[]; indicators?: { quote?: Array<{ open?: number[]; high?: number[]; low?: number[]; close?: number[] }> } }> } };
@@ -456,23 +454,48 @@ async function fetchYahooBars(symbol: string, from: string, to: string) {
   for (let i = 0; i < ts.length; i++) {
     const open = q.open?.[i], high = q.high?.[i], low = q.low?.[i], close = q.close?.[i];
     if (![open, high, low, close].every((n) => typeof n === "number" && Number.isFinite(n))) continue;
-    bars.push({ timeMs: ts[i] * 1000, open, high, low, close, volume: 0 });
+    bars.push({ timeMs: ts[i] * 1000, open, high, low, close });
   }
   return bars;
 }
 
-async function fetchBrokerBars(pair: "XAUUSD" | "BTCUSD", tf: "1m" | "5m" | "15m" | "1h", limit: number) {
-  const { tickwireConfig, tw } = await import("../bzcoyn/tickwire");
-  const cfg = tickwireConfig();
-  if (!cfg.accountId || !cfg.apiKey) return null;
-  const rows = await tw.candles(cfg.accountId, pair, tf, limit, 8_000).catch(() => null);
-  if (!rows?.length) return null;
-  return rows.map((c) => ({ timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, volume: 0 }))
-    .filter((b) => Number.isFinite(b.timeMs))
-    .sort((a, b) => a.timeMs - b.timeMs);
-}
+type Bar = { timeMs: number; open: number; high: number; low: number; close: number };
+type Sig = { side: "buy" | "sell"; sl: number; tp: number } | null;
 
-function yearlyFromTrades(trades: Array<{ exitTime: number; net: number }>, startEquity: number) {
+function runScalp(bars: Bar[], signal: (b: Bar[], i: number) => Sig, start = 100) {
+  const trades: Array<{ exitTime: number; net: number; win: boolean }> = [];
+  const equity: number[] = [start];
+  let cash = start;
+  let open: { side: "buy" | "sell"; entry: number; sl: number; tp: number } | null = null;
+  let peak = start;
+  let maxDd = 0;
+  for (let i = 1; i < bars.length; i++) {
+    const bar = bars[i];
+    if (open) {
+      const hitSl = open.side === "buy" ? bar.low <= open.sl : bar.high >= open.sl;
+      const hitTp = open.side === "buy" ? bar.high >= open.tp : bar.low <= open.tp;
+      if (hitSl || hitTp) {
+        const exit = hitSl ? open.sl : open.tp;
+        const move = open.side === "buy" ? exit - open.entry : open.entry - exit;
+        const risk = Math.abs(open.entry - open.sl) || open.entry * 0.001;
+        const riskCash = cash * 0.01;
+        const net = (move / risk) * riskCash - riskCash * 0.02;
+        cash = Math.max(0, cash + net);
+        trades.push({ exitTime: bar.timeMs, net, win: net > 0 });
+        open = null;
+      }
+    }
+    if (!open && cash > 1) {
+      const sig = signal(bars, i);
+      if (sig) open = { side: sig.side, entry: bar.close, sl: sig.sl, tp: sig.tp };
+    }
+    if (cash > peak) peak = cash;
+    const dd = peak > 0 ? (peak - cash) / peak : 0;
+    if (dd > maxDd) maxDd = dd;
+    if (i % Math.max(1, Math.floor(bars.length / 80)) === 0) equity.push(Number(cash.toFixed(2)));
+  }
+  equity.push(Number(cash.toFixed(2)));
+  const wins = trades.filter((t) => t.win).length;
   const byYear = new Map<number, { trades: number; net: number }>();
   for (const tr of trades) {
     const y = new Date(tr.exitTime).getUTCFullYear();
@@ -481,120 +504,93 @@ function yearlyFromTrades(trades: Array<{ exitTime: number; net: number }>, star
     cur.net += tr.net;
     byYear.set(y, cur);
   }
-  let equity = startEquity;
-  return [...byYear.entries()].sort((a, b) => a[0] - b[0]).map(([year, v]) => {
-    equity += v.net;
-    return { year, trades: v.trades, net: Number(v.net.toFixed(2)), equity: Number(equity.toFixed(2)) };
+  let eq = start;
+  const yearly = [...byYear.entries()].sort((a, b) => a[0] - b[0]).map(([year, v]) => {
+    eq += v.net;
+    return { year, trades: v.trades, net: Number(v.net.toFixed(2)), equity: Number(eq.toFixed(2)) };
   });
+  return {
+    trades: trades.length,
+    winRate: trades.length ? wins / trades.length : 0,
+    net: Number((cash - start).toFixed(2)),
+    ending: Number(cash.toFixed(2)),
+    maxDrawdown: Number((maxDd * 100).toFixed(1)),
+    yearly,
+    equity,
+  };
 }
 
 route.post("/backtest", async (c) => {
-  const body = await c.req.json().catch(() => ({})) as { from?: string; to?: string; strategy?: string; pair?: string; period?: string };
-  const { runBacktest } = await import("../bzcoyn/desk/backtest");
+  const body = await c.req.json().catch(() => ({})) as { pair?: string; period?: string };
   const pair = body.pair === "BTCUSD" ? "BTCUSD" : "XAUUSD";
-  const period = body.period || "full";
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-  let fromDate = body.from || "2018-01-01";
-  let toDate = body.to || today;
-  if (period === "today") fromDate = today;
-  if (period === "week") fromDate = new Date(now.getTime() - 7 * 86400_000).toISOString().slice(0, 10);
-  if (period === "month") fromDate = new Date(now.getTime() - 30 * 86400_000).toISOString().slice(0, 10);
-  if (period === "full") fromDate = "2018-01-01";
-
-  let bars;
-  let source = "public daily";
-  const short = period === "today" || period === "week" || period === "month";
-  if (short) {
-    const tf = period === "today" ? "1m" : period === "week" ? "15m" : "1h";
-    const limit = period === "today" ? 500 : 1000;
-    const broker = await fetchBrokerBars(pair, tf, limit);
-    if (broker && broker.length >= 20) {
-      bars = broker;
-      source = `your broker (${tf})`;
-    }
-  }
-  if (!bars) {
-    const yahoo = pair === "BTCUSD" ? "BTC-USD" : "GC=F";
-    bars = await fetchYahooBars(yahoo, fromDate, toDate);
-    source = "public daily (broker has no long history)";
-  }
-  if (!bars || bars.length < 20) return c.json({ error: `Only ${bars?.length || 0} bars. Not enough to score.` }, 400);
+  const period = body.period || "60d";
+  const yahoo = pair === "BTCUSD" ? "BTC-USD" : "GC=F";
+  const spec = period === "7d" ? { interval: "1m", range: "7d", label: "1-minute bars, last 7 days" }
+    : period === "60d" ? { interval: "5m", range: "60d", label: "5-minute bars, last 60 days" }
+    : period === "2y" ? { interval: "1h", range: "730d", label: "1-hour bars, last 2 years" }
+    : { interval: "1d", range: "8y", label: "daily bars, 2018 to today" };
+  const bars = await fetchYahoo(yahoo, spec.interval, spec.range);
+  if (bars.length < 30) return c.json({ error: `Only ${bars.length} bars. Not enough.` }, 400);
 
   const strategies = [
     {
-      id: "breakout",
-      name: "Breakout",
-      onBar(b: Array<{ high: number; low: number; close: number }>, i: number) {
-        const n = 10;
-        if (i < n) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
-        const win = b.slice(i - n, i);
-        const hi = Math.max(...win.map((x) => x.high));
-        const lo = Math.min(...win.map((x) => x.low));
+      id: "flip",
+      name: "Stop-flip scalp",
+      fn: (b: Bar[], i: number): Sig => {
+        if (i < 5) return null;
         const px = b[i].close;
-        const risk = Math.max(px - lo, hi - px, px * 0.003);
-        if (px > hi) return { side: "buy" as const, stopLoss: px - risk, takeProfit: px + risk * 1.5, reason: "break" };
-        if (px < lo) return { side: "sell" as const, stopLoss: px + risk, takeProfit: px - risk * 1.5, reason: "break" };
-        return { side: null, stopLoss: null, takeProfit: null, reason: "inside" };
+        const hi = Math.max(b[i - 1].high, b[i - 2].high);
+        const lo = Math.min(b[i - 1].low, b[i - 2].low);
+        const range = Math.max(hi - lo, px * 0.0004);
+        if (px > hi) return { side: "buy", sl: px - range, tp: px + range * 1.2 };
+        if (px < lo) return { side: "sell", sl: px + range, tp: px - range * 1.2 };
+        return null;
       },
     },
     {
       id: "smc",
       name: "SMC sweep",
-      onBar(b: Array<{ high: number; low: number; close: number }>, i: number) {
-        if (i < 12) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
-        const look = b.slice(i - 10, i - 1);
-        const last = b[i];
+      fn: (b: Bar[], i: number): Sig => {
+        if (i < 8) return null;
+        const look = b.slice(i - 6, i);
         const hi = Math.max(...look.map((x) => x.high));
         const lo = Math.min(...look.map((x) => x.low));
-        const risk = Math.max(last.high - last.low, last.close * 0.002);
-        if (last.low < lo && last.close > lo) return { side: "buy" as const, stopLoss: last.low - risk * 0.3, takeProfit: last.close + risk * 1.5, reason: "sweep" };
-        if (last.high > hi && last.close < hi) return { side: "sell" as const, stopLoss: last.high + risk * 0.3, takeProfit: last.close - risk * 1.5, reason: "sweep" };
-        return { side: null, stopLoss: null, takeProfit: null, reason: "none" };
+        const last = b[i];
+        const range = Math.max(hi - lo, last.close * 0.0005);
+        if (last.low < lo && last.close > lo) return { side: "buy", sl: last.low - range * 0.3, tp: last.close + range };
+        if (last.high > hi && last.close < hi) return { side: "sell", sl: last.high + range * 0.3, tp: last.close - range };
+        return null;
       },
     },
     {
       id: "ema",
       name: "EMA cross",
-      onBar(b: Array<{ close: number }>, i: number) {
-        if (i < 25) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
-        const closes = b.map((x) => x.close);
-        let e9 = closes[0], e21 = closes[0];
-        for (let k = 1; k <= i; k++) { e9 = closes[k] * 0.2 + e9 * 0.8; e21 = closes[k] * 0.0909 + e21 * 0.9091; }
+      fn: (b: Bar[], i: number): Sig => {
+        if (i < 21) return null;
+        let e9 = b[0].close, e21 = b[0].close;
+        for (let k = 1; k <= i; k++) { e9 = b[k].close * 0.2 + e9 * 0.8; e21 = b[k].close * 0.0909 + e21 * 0.9091; }
         const px = b[i].close;
-        const risk = px * 0.004;
-        if (e9 > e21) return { side: "buy" as const, stopLoss: px - risk, takeProfit: px + risk * 1.5, reason: "up" };
-        if (e9 < e21) return { side: "sell" as const, stopLoss: px + risk, takeProfit: px - risk * 1.5, reason: "down" };
-        return { side: null, stopLoss: null, takeProfit: null, reason: "flat" };
+        const risk = px * 0.0015;
+        if (e9 > e21 && b[i].close > b[i].open) return { side: "buy", sl: px - risk, tp: px + risk * 1.4 };
+        if (e9 < e21 && b[i].close < b[i].open) return { side: "sell", sl: px + risk, tp: px - risk * 1.4 };
+        return null;
       },
     },
   ];
-  const chosen = body.strategy && body.strategy !== "all" ? strategies.filter((s) => s.id === body.strategy) : strategies;
-  const START = 10_000;
-  const results = chosen.map((s) => {
-    const run = runBacktest(bars, s, undefined, START);
-    const yearly = yearlyFromTrades(run.trades, START);
-    const wins = run.trades.filter((t) => t.net > 0).length;
-    return {
-      id: s.id,
-      name: s.name,
-      trades: run.trades.length,
-      winRate: run.trades.length ? wins / run.trades.length : 0,
-      net: Number(run.metrics.net.toFixed(2)),
-      ending: Number((START + run.metrics.net).toFixed(2)),
-      yearly,
-    };
-  }).sort((a, b) => b.net - a.net);
-  const best = results[0] || null;
+
+  const results = strategies.map((s) => ({ id: s.id, name: s.name, ...runScalp(bars, s.fn, 100) }))
+    .sort((a, b) => b.net - a.net);
+  const best = results[0];
   return c.json({
     bars: bars.length,
-    source,
+    source: spec.label,
     pair,
     period,
-    from: fromDate,
-    to: toDate,
-    startEquity: START,
-    best: best ? { name: best.name, winRate: best.winRate, net: best.net, ending: best.ending } : null,
+    startEquity: 100,
+    note: period === "full"
+      ? "Daily bars only give one decision a day. Hundreds of thousands of trades need tick data, which is not free for 8 years."
+      : "Finest free history for this range. Trade count follows the bar size.",
+    best: { name: best.name, winRate: best.winRate, net: best.net, ending: best.ending, trades: best.trades },
     results,
   });
 });
