@@ -3,9 +3,6 @@ import { apiFetch, ApiClientError, getDeskToken, setDeskToken } from "@/lib/api"
 import type { DeskBot, DeskSnapshot } from "@/lib/deskTypes";
 import ConnectScreen from "@/sections/ConnectScreen";
 import TickwirePanel from "@/sections/TickwirePanel";
-import AiChartScanner from "@/sections/AiChartScanner";
-import ScannerHistory from "@/sections/ScannerHistory";
-import BacktestLab from "@/sections/BacktestLab";
 
 const SNAPSHOT_KEY = "bzcoyn_desk_snapshot_v1";
 const SCROLL_KEY = "bzcoyn_desk_scroll_y";
@@ -27,8 +24,6 @@ export default function UserApp() {
   const [syncing, setSyncing] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
-  const [section, setSection] = useState<"robot" | "scanner" | "backtest" | "history">("robot");
-
   const unlockedRef = useRef(unlocked);
   const snapshotRef = useRef(snapshot);
   const loadRef = useRef<() => Promise<void>>(async () => {});
@@ -177,64 +172,15 @@ export default function UserApp() {
 
   return (
     <div>
-      <div className="mx-auto max-w-[640px] px-2 pt-3 sm:px-3">
-        <div className="flex items-center gap-2">
-          <div className="flex flex-1 rounded-2xl border border-white/10 bg-black/30 p-1">
-            <button
-              type="button"
-              onClick={() => setSection("robot")}
-              className={`flex-1 rounded-xl py-2 text-sm font-semibold ${section === "robot" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}
-            >
-              Robot
-            </button>
-            <button
-              type="button"
-              onClick={() => setSection("scanner")}
-              className={`flex-1 rounded-xl py-2 text-sm font-semibold ${section === "scanner" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}
-            >
-              AI Scanner
-            </button>
-            <button
-              type="button"
-              onClick={() => setSection("backtest")}
-              className={`flex-1 rounded-xl py-2 text-sm font-semibold ${section === "backtest" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}
-            >
-              Backtest
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSection("history")}
-            className={`rounded-2xl border px-3 py-2 text-xs font-semibold ${section === "history" ? "border-[#00F48E] bg-[#00F48E]/10 text-[#00F48E]" : "border-white/15 text-[#8fb3a0]"}`}
-          >
-            History
-          </button>
-        </div>
-      </div>
-
-      {section === "robot" ? (
-        <TickwirePanel
-          snapshot={snapshot}
-          fresh={fresh}
-          syncing={syncing}
-          dataError={dataError}
-          onRefresh={handleRefresh}
-          onBotChange={handleBotChange}
-          onLocked={lockDevice}
-        />
-      ) : section === "scanner" ? (
-        <div className="mx-auto max-w-[640px] px-2 pb-8 pt-2 sm:px-3">
-          <AiChartScanner />
-        </div>
-      ) : section === "backtest" ? (
-        <div className="mx-auto max-w-[640px] px-2 pb-8 pt-2 sm:px-3">
-          <BacktestLab />
-        </div>
-      ) : (
-        <div className="mx-auto max-w-[640px] px-2 pb-8 pt-2 sm:px-3">
-          <ScannerHistory onBack={() => setSection("scanner")} />
-        </div>
-      )}
+      <TickwirePanel
+        snapshot={snapshot}
+        fresh={fresh}
+        syncing={syncing}
+        dataError={dataError}
+        onRefresh={handleRefresh}
+        onBotChange={handleBotChange}
+        onLocked={lockDevice}
+      />
     </div>
   );
 }
