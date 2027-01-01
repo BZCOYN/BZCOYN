@@ -126,8 +126,8 @@ async function buildSnapshot() {
   if (fiveSocketConfigured()) return buildFiveSocketSnapshot();
   const cfgDiag = configDiagnostics();
   const [verR, posR, dealsR, analysisR] = await Promise.allSettled([
-    verifyDemoAccountCached(1_500),
-    getPositionsCached(700),
+    verifyDemoAccountCached(800),
+    getPositionsCached(400),
     getTodayDealsCached(20_000),
     deskAnalysisCached(),
   ]);
@@ -241,7 +241,7 @@ route.get("/state", async (c) => {
     const useFs = fiveSocketConfigured();
     const snap = await cachedLoad(
       `desk:snapshot:${useFs ? fiveSocketConfig().accountId : tickwireConfig().accountId}`,
-      useFs ? 20_000 : 800,
+      useFs ? 20_000 : 400,
       buildSnapshot,
       { timeoutMs: 12_000, staleForMs: useFs ? 60_000 : 15_000, swr: true },
     );

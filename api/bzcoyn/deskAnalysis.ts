@@ -85,17 +85,11 @@ export function emptyDeskAnalysis(): DeskAnalysis {
   return EMPTY;
 }
 
-/** Cached board. First paint may be empty; the next desk poll fills real candles. */
+/** Never blocks the desk snapshot. Returns the last real board and refreshes candles in the background. */
 export async function deskAnalysisCached(): Promise<DeskAnalysis> {
   if (!tickwireConfigured()) return EMPTY;
   const key = `desk:mtf:${tickwireConfig().accountId}`;
-  const pending = cachedLoad(key, 15_000, loadAnalysis, { timeoutMs: 11_000, staleForMs: 120_000, swr: true });
   const hit = peekCache<DeskAnalysis>(key);
-  if (hit) return pending;
-  return Promise.race([
-    pending,
-    new Promise<DeskAnalysis>((resolve) => {
-      setTimeout(() => resolve(peekCache<DeskAnalysis>(key)?.value ?? EMPTY), 1_800);
-    }),
-  ]);
+  void cachedLoad(key, 15_000, loadAnalysis, { timeoutMs: 11_000, staleForMs: 120_000, swr: true }).catch(() => undefined);
+  return hit?.value ?? EMPTY;
 }

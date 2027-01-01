@@ -1,8 +1,10 @@
-const VERSION = 'bzcoyn-shell-v9-coyn-power';
+const VERSION = 'coyn-power-shell-v10';
 const OFFLINE_SHELL = 'bzcoyn-offline-shell';
 const BRAND_ASSETS = [
   '/brand/icon.png',
   '/brand/coyn-logo.png',
+  '/brand/weltrade-logo.svg',
+  '/brand/weltrade-mark.png',
   '/brand/icon.svg',
   '/brand/bzcoyn-logo-transparent.svg',
   '/brand/chatgpt.svg',
@@ -37,7 +39,7 @@ self.addEventListener('fetch', (event) => {
         return res;
       } catch {
         const cached = await caches.open(OFFLINE_SHELL).then((c) => c.match('/__last_shell'));
-        return cached || new Response('<!doctype html><meta charset="utf-8"><title>BZCOYN offline</title><body style="background:#000;color:#00F48E;font-family:sans-serif;padding:32px">Offline. Reconnect to load BZCOYN.</body>', { headers: { 'Content-Type': 'text/html' } });
+        return cached || new Response('<!doctype html><meta charset="utf-8"><title>COYN POWER 1.0</title><body style="background:#000;color:#fff;font-family:sans-serif;padding:32px">Offline. Reconnect to load COYN POWER 1.0.</body>', { headers: { 'Content-Type': 'text/html' } });
       }
     })());
     return;

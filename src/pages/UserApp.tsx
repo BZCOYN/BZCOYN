@@ -18,7 +18,6 @@ function readCachedSnapshot(): DeskSnapshot | null {
 export default function UserApp() {
   const [snapshot, setSnapshot] = useState<DeskSnapshot | null>(() => readCachedSnapshot());
   const [fresh, setFresh] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const snapshotRef = useRef(snapshot);
   const loadRef = useRef<() => Promise<void>>(async () => {});
@@ -38,30 +37,37 @@ export default function UserApp() {
 
     const schedule = (delay?: number) => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(run, delay ?? 1_500);
+      timer = window.setTimeout(run, delay ?? 700);
     };
 
     const run = async () => {
       if (stopped || inFlight || document.hidden) return;
       inFlight = true;
-      if (!stopped) setSyncing(true);
       try {
-        const s = await apiFetch<DeskSnapshot>("/api/desk/state", { timeoutMs: 11_000 });
+        const s = await apiFetch<DeskSnapshot>("/api/desk/state", { timeoutMs: 8_000 });
         if (!stopped) {
-          setSnapshot(s);
-          snapshotRef.current = s;
+          const prev = snapshotRef.current;
+          const signature = (snap: DeskSnapshot) => JSON.stringify({
+            figures: snap.figures,
+            positions: snap.positions,
+            stats: snap.stats,
+            broker: snap.broker,
+            analysis: snap.analysis,
+            bot: { running: snap.bot.running, phase: snap.bot.phase, status: snap.bot.status, pending: snap.bot.pending, log: snap.bot.log, dailyLossAmount: snap.bot.dailyLossAmount, target: snap.bot.target, lastTickAt: snap.bot.lastTickAt },
+          });
+          if (!prev || signature(prev) !== signature(s)) {
+            setSnapshot(s);
+            snapshotRef.current = s;
+            try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(s)); } catch { /* quota */ }
+          }
           setFresh(true);
           setDataError(null);
-          try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(s)); } catch { /* quota */ }
         }
       } catch (e) {
         if (!stopped) setDataError(e instanceof ApiClientError ? e.message : e instanceof Error ? e.message : "Connection delayed");
       } finally {
         inFlight = false;
-        if (!stopped) {
-          setSyncing(false);
-          schedule();
-        }
+        if (!stopped) schedule();
       }
     };
 
@@ -103,7 +109,7 @@ export default function UserApp() {
     <TickwirePanel
       snapshot={snapshot}
       fresh={fresh}
-      syncing={syncing}
+      syncing={false}
       dataError={dataError}
       onRefresh={handleRefresh}
       onBotChange={handleBotChange}

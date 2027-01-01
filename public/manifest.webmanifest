@@ -1,7 +1,7 @@
 {
-  "name": "BZCOYN AI",
-  "short_name": "BZCOYN",
-  "description": "BZCOYN AI — MT5 scalping robot with real broker execution.",
+  "name": "COYN POWER 1.0",
+  "short_name": "COYN POWER 1.0",
+  "description": "COYN POWER 1.0 — MT5 scalping desk with real broker execution.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

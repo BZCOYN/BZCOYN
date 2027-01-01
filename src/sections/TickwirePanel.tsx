@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { Play, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskPairAnalysis, DeskSnapshot, DeskTfBias, DeskTfName } from "@/lib/deskTypes";
 
@@ -46,44 +47,9 @@ function biasWord(bias: DeskTfBias | null | undefined) {
   return "—";
 }
 
-function alignment(row: DeskPairAnalysis) {
-  const known = TF_ORDER.map((tf) => row.frames?.[tf]).filter((v): v is DeskTfBias => v === "bull" || v === "bear");
-  if (!known.length) return "Waiting on closed candles.";
-  const bulls = known.filter((v) => v === "bull").length;
-  const bears = known.length - bulls;
-  const htf = (["D", "H4", "H1"] as DeskTfName[]).map((tf) => row.frames?.[tf]).filter((v): v is DeskTfBias => v === "bull" || v === "bear");
-  const ltf = (["M15", "M5"] as DeskTfName[]).map((tf) => row.frames?.[tf]).filter((v): v is DeskTfBias => v === "bull" || v === "bear");
-  const htfSide = htf.length && htf.every((v) => v === htf[0]) ? htf[0] : null;
-  const ltfSide = ltf.length && ltf.every((v) => v === ltf[0]) ? ltf[0] : null;
-  if (htfSide && ltfSide && htfSide === ltfSide) {
-    return `Higher frames and the scalp frames are ${htfSide === "bull" ? "bullish" : "bearish"} together.`;
-  }
-  if (htfSide && ltfSide && htfSide !== ltfSide) {
-    return `Higher frames ${htfSide === "bull" ? "bullish" : "bearish"}, scalp frames ${ltfSide === "bull" ? "bullish" : "bearish"}.`;
-  }
-  if (bulls && bears) return `${bulls} bullish · ${bears} bearish across the board.`;
-  return bulls ? "The readable frames are bullish." : "The readable frames are bearish.";
-}
-
-function PriceCell({ value }: { value: string | null }) {
-  const prev = useRef<string | null>(null);
-  const [flash, setFlash] = useState<"up" | "down" | null>(null);
-  useEffect(() => {
-    if (value == null || prev.current == null || value === prev.current) {
-      prev.current = value;
-      return;
-    }
-    const up = Number(value) > Number(prev.current);
-    prev.current = value;
-    setFlash(up ? "up" : "down");
-    const t = window.setTimeout(() => setFlash(null), 700);
-    return () => window.clearTimeout(t);
-  }, [value]);
-  return (
-    <span className={`font-mono text-[13px] tabular-nums ${flash === "up" ? "desk-flash-up" : flash === "down" ? "desk-flash-down" : "text-white"}`}>
-      {value ?? "—"}
-    </span>
-  );
+function isWeltrade(snapshot: DeskSnapshot | null) {
+  const name = `${snapshot?.broker?.brokerName || ""} ${snapshot?.broker?.server || ""}`.toLowerCase();
+  return name.includes("weltrade");
 }
 
 function MoneyLimit({ label, saved, editing, draft, onDraft, onEdit, onSave }: {
@@ -101,7 +67,7 @@ function MoneyLimit({ label, saved, editing, draft, onDraft, onEdit, onSave }: {
         <span>{label}</span>
         <span className="flex items-center gap-2">
           <span className="font-mono text-white">{saved}</span>
-          <button type="button" onClick={onEdit} className="border border-white/15 px-2 py-1 text-white/70">Edit</button>
+          <button type="button" onClick={onEdit} className="rounded-lg border border-white/15 px-2 py-1 text-white/70">Edit</button>
         </span>
       </div>
     );
@@ -113,14 +79,14 @@ function MoneyLimit({ label, saved, editing, draft, onDraft, onEdit, onSave }: {
         value={draft}
         onChange={(e) => onDraft(e.target.value.replace(/[^0-9.]/g, ""))}
         onBlur={(e) => onSave(e.currentTarget.value)}
-        onKeyDown={(e) => { if (e.key === "Enter") { e.currentTarget.blur(); } }}
-        className="w-20 border border-white/15 bg-black px-2 py-1.5 text-right font-mono text-white"
+        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+        className="w-20 rounded-lg border border-white/15 bg-black px-2 py-1.5 text-right font-mono text-white"
       />
     </label>
   );
 }
 
-export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onRefresh, onBotChange }: TickwirePanelProps) {
+export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, onBotChange }: TickwirePanelProps) {
   const bot = snapshot?.bot ?? null;
   const live = Boolean(bot?.running);
   const [busy, setBusy] = useState(false);
@@ -153,8 +119,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
     pair, label: PAIR_LABEL[pair], bid: null, ask: null, frames: { D: null, H4: null, H1: null, M30: null, M15: null, M5: null },
   }));
   const floating = stats?.floatingProfit ?? null;
-  const shownPnl = figures ? floating : null;
-  const pnlTone = shownPnl == null || shownPnl === 0 ? "text-white" : shownPnl > 0 ? "text-[#00F48E]" : "text-[#ff4d5e]";
+  const pnlColor = floating == null || floating === 0 ? "text-white" : floating > 0 ? "text-blue-400" : "text-red-400";
 
   async function toggle() {
     if (busy) return;
@@ -169,10 +134,9 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         });
         onBotChange(updated);
       } else {
-        const symbols = [...DEFAULT_PAIRS];
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols, useAi: true, target: savedTarget || 0, mode: "hft", lotSize: shownLot || "0.01", autoLot, orders: 1, basket: 0, overall: 0, maxOpenLots: 0, maxMarginUsagePct: 0, maxDailyLossPct: 0, liveEnabled: false, multiOrder: false }),
+          body: JSON.stringify({ symbols: [...DEFAULT_PAIRS], useAi: true, target: savedTarget || 0, mode: "hft", lotSize: shownLot || "0.01", autoLot, orders: 1, basket: 0, overall: 0, maxOpenLots: 0, maxMarginUsagePct: 0, maxDailyLossPct: 0, liveEnabled: false, multiOrder: false }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -280,74 +244,71 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   }
 
   const logs = bot?.log || [];
+  const weltrade = isWeltrade(snapshot);
 
   return (
-    <div className="min-h-100dvh bg-black text-[#f3f3f3]">
-      <div className="mx-auto w-full max-w-[430px] px-4 pb-12 pt-5">
-        <header className="flex items-end justify-between border-b border-[#00F48E]/25 pb-3">
-          <div className="flex items-center gap-3">
-            <img src="/brand/coyn-logo.png" alt="COYN POWER" className="h-11 w-11 object-contain" />
+    <div className="min-h-100dvh bg-black text-white">
+      <div className="mx-auto w-full max-w-[560px] px-3 pb-10 pt-4">
+        <header className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <img src="/brand/coyn-logo.png" alt="COYN POWER" className="h-10 w-10 object-contain" />
             <div>
-              <p className="text-[15px] font-semibold tracking-[0.04em]">COYN POWER</p>
-              <p className="mt-0.5 text-[10px] uppercase tracking-[0.22em] text-[#00F48E]">M5 scalping desk</p>
+              <p className="text-sm font-semibold tracking-wide">COYN POWER 1.0</p>
+              <p className="text-[10px] uppercase tracking-[0.18em] text-white/45">{fresh ? "Live" : "Connecting"}</p>
             </div>
           </div>
           <div className="text-right">
             <p className="font-mono text-[12px] text-white/80">{clock}</p>
-            <p className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px] uppercase tracking-[0.16em] text-white/45">
-              <span className={`h-1.5 w-1.5 rounded-full ${fresh ? "bg-[#00F48E] desk-live-dot" : "bg-white/30"}`} />
-              {fresh ? (syncing ? "Updating" : live ? "Scanning" : "Live") : "Connecting"}
-            </p>
+            <span className={`mt-1 inline-block rounded-full border px-2.5 py-1 text-[11px] ${live ? "border-blue-500/50 text-blue-400" : "border-white/15 text-white/50"}`}>
+              {live ? "Running" : "Idle"}
+            </span>
           </div>
         </header>
 
-        <section className="mt-4 grid grid-cols-3 gap-px bg-[#00F48E]/20">
-          <div className="bg-black px-2.5 py-2.5">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-white/40">Balance</p>
-            <p className="mt-1 font-mono text-[13px] font-medium">{money(figures?.balance, figures?.currency)}</p>
+        <section className="mt-4 grid grid-cols-3 gap-2">
+          <div className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
+            <p className="text-[10px] uppercase tracking-wider text-white/40">Balance</p>
+            <p className="mt-1 font-mono text-sm font-semibold">{money(figures?.balance, figures?.currency)}</p>
           </div>
-          <div className="bg-black px-2.5 py-2.5">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-white/40">Equity</p>
-            <p className="mt-1 font-mono text-[13px] font-medium text-[#00F48E]">{money(figures?.equity, figures?.currency)}</p>
+          <div className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
+            <p className="text-[10px] uppercase tracking-wider text-white/40">Equity</p>
+            <p className="mt-1 font-mono text-sm font-semibold text-blue-400">{money(figures?.equity, figures?.currency)}</p>
           </div>
-          <div className="bg-black px-2.5 py-2.5">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-white/40">Open P&L</p>
-            <p className={`mt-1 font-mono text-[13px] font-medium ${pnlTone}`}>{money(shownPnl, figures?.currency)}</p>
+          <div className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
+            <p className="text-[10px] uppercase tracking-wider text-white/40">Open P&L</p>
+            <p className={`mt-1 font-mono text-sm font-semibold ${pnlColor}`}>{money(floating, figures?.currency)}</p>
           </div>
         </section>
 
-        <p className="mt-2 text-[11px] text-white/40">
-          {snapshot?.broker?.login ? `#${snapshot.broker.login}` : "Account waiting"} · {snapshot?.broker?.server || "broker not linked"} · {snapshot?.broker?.connected ? "connected" : "checking"}
-          {snapshot?.broker?.isDemo === false ? " · live orders stay off" : snapshot?.broker?.isDemo ? " · demo" : ""}
-        </p>
+        <div className="mt-2 flex items-center gap-2 text-[11px] text-white/40">
+          {weltrade && <img src="/brand/weltrade-logo.svg" alt="Weltrade" className="h-5 w-auto" />}
+          <p>
+            {snapshot?.broker?.login ? `#${snapshot.broker.login}` : "Account"} · {snapshot?.broker?.server || "Linked"} · {snapshot?.broker?.connected ? "connected" : "checking"}
+            {snapshot?.broker?.isDemo ? " · demo" : ""}
+          </p>
+        </div>
 
-        <section className="mt-5 border border-white/10 px-3 py-3">
-          <div className="flex items-start justify-between gap-3">
+        <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-[13px] font-semibold">{live ? "Robot scanning" : "Robot idle"}</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-white/45">Closed M5 entries with CP Structure. Stop and lot stay as set.</p>
+              <p className="text-sm font-semibold">Start</p>
+              <p className="mt-0.5 text-[11px] text-white/45">Scans four pairs with CP Structure.</p>
             </div>
-            <span className={`shrink-0 border px-2 py-1 text-[10px] uppercase tracking-[0.14em] ${live ? "border-[#00F48E]/50 text-[#00F48E]" : "border-white/15 text-white/40"}`}>
-              {live ? "On" : "Off"}
-            </span>
-          </div>
-          <button type="button" onClick={() => void toggle()} disabled={busy} className={`mt-4 flex min-h-12 w-full items-center justify-center text-[13px] font-semibold tracking-wide ${live ? "bg-[#ff4d5e] text-white" : "bg-[#00F48E] text-black"} disabled:opacity-50`}>
-            {busy ? "Working…" : live ? "Stop" : "Start"}
-          </button>
-          <div className="mt-3 flex items-center gap-2 text-[11px] text-white/50">
-            <label className="flex items-center gap-2">
-              Lot
-              <input value={shownLot} onChange={(e) => setLot(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="w-16 border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
-            </label>
-            <button
-              type="button"
-              disabled={live}
-              onClick={() => setAutoLot((v) => !v)}
-              className={`border px-2 py-1.5 ${autoLot ? "border-[#00F48E] text-[#00F48E]" : "border-white/15 text-white/50"}`}
-              title="Raise the lot as the balance grows"
-            >
-              Auto
-            </button>
+            <div className="flex items-center gap-2 text-[11px] text-white/50">
+              <label>
+                Lot
+                <input value={shownLot} onChange={(e) => setLot(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-16 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+              </label>
+              <button
+                type="button"
+                disabled={live}
+                onClick={() => setAutoLot((v) => !v)}
+                className={`rounded-lg border px-2 py-1.5 ${autoLot ? "border-blue-500 text-blue-400" : "border-white/15 text-white/50"}`}
+                title="Raise the lot as the balance grows"
+              >
+                Auto
+              </button>
+            </div>
           </div>
           <div className="mt-3 space-y-2">
             <MoneyLimit label="Daily loss ($)" saved={savedLoss} editing={lossEdit || !(savedLoss > 0)} draft={lossEdit || !(savedLoss > 0) ? dailyLoss : String(savedLoss)} onDraft={setDailyLoss} onEdit={() => { setDailyLoss(String(savedLoss)); setLossEdit(true); }} onSave={(value) => void saveLimits(value, targetEdit || !(savedTarget > 0) ? profitTarget : String(savedTarget))} />
@@ -355,123 +316,113 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <p className="text-[10px] text-white/35">0 means off. A new amount starts counting from now.</p>
           </div>
           {bot?.phase && (bot.phase.includes("Daily loss reached") || bot.phase.includes("Profit target reached")) && (
-            <p className="mt-2 text-[11px] text-[#ff4d5e]">{bot.phase}</p>
+            <p className="mt-2 text-[11px] text-red-400">{bot.phase}</p>
           )}
-          {(err || dataError) && <p className="mt-2 text-xs text-[#ff4d5e]">{err || dataError}</p>}
+          <button type="button" onClick={() => void toggle()} disabled={busy} className={`mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${live ? "bg-red-600 text-white" : "bg-blue-600 text-white"} disabled:opacity-50`}>
+            {busy ? "Working…" : live ? <><Square className="h-4 w-4" /> Stop</> : <><Play className="h-4 w-4" /> Start</>}
+          </button>
+          {(err || dataError) && <p className="mt-2 text-xs text-red-400">{err || dataError}</p>}
         </section>
 
-        <section className="mt-5">
-          <div className="flex items-center justify-between gap-2">
-            <button type="button" onClick={() => void breakEven()} className="border border-white/15 px-2.5 py-1.5 text-[11px] text-white/80" title="Moves the stop to entry plus the spread on every open trade that is in profit beyond the broker minimum stop distance. This is not a trailing stop. The robot also does this automatically at +1R.">
-              Break even
-            </button>
-            <h2 className="text-[13px] font-semibold tracking-wide">Live trades</h2>
-            <button type="button" onClick={() => void closeAll()} className="border border-[#ff4d5e]/45 px-2.5 py-1.5 text-[11px] text-[#ff4d5e]">
-              Close all
-            </button>
-          </div>
-          <p className="mt-1 text-right font-mono text-[12px] text-white/70">Floating {money(shownPnl, figures?.currency)}</p>
-          <p className="mt-1 text-[10px] leading-snug text-white/35">Break even moves SL to entry plus spread on each open trade that is past the broker minimum stop distance. Auto break-even still waits for +1R. It does not trail.</p>
-          {beNote && <p className="mt-1 text-[11px] text-white/50">{beNote}</p>}
-          <div className="mt-2 space-y-px bg-white/10">
-            {positions.length === 0 && <p className="bg-black px-1 py-4 text-xs text-white/40">No open trades.</p>}
-            {positions.map((p) => (
-              <div key={p.id} className="flex items-center justify-between bg-black py-3">
-                <div>
-                  <p className="text-[13px] font-medium">{pairName(p.symbol, p.base)}</p>
-                  <p className={`mt-0.5 text-[11px] uppercase tracking-[0.14em] ${p.side === "buy" ? "text-[#00F48E]" : "text-[#ff4d5e]"}`}>
-                    {p.side}{p.grade ? ` · ${p.grade}` : ""}
-                  </p>
-                  <p className="mt-0.5 text-[10px] text-white/40">{p.comment || "—"}</p>
-                </div>
-                <div className="text-right">
-                  <p className={`font-mono text-[14px] ${p.netProfit >= 0 ? "text-[#00F48E]" : "text-[#ff4d5e]"}`}>{money(p.netProfit, figures?.currency)}</p>
-                  <button type="button" onClick={() => void closeOne(p.id)} className="mt-1 text-[11px] text-[#ff4d5e]">Close</button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="mt-5">
-          <div className="mb-2 flex items-baseline justify-between">
-            <h2 className="text-[13px] font-semibold tracking-wide">Scanning</h2>
-            <span className="text-[10px] uppercase tracking-[0.16em] text-white/35">Bid</span>
-          </div>
-          <div className="divide-y divide-white/10 border-y border-white/10">
-            {analysis.map((row) => {
+        <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
+          <p className="text-sm font-semibold">{live ? "Scanning" : "Idle"}</p>
+          <p className="mt-1 text-[11px] text-white/55">{live ? (bot?.phase || "Scanning the four pairs.") : "Start the robot to scan FX Vol 20, FX Vol 60, FlipX 4, and FlipX 5."}</p>
+          <div className="mt-3 space-y-2">
+            {analysis.map((row: DeskPairAnalysis) => {
               const pending = bot?.pending?.find((s) => s.base === row.pair);
               return (
-                <div key={row.pair} className="py-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[13px] text-white/80">{row.label}</span>
-                    <PriceCell value={row.bid} />
+                <div key={row.pair}>
+                  <div className="flex items-start justify-between gap-3 text-[11px]">
+                    <span className="text-white/70">{row.label}</span>
+                    <span className="text-right font-mono text-white/70">{row.bid ?? "—"}</span>
                   </div>
-                  <p className="mt-1 text-[11px] text-white/45">{live ? (bot?.status?.[row.pair] || "Waiting for first scan") : "Start the robot to scan this pair."}</p>
+                  <p className="text-right text-[11px] text-white/45">{live ? (bot?.status?.[row.pair] || "Waiting for first scan") : "Start the robot to scan this pair."}</p>
                   {pending && (
-                    <div className="mt-1.5 flex items-center gap-2">
+                    <div className="mt-1 flex items-center justify-end gap-2">
                       <span className="text-[11px] text-white/70">{pending.grade} {pending.side.toUpperCase()}</span>
-                      <button type="button" onClick={() => void decide(row.pair, "allow")} className="border border-[#00F48E]/50 px-2 py-1 text-[11px] text-[#00F48E]">Allow</button>
-                      <button type="button" onClick={() => void decide(row.pair, "deny")} className="border border-white/20 px-2 py-1 text-[11px] text-white/70">Deny</button>
+                      <button type="button" onClick={() => void decide(row.pair, "allow")} className="rounded-lg border border-blue-500/50 px-2 py-1 text-[11px] text-blue-400">Allow</button>
+                      <button type="button" onClick={() => void decide(row.pair, "deny")} className="rounded-lg border border-white/15 px-2 py-1 text-[11px] text-white/70">Deny</button>
                     </div>
                   )}
                 </div>
               );
             })}
           </div>
-          {live && <p className="mt-2 text-[11px] text-white/55">{bot?.phase || "Scanning the four pairs."}</p>}
-          {bot?.lastTickAt && live && <p className="mt-1 text-[10px] text-white/30">Last check {new Date(bot.lastTickAt).toLocaleTimeString("en-GB", { timeZone: "Africa/Johannesburg" })}</p>}
+          {bot?.lastTickAt && live && <p className="mt-2 text-[10px] text-white/30">Last check {new Date(bot.lastTickAt).toLocaleTimeString("en-GB", { timeZone: "Africa/Johannesburg" })}</p>}
         </section>
 
-        <section className="mt-5">
-          <div className="mb-2 flex items-baseline justify-between">
-            <h2 className="text-[13px] font-semibold tracking-wide">Multi-timeframe</h2>
-            <span className="text-[10px] uppercase tracking-[0.16em] text-white/35">Closed bars</span>
+        <section className="mt-4">
+          <div className="flex items-center justify-between gap-2">
+            <button type="button" onClick={() => void breakEven()} className="rounded-lg border border-white/15 px-2.5 py-1.5 text-[11px] text-white/80" title="Moves the stop to entry plus the spread on every open trade that is in profit beyond the broker minimum stop distance. This is not a trailing stop. The robot also does this automatically at +1R.">
+              Break even
+            </button>
+            <h2 className="text-sm font-semibold">Live trades</h2>
+            <button type="button" onClick={() => void closeAll()} className="rounded-lg border border-red-500/40 px-2.5 py-1.5 text-[11px] text-red-400">
+              Close all
+            </button>
           </div>
-          <div className="overflow-hidden border border-white/10">
-            <div className="grid grid-cols-6 bg-white/[0.03] px-2 py-1.5 text-center text-[9px] uppercase tracking-[0.12em] text-white/40">
-              {TF_ORDER.map((tf) => <span key={tf}>{tf}</span>)}
-            </div>
-            {analysis.map((row) => (
-              <div key={row.pair} className="border-t border-white/10 px-2 py-2">
-                <p className="mb-1 text-[11px] text-white/70">{row.label}</p>
-                <div className="grid grid-cols-6 items-center text-center">
-                  {TF_ORDER.map((tf) => {
-                    const bias = row.frames?.[tf] ?? null;
-                    const tone = bias === "bull" ? "text-[#00F48E]" : bias === "bear" ? "text-[#ff4d5e]" : "text-white/25";
-                    return <span key={tf} className={`font-mono text-[10px] font-medium ${tone}`}>{biasWord(bias)}</span>;
-                  })}
+          <p className="mt-1 text-right font-mono text-[12px] text-white/60">Floating {money(floating, figures?.currency)}</p>
+          <p className="mt-1 text-[10px] leading-snug text-white/35">Break even moves SL to entry plus spread on each open trade that is past the broker minimum stop distance. Auto break-even still waits for +1R. It does not trail.</p>
+          {beNote && <p className="mt-1 text-[11px] text-white/50">{beNote}</p>}
+          <div className="mt-2 max-h-80 space-y-2 overflow-y-auto pr-1">
+            {positions.length === 0 && <p className="rounded-2xl border border-white/10 bg-[#0b0b0b] px-3 py-4 text-xs text-white/40">No open trades.</p>}
+            {positions.map((p) => (
+              <div key={p.id} className="flex items-center justify-between rounded-2xl border border-white/10 bg-[#0b0b0b] px-3 py-3">
+                <div>
+                  <p className="text-sm font-semibold">{pairName(p.symbol, p.base)} <span className={p.side === "buy" ? "text-blue-400" : "text-red-400"}>{p.side}</span>{p.grade ? <span className="text-white/45"> · {p.grade}</span> : null}</p>
+                  <p className="text-[11px] text-white/40">{p.comment || "—"}</p>
                 </div>
-                <p className="mt-1 text-[10px] leading-snug text-white/40">{alignment(row)}</p>
+                <div className="text-right">
+                  <p className={`font-mono text-sm ${p.netProfit >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(p.netProfit, figures?.currency)}</p>
+                  <button type="button" onClick={() => void closeOne(p.id)} className="mt-1 text-[11px] text-red-400">Close</button>
+                </div>
               </div>
             ))}
           </div>
         </section>
 
-        <section className="mt-5">
-          <button type="button" onClick={() => setSafetyOpen((v) => !v)} className="flex w-full items-center justify-between text-[13px] font-semibold">
-            <span>Safety</span>
-            <span className="text-[11px] font-normal text-white/40">{safetyOpen ? "Close" : "Open"}</span>
-          </button>
+        <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
+          <div className="flex items-baseline justify-between">
+            <h2 className="text-sm font-semibold">Multi-timeframe</h2>
+            <span className="text-[10px] uppercase tracking-wider text-white/35">Closed bars</span>
+          </div>
+          <div className="mt-2 grid grid-cols-6 text-center text-[9px] uppercase tracking-wider text-white/35">
+            {TF_ORDER.map((tf) => <span key={tf}>{tf}</span>)}
+          </div>
+          <div className="mt-2 space-y-3">
+            {analysis.map((row) => (
+              <div key={row.pair}>
+                <p className="text-[11px] text-white/70">{row.label}</p>
+                <div className="mt-1 grid grid-cols-6 text-center">
+                  {TF_ORDER.map((tf) => {
+                    const bias = row.frames?.[tf] ?? null;
+                    const tone = bias === "bull" ? "text-blue-400" : bias === "bear" ? "text-red-400" : "text-white/25";
+                    return <span key={tf} className={`font-mono text-[10px] ${tone}`}>{biasWord(bias)}</span>;
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="mt-4">
+          <button type="button" onClick={() => setSafetyOpen((v) => !v)} className="text-sm font-semibold">Safety</button>
           {safetyOpen && (
-            <div className="mt-2 space-y-2 border border-white/10 p-3 text-[11px] text-white/60">
+            <div className="mt-2 space-y-2 rounded-2xl border border-white/10 bg-[#0b0b0b] p-3 text-[11px] text-white/60">
               <p>Emergency shutdown stops the robot and cancels pending signals. It does not close open trades. Use Close all for that.</p>
-              <input value={safetyConfirm} onChange={(e) => setSafetyConfirm(e.target.value)} placeholder="Type EMERGENCY" className="w-full border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
-              <button type="button" onClick={() => void emergency()} className="min-h-10 w-full border border-[#ff4d5e]/45 text-[12px] text-[#ff4d5e]">Emergency shutdown</button>
+              <input value={safetyConfirm} onChange={(e) => setSafetyConfirm(e.target.value)} placeholder="Type EMERGENCY" className="w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+              <button type="button" onClick={() => void emergency()} className="flex min-h-10 w-full items-center justify-center rounded-xl border border-red-500/40 text-sm text-red-400">Emergency shutdown</button>
             </div>
           )}
         </section>
 
-        <section className="mt-5">
-          <button type="button" onClick={() => setLogsOpen((v) => !v)} className="flex w-full items-center justify-between text-[13px] font-semibold">
-            <span>Tape log</span>
-            <span className="text-[11px] font-normal text-white/40">{logsOpen ? "Close" : "Open"}</span>
-          </button>
+        <section className="mt-4">
+          <button type="button" onClick={() => setLogsOpen((v) => !v)} className="text-sm font-semibold">Logs</button>
           {logsOpen && (
-            <div className="mt-2 max-h-64 space-y-1 overflow-auto border border-white/10 p-3">
+            <div className="mt-2 max-h-64 space-y-1 overflow-auto rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
               {logs.length === 0 && <p className="text-xs text-white/40">No logs yet.</p>}
               {logs.map((l, i) => (
-                <p key={`${l.at}-${i}`} className={`text-[11px] leading-relaxed ${l.kind === "error" ? "text-[#ff4d5e]" : l.kind === "trade" ? "text-[#00F48E]" : "text-white/60"}`}>
+                <p key={`${l.at}-${i}`} className={`text-[11px] leading-relaxed ${l.kind === "error" ? "text-red-400" : l.kind === "trade" ? "text-blue-300" : "text-white/60"}`}>
                   {l.text}
                 </p>
               ))}
