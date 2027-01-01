@@ -730,7 +730,9 @@ route.post("/connection/test", async (c) => {
     } catch {
       notes.push("Tickwire did not answer. Not connected.");
     }
-  } else notes.push("Tickwire key or account ID is missing. Not connected.");
+  } else if (!apiKey && !accountId) notes.push("Tickwire API key and account ID are missing. Not connected.");
+  else if (!apiKey) notes.push("Tickwire API key is missing. Not connected.");
+  else notes.push("Tickwire account ID is missing. Not connected.");
   if (fsKey && fsAccount) {
     try {
       const base = fiveSocketConfig().baseUrl;
