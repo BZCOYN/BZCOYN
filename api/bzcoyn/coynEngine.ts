@@ -9,10 +9,11 @@ import {
 import { verifyDemoAccountCached, verifyTradingAccount, getSpecCached, modifyTickwirePosition, closeTickwirePosition } from "./tickwireTrading";
 import { cachedLoad, invalidateCache } from "./cache";
 import {
-  prepContext, pickLiveSignal, liveHitsOnLastBar, reanchorStops, resampleBars, STRATEGY_LABELS, STRATEGY_IDS, type Bar, type StrategyId,
+  prepContext, pickStructuredSignal, reanchorStops, resampleBars, STRATEGY_LABELS, STRATEGY_IDS, type Bar, type StrategyId,
 } from "./syntxStrategies";
-import { gradeComment, gradeFromComment, gradeSetup, isTradableGrade, type GradeOrderMap } from "./setupGrade";
-import { exposureAllows, tradingAllowed, type AccountRiskSettings } from "./accountRisk";
+import { gradeFromComment } from "./setupGrade";
+import { dailyLossAllows, exposureAllows, tradingAllowed, type AccountRiskSettings } from "./accountRisk";
+import { h1Structure, structureAllows } from "./marketStructure";
 import {
   BREAK_EVEN_R, COYN_MAGIC, KNOWN_SPECS, brokerMinStopDistance, decideBreakEven,
   isCoynPosition, nextAutoLot, normalizeLot, splitLot, widenStopToBrokerMin,
@@ -35,8 +36,8 @@ export interface CoynTickInput {
   lastAutoLot: number | null;
   pairStrategies: Record<string, StrategyId[]>;
   multiOrder: boolean;
-  gradeOrders: GradeOrderMap;
   risk: AccountRiskSettings;
+  dayStartEquity: number;
   equity: number;
   margin: number;
   isDemo: boolean | null;
@@ -142,6 +143,28 @@ function roundPx(px: number, digits: number): number {
   return Number(px.toFixed(digits));
 }
 
+async function syncManualStops(positions: TwPosition[], onLog: (e: CoynLog) => void) {
+  const bySymbol = new Map<string, TwPosition[]>();
+  for (const p of positions) {
+    const list = bySymbol.get(p.symbol) || [];
+    list.push(p);
+    bySymbol.set(p.symbol, list);
+  }
+  for (const [symbol, list] of bySymbol) {
+    const donor = list.find((p) => isCoynPosition(p) && p.stopLoss != null && p.stopLoss > 0);
+    if (!donor || donor.stopLoss == null) continue;
+    for (const p of list) {
+      if (isCoynPosition(p)) continue;
+      const side: "buy" | "sell" = String(p.type).toUpperCase().includes("SELL") ? "sell" : "buy";
+      const donorSide: "buy" | "sell" = String(donor.type).toUpperCase().includes("SELL") ? "sell" : "buy";
+      if (side !== donorSide) continue;
+      if (p.stopLoss != null && Math.abs(p.stopLoss - donor.stopLoss) < 1e-8) continue;
+      const r = await modifyTickwirePosition(String(p.id), donor.stopLoss, p.takeProfit ?? donor.takeProfit ?? null, `coyn-sync-sl-${p.id}-${Math.floor(Date.now() / 30_000)}`);
+      if (r.ok) onLog({ kind: "trade", symbol, text: `Manual ${symbol} #${p.id} got the same SL ${donor.stopLoss} as the other ${symbol} trade.` });
+    }
+  }
+}
+
 async function maybeAutoBreakEven(positions: TwPosition[], onLog: (e: CoynLog) => void) {
   for (const p of positions) {
     if (!isCoynPosition(p)) continue;
@@ -227,7 +250,12 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   }
   const gate = tradingAllowed({ isDemo: v.isDemo, liveEnabled: input.risk.liveEnabled, emergencyStop: input.risk.emergencyStop });
   if (!gate.ok) {
-    input.onLog({ kind: "skip", text: gate.reason });
+    logOnce(input.onLog, gate.reason);
+    return;
+  }
+  const day = dailyLossAllows({ startEquity: input.dayStartEquity, equity: input.equity, maxDailyLossPct: input.risk.maxDailyLossPct });
+  if (!day.ok) {
+    logOnce(input.onLog, day.reason);
     return;
   }
 
@@ -237,11 +265,12 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     return;
   }
 
+  await syncManualStops(positions, input.onLog);
   await maybeAutoBreakEven(positions, input.onLog);
 
   let openCount = positions.length;
   let openLots = positions.reduce((s, p) => s + (Number(p.volume) || 0), 0);
-  const slotCap = input.multiOrder ? Math.max(input.orders, 4) : input.orders;
+  const slotCap = input.orders;
   let slots = Math.max(0, slotCap - openCount);
   const cap = exposureAllows({
     openLots, addLots: 0, maxOpenLots: input.risk.maxOpenLots,
@@ -297,9 +326,8 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
 
     const spread = Math.max(0, price.ask - price.bid);
     const ctx = prepContext(m5, m15, h1, spread);
-    const enabled = (input.pairStrategies[base] || [...STRATEGY_IDS]).filter((id): id is StrategyId => (STRATEGY_IDS as readonly string[]).includes(id));
-    const hits = liveHitsOnLastBar(ctx, enabled);
-    const sig = pickLiveSignal(ctx, enabled);
+    const enabled = (input.pairStrategies[base] || ["alchemist_msnr", "trendline_break_pocket", "failure_wave_scalp", "crt_candle_range"]).filter((id): id is StrategyId => (STRATEGY_IDS as readonly string[]).includes(id) && id !== "liquidity_sweep_trap");
+    const sig = pickStructuredSignal(ctx, enabled);
     lastBarByPair.set(base, last.timeMs);
 
     if (!sig) {
@@ -315,6 +343,13 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       continue;
     }
 
+    const structure = h1Structure(h1);
+    if (!structureAllows(sig.side, structure.bias)) {
+      input.onStatus(base, structure.note);
+      logOnce(input.onLog, `Skip ${base}: ${sig.side} blocked. ${structure.note}.`, base);
+      continue;
+    }
+
     const fill = sig.side === "buy" ? price.ask : price.bid;
     const anchored = reanchorStops(sig, fill);
     const sp = specOrKnown(base, spec);
@@ -324,7 +359,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     stop = roundPx(stop, sp.digits);
     target = roundPx(target, sp.digits);
 
-    const lot = input.autoLot
+    const requested = input.autoLot
       ? nextAutoLot({
           baseLot: input.lotSize,
           balance: input.balance,
@@ -333,30 +368,29 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
           minVolume: sp.minVolume,
           step: sp.volumeStep,
         })
-      : normalizeLot(input.lotSize, sp.minVolume, sp.volumeStep);
-    if (input.autoLot) input.onAutoLot(lot);
-
-    const graded = gradeSetup({
-      side: sig.side, hits, h1, fill, stop, target,
-      multiOrder: input.multiOrder, gradeOrders: input.gradeOrders,
-    });
-    if (!isTradableGrade(graded.grade)) {
-      input.onStatus(base, `Skip grade ${graded.grade}`);
-      logOnce(input.onLog, `Skip ${base}: grade ${graded.grade} is not A+ or A.`, base);
+      : input.lotSize;
+    if (requested + 1e-12 < sp.minVolume) {
+      logOnce(input.onLog, `Skip ${base}: lot ${requested} is below broker minimum ${sp.minVolume}. Lot was not raised.`, base);
       continue;
     }
-    const wanted = graded.orders;
-    let opened = 0;
+    const lot = normalizeLot(requested, sp.minVolume, sp.volumeStep);
+    if (lot > requested + 1e-9) {
+      logOnce(input.onLog, `Skip ${base}: broker minimum would raise lot from ${requested} to ${lot}.`, base);
+      continue;
+    }
+    if (input.autoLot) input.onAutoLot(lot);
+
+    const wanted = 1;
     const label = STRATEGY_LABELS[sig.strategy as StrategyId] || sig.strategy;
     input.onLog({
       kind: "trade",
       symbol: base,
-      text: `${label} ${sig.side.toUpperCase()} ${symbol} grade ${graded.grade} (${graded.points} pts: ${graded.reasons.join("; ")}) entry ${fill} SL ${stop} TP ${target} lot ${lot} × ${wanted} · ${sig.reason}`,
+      text: `${sig.side === "buy" ? "Buy" : "Sell"} ${symbol} because ${label} fired and ${structure.note}. One order, lot ${lot}, SL ${stop}, TP ${target}.`,
     });
 
     for (let n = 0; n < wanted; n++) {
       if (slots <= 0) {
-        logOnce(input.onLog, `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened} because the orders cap had no remaining slots.`, base);
+        logOnce(input.onLog, `Orders cap ${slotCap} is full; setup on ${base} was not opened.`, base);
         break;
       }
       const room = exposureAllows({
@@ -365,11 +399,10 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
         openCount, maxPositions: slotCap,
       });
       if (!room.ok) {
-        logOnce(input.onLog, `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened}. ${room.reason}`, base);
+        logOnce(input.onLog, room.reason, base);
         break;
       }
       const chunks = splitLot(lot, sp.maxVolume, sp.minVolume, sp.volumeStep);
-      let placedThis = false;
       for (const chunk of chunks) {
         if (slots <= 0) {
           input.onLog({ kind: "skip", symbol: base, text: `Orders cap ${input.orders} reached; remaining split volume not sent.` });
@@ -382,7 +415,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
           volume: chunk,
           stopLoss: stop,
           takeProfit: target,
-          comment: gradeComment(graded.grade),
+          comment: "COYN POWER 1.0",
           magic: COYN_MAGIC,
           fillingModes: ["ORDER_FILLING_FOK"],
         };
@@ -391,27 +424,21 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
           slots -= 1;
           openCount += 1;
           openLots += chunk;
-          placedThis = true;
           lastSignalBarByStrat.set(gapKey, sig.idx);
           if (sent.positionId) {
             initialRiskByPos.set(String(sent.positionId), Math.abs(fill - stop));
-            strategyByPos.set(String(sent.positionId), `${label} · ${graded.grade}`);
-            gradeByPos.set(String(sent.positionId), graded.grade);
+            strategyByPos.set(String(sent.positionId), label);
           }
           input.onLog({
             kind: "trade",
             symbol: base,
-            text: `Filled ${sig.side.toUpperCase()} ${chunk} ${symbol} @ ${sent.price ?? fill} SL ${stop} TP ${target} · ${label} · ${graded.grade}`,
+            text: `Filled ${sig.side.toUpperCase()} ${chunk} ${symbol} @ ${sent.price ?? fill} SL ${stop} TP ${target} · ${label}`,
           });
         } else {
           input.onLog({ kind: "error", symbol: base, text: `Order not filled: ${sent.message.slice(0, 140)}` });
         }
       }
-      if (placedThis) opened += 1;
     }
-    if (opened < wanted && opened > 0) {
-      logOnce(input.onLog, `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened}.`, base);
-    }
-    input.onStatus(base, `${label} ${graded.grade} ${sig.side} SL ${stop} TP ${target}`);
+    input.onStatus(base, `${label} ${sig.side} SL ${stop} TP ${target}`);
   }
 }

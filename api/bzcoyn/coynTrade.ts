@@ -10,11 +10,11 @@ export const BREAK_EVEN_R = 1;
 export const DEFAULT_TICKWIRE_ACCOUNT_ID = "5eebe6440cb0a7d299e970403bcfeeb0";
 
 export const DEFAULT_WATCH_PAIRS = [
-  "FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1",
+  "FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5",
 ] as const;
 
 export const SELECTABLE_PAIRS = [
-  ...DEFAULT_WATCH_PAIRS,
+  "FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5",
 ] as const;
 
 export const PAIR_LABELS: Record<string, string> = {

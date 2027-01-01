@@ -13,6 +13,7 @@ export interface AccountRiskSettings {
   maxOpenLots: number;
   maxMarginUsagePct: number;
   maxPositions: number;
+  maxDailyLossPct: number;
   liveEnabled: boolean;
   emergencyStop: boolean;
 }
@@ -21,6 +22,7 @@ export const DEFAULT_ACCOUNT_RISK: AccountRiskSettings = {
   maxOpenLots: 0,
   maxMarginUsagePct: 0,
   maxPositions: 4,
+  maxDailyLossPct: 5,
   liveEnabled: false,
   emergencyStop: false,
 };
@@ -65,6 +67,15 @@ export function exposureAllows(opts: {
     if (used >= opts.maxMarginUsagePct) {
       return { ok: false, reason: `Margin usage ${used.toFixed(1)}% is at the ${opts.maxMarginUsagePct}% limit.` };
     }
+  }
+  return { ok: true };
+}
+
+export function dailyLossAllows(opts: { startEquity: number; equity: number; maxDailyLossPct: number }): { ok: true } | { ok: false; reason: string } {
+  if (!(opts.maxDailyLossPct > 0) || !(opts.startEquity > 0)) return { ok: true };
+  const drop = ((opts.startEquity - opts.equity) / opts.startEquity) * 100;
+  if (drop >= opts.maxDailyLossPct) {
+    return { ok: false, reason: `Daily loss ${drop.toFixed(1)}% reached the ${opts.maxDailyLossPct}% limit. New trades stopped.` };
   }
   return { ok: true };
 }
