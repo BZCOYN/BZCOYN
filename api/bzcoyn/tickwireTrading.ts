@@ -258,6 +258,7 @@ export async function placeTickwirePendingOrder(p: {
   base: string; side: "buy" | "sell"; volume: string; openPrice: number; stopLoss: number;
   idempotencyKey: string; clientId?: string; comment?: string; dailyLockReason?: string | null;
   prefetched?: { price: TwPrice; spec: TwSpec; at: number };
+  kind?: "stop" | "limit";
 }): Promise<TwOrderOutcome> {
   const v = await verifyDemoAccountCached(12_000);
   if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
@@ -278,11 +279,21 @@ export async function placeTickwirePendingOrder(p: {
   } catch { return { ok: false, state: "not_sent", code: "BROKER_DATA_UNAVAILABLE", message: "Fresh broker price or symbol specification unavailable; pending stop not sent." }; }
 
   const minGap = brokerMinStopDist(spec.point || 10 ** -spec.digits, spec.tickSize, spec.stopsLevel, price.ask - price.bid);
-  if (p.side === "buy" && p.openPrice < price.ask + minGap * 0.9) {
-    return { ok: false, state: "not_sent", code: "STOP_TOO_CLOSE", message: `BUY STOP ${p.openPrice.toFixed(spec.digits)} is too close to or below ask ${price.ask} (minimum distance ${minGap.toFixed(spec.digits)}).` };
-  }
-  if (p.side === "sell" && p.openPrice > price.bid - minGap * 0.9) {
-    return { ok: false, state: "not_sent", code: "STOP_TOO_CLOSE", message: `SELL STOP ${p.openPrice.toFixed(spec.digits)} is too close to or above bid ${price.bid} (minimum distance ${minGap.toFixed(spec.digits)}).` };
+  const isLimit = p.kind === "limit";
+  if (!isLimit) {
+    if (p.side === "buy" && p.openPrice < price.ask + minGap * 0.9) {
+      return { ok: false, state: "not_sent", code: "STOP_TOO_CLOSE", message: `BUY STOP ${p.openPrice.toFixed(spec.digits)} is too close to or below ask ${price.ask} (minimum distance ${minGap.toFixed(spec.digits)}).` };
+    }
+    if (p.side === "sell" && p.openPrice > price.bid - minGap * 0.9) {
+      return { ok: false, state: "not_sent", code: "STOP_TOO_CLOSE", message: `SELL STOP ${p.openPrice.toFixed(spec.digits)} is too close to or above bid ${price.bid} (minimum distance ${minGap.toFixed(spec.digits)}).` };
+    }
+  } else {
+    if (p.side === "buy" && p.openPrice > price.bid - minGap * 0.5) {
+      return { ok: false, state: "not_sent", code: "LIMIT_TOO_CLOSE", message: `BUY LIMIT ${p.openPrice.toFixed(spec.digits)} is too close to or above bid ${price.bid}.` };
+    }
+    if (p.side === "sell" && p.openPrice < price.ask + minGap * 0.5) {
+      return { ok: false, state: "not_sent", code: "LIMIT_TOO_CLOSE", message: `SELL LIMIT ${p.openPrice.toFixed(spec.digits)} is too close to or below ask ${price.ask}.` };
+    }
   }
 
   const vol = Number(p.volume);
@@ -315,13 +326,18 @@ export async function placeTickwirePendingOrder(p: {
   const reasons = [...new Set(risk.reasons)];
   if (reasons.length) return { ok: false, state: "not_sent", code: "RISK_BLOCKED", message: reasons.join(" "), reasons };
 
+  const actionType = isLimit
+    ? (p.side === "buy" ? "ORDER_TYPE_BUY_LIMIT" : "ORDER_TYPE_SELL_LIMIT")
+    : (p.side === "buy" ? "ORDER_TYPE_BUY_STOP" : "ORDER_TYPE_SELL_STOP");
+  const label = isLimit
+    ? (p.side === "buy" ? "BUY LIMIT" : "SELL LIMIT")
+    : (p.side === "buy" ? "BUY STOP" : "SELL STOP");
   const body: Record<string, unknown> = {
-    actionType: p.side === "buy" ? "ORDER_TYPE_BUY_STOP" : "ORDER_TYPE_SELL_STOP",
-    symbol, volume: vol, openPrice, stopLoss: sl,
+    actionType, symbol, volume: vol, openPrice, stopLoss: sl,
     comment: (p.comment || ORDER_COMMENT).slice(0, 31),
     ...(p.clientId ? { clientId: p.clientId.slice(0, 18) } : {}),
   };
-  return twTradeLimited(body, p.idempotencyKey, `BZCOYN ${p.side === "buy" ? "BUY STOP" : "SELL STOP"} flip order`, { priority: "normal", timeoutMs: 14_000 });
+  return twTradeLimited(body, p.idempotencyKey, `BZCOYN ${label} order`, { priority: "normal", timeoutMs: 14_000 });
 }
 
 /** Move a pending stop order's price and its own protective SL (never removes SL). */

@@ -31,6 +31,7 @@ import { getTwDailyLossState, getUsdHighImpactNews, isMetalsRolloverWindow } fro
 import { getFlipAiGate, kickFlipAiBackground } from "./flipAi";
 import { ORDER_COMMENT, isBrokerSessionOpen } from "./config";
 import { logAudit, getKv } from "./store";
+import { computeEagleWayLive } from "./eagleWay";
 
 const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
 let goldSl = { min: 25, max: 70, at: 0 };
@@ -270,7 +271,7 @@ async function executePlanActions(base: TickwireBase, symbol: string, actions: F
       } else {
         clearRecentPlacementFor(st, a.side, a.openPrice);
         if (r.code !== "LOCAL_RATE_BUDGET") {
-          placeBlock.set(`${base}:${a.side}`, Date.now() + (r.code === "STOP_TOO_CLOSE" ? 400 : 800));
+          placeBlock.set(`${base}:${a.side}`, Date.now() + (r.code === "STOP_TOO_CLOSE" ? 1500 : 2_500));
         }
         onLog("error", `${a.side === "buy" ? "BUY STOP" : "SELL STOP"} not on MT5: ${r.code || "rejected"} · ${(r.message || "no broker reason").slice(0, 140)}`);
       }
@@ -359,17 +360,7 @@ export async function runFlipTick(ctx: FlipLoopContext): Promise<void> {
       for (const p of positions) {
         await closeTickwirePosition(p.id, `bzf-bask-${p.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
       }
-      // Cancel all bot pending so it cannot immediately re-enter and give the profit back.
-      const botOrders = orders.filter((o) => isBotOwnedPending(o));
-      for (const o of botOrders) {
-        await cancelTickwirePendingOrder(o.id, `bzf-bask-can-${o.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
-      }
-      // Short cooldown so the next tick does not re-arm instantly.
-      for (const b of ctx.selectedSymbols) {
-        const st = getFlipSymbolState(b);
-        st.cooldownUntil = Date.now() + 8_000;
-      }
-      ctx.onLog({ kind: "trade", text: overallHit ? `Overall $${ctx.overall} hit. Closed all open trades and cancelled pending. Cooling 8s.` : `Per trade $${ctx.basket} hit. Closed all open trades and cancelled pending. Cooling 8s.` });
+      ctx.onLog({ kind: "trade", text: overallHit ? `Overall $${ctx.overall} hit. Closed all open trades.` : `Per trade $${ctx.basket} hit. Closed all open trades.` });
       return;
     }
   }
@@ -524,6 +515,39 @@ async function runFlipBaseTick(
     const closeActions: FlipAction[] = sh.hardForceFlat && ctx.settings.lockClosePositions
       ? positionsView.map((p) => ({ kind: "close_position" as const, positionId: p.id, reason: "risk lock close" }))
       : [];
+
+    // Eagle Way: scalp mode only. Higher TF trend + zone limit. Skip stop-flip arming when this fires.
+    if (ctx.mode === "scalp" && selected && positionsView.length === 0 && !sh.hardForceFlat) {
+      try {
+        const sig = await computeEagleWayLive(symbol, price.bid, price.ask, point, tickSize, spec.digits, spec.stopsLevel);
+        if (sig.direction && sig.limitPrice && sig.stopLoss) {
+          const already = pendView.some((o) => o.botOwned && o.side === sig.direction && Math.abs(o.openPrice - sig.limitPrice!) < Math.max(tickSize * 5, (price.ask - price.bid) * 2));
+          if (!already) {
+            const r = await placeTickwirePendingOrder({
+              base, side: sig.direction, volume: String(lotNum), openPrice: sig.limitPrice, stopLoss: sig.stopLoss,
+              kind: "limit",
+              idempotencyKey: `bzf-eagle-${base}-${sig.direction}-${sig.limitPrice}-${Math.floor(now / 60_000)}`.slice(0, 120),
+              comment: FLIP_ORDER_COMMENT,
+              prefetched: { price, spec, at: now },
+            }).catch(() => null);
+            if (r?.ok) {
+              ctx.onLog({ kind: "trade", symbol: base, text: `Eagle Way ${sig.direction === "buy" ? "BUY LIMIT" : "SELL LIMIT"} at ${sig.limitPrice.toFixed(spec.digits)} (${sig.reason})` });
+              ctx.onStatus(base, `Eagle Way waiting for retest · ${sig.direction}`);
+              return;
+            } else if (r && noteSkipLog(base, r.message || r.code || "eagle")) {
+              ctx.onLog({ kind: "skip", symbol: base, text: `Eagle Way not placed: ${(r.message || r.code || "").slice(0, 120)}` });
+            }
+          } else {
+            ctx.onStatus(base, `Eagle Way limit already set · ${sig.direction}`);
+            return;
+          }
+        } else if (sig.reason && noteSkipLog(base, sig.reason)) {
+          ctx.onLog({ kind: "skip", symbol: base, text: sig.reason });
+        }
+      } catch (e) {
+        ctx.onLog({ kind: "error", symbol: base, text: `Eagle Way error: ${(e instanceof Error ? e.message : "error").slice(0, 80)}` });
+      }
+    }
 
     const plan = planFlipActions({
       now, base, mode: ctx.mode, lotSize: lotNum, orders, bid: price.bid, ask: price.ask,
