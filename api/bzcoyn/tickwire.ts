@@ -11,7 +11,10 @@
  */
 import crypto from "node:crypto";
 
-export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
+export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX1", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
+
+/** Weltrade-Demo Tickwire account used when TICKWIRE_ACCOUNT_ID is unset. */
+export const DEFAULT_TICKWIRE_ACCOUNT_ID = "5eebe6440cb0a7d299e970403bcfeeb0";
 export type TickwireBase = (typeof TICKWIRE_ALLOWED_BASES)[number];
 
 export interface TwConfig {
@@ -29,14 +32,14 @@ export interface TwConfig {
 const env = (n: string) => (process.env[n] || "").trim();
 
 export function tickwireConfig(): TwConfig {
-  const wanted = (env("TICKWIRE_SYMBOLS") || "XAUUSD,BTCUSD").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const wanted = (env("TICKWIRE_SYMBOLS") || "FLIPX4,FLIPX5,FXVOL20,FXVOL60,SFXVOL40,PAINX600,GAINX600,FLIPX1,XAUUSD,BTCUSD").split(",").map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")).filter(Boolean);
   const symbols = wanted.filter((s): s is TickwireBase => (TICKWIRE_ALLOWED_BASES as readonly string[]).includes(s));
   let path = env("TICKWIRE_WEBHOOK_PATH") || "/hooks/tickwire";
   if (!path.startsWith("/")) path = `/${path}`;
   if (path.startsWith("/api/")) path = "/hooks/tickwire"; // keep it out of the CSRF-guarded /api tree
   return {
     baseUrl: (env("TICKWIRE_BASE_URL") || "https://api.tickwire.io").replace(/\/+$/, ""),
-    accountId: env("TICKWIRE_ACCOUNT_ID"),
+    accountId: env("TICKWIRE_ACCOUNT_ID") || DEFAULT_TICKWIRE_ACCOUNT_ID,
     apiKey: env("TICKWIRE_API_KEY"),
     tradingKey: env("TICKWIRE_TRADING_API_KEY") || env("TICKWIRE_API_KEY"),
     expectedLogin: env("TICKWIRE_EXPECTED_LOGIN"),
@@ -125,8 +128,8 @@ export interface TwAccount { _id: string; name: string; login: string | null; se
 export interface TwAccountInfo { platform: string; broker?: string | null; currency: string; server?: string | null; balance: number; equity: number; margin: number; freeMargin: number; leverage: number; marginLevel?: number | null; tradeAllowed: boolean; investorMode?: boolean | null; login: number | string; type?: string | null }
 export interface TwHealth { status: string; connected: boolean; read_only?: boolean | null; trading_enabled?: boolean | null; reasons: unknown[]; reason_codes?: string[] | null; checked_at?: string | null; prices_live?: boolean }
 export interface TwPrice { symbol: string; bid: number; ask: number; profitTickValue?: number | null; lossTickValue?: number | null; time: string; brokerTime: string }
-export interface TwSpec { symbol: string; tickSize: number; minVolume: number; maxVolume: number; volumeStep: number; contractSize: number; digits: number; point: number; tradeMode?: string; stopsLevel?: number | null }
-export interface TwPosition { id: string; type: string; symbol: string; time: string; openPrice: number; currentPrice?: number | null; volume: number; swap: number; commission: number; profit: number; unrealizedProfit?: number; stopLoss?: number | null; takeProfit?: number | null; comment?: string | null; clientId?: string | null; updateTime?: string | null }
+export interface TwSpec { symbol: string; tickSize: number; minVolume: number; maxVolume: number; volumeStep: number; contractSize: number; digits: number; point: number; tradeMode?: string; stopsLevel?: number | null; fillingModes?: string[] | null }
+export interface TwPosition { id: string; type: string; symbol: string; time: string; openPrice: number; currentPrice?: number | null; volume: number; swap: number; commission: number; profit: number; unrealizedProfit?: number; stopLoss?: number | null; takeProfit?: number | null; comment?: string | null; clientId?: string | null; magic?: number | null; updateTime?: string | null }
 export interface TwCandle { symbol: string; timeframe: string; time: string; open: number; high: number; low: number; close: number; tickVolume: number; spread?: number | null }
 export interface TwDeal { id: string; type: string; entryType?: string; time: string; symbol?: string; volume?: number; price?: number; profit?: number; commission?: number; swap?: number; positionId?: string }
 export interface TwOrder { id: string; platform?: string; type: string; state: string; symbol: string; openPrice: number | null; volume: number; currentVolume?: number; stopLoss?: number | null; takeProfit?: number | null; comment?: string | null; clientId?: string | null; magic?: number; time?: string }
@@ -199,7 +202,9 @@ export function baseOfBrokerSymbol(symbol: string): TickwireBase | null {
   const n = normSym(symbol);
   for (const b of TICKWIRE_ALLOWED_BASES) {
     const nb = normSym(b);
-    if (u === b || (u.startsWith(b) && isBrokerSuffix(u.slice(b.length))) || n === nb || n.startsWith(nb)) return b;
+    if (u === b || n === nb) return b;
+    if (u.startsWith(b) && isBrokerSuffix(u.slice(b.length))) return b;
+    if (n.startsWith(nb) && isBrokerSuffix(n.slice(nb.length))) return b;
   }
   return null;
 }

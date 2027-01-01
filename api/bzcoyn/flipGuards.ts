@@ -6,9 +6,7 @@
 import type { SettingsDTO } from "../../contracts/bzcoyn";
 import type { FxNewsEvent } from "./fxapis";
 import type { TwAccountInfo, TwPosition, TwDeal } from "./tickwire";
-import { tickwireAccountFingerprint } from "./tickwire";
-import { evaluateDailyLock, type DailyLockRecord } from "./policy";
-import { getKv, logAudit, setKv } from "./store";
+import type { DailyLockRecord } from "./policy";
 
 export interface TwDailyLossState {
   halted: boolean;
@@ -24,12 +22,6 @@ const peakMem = new Map<string, { peak: number; loaded: boolean }>();
 /** Reset cached lock/peak state in memory (used when account env changes or tests need isolation). */
 export function resetTwGuardMemory() {
   lockMem.clear(); lockResultMem.clear(); peakMem.clear(); newsCache = null;
-}
-
-function positiveNum(raw: string | undefined): number | null {
-  if (!raw) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 /**
@@ -48,80 +40,8 @@ export function getTwDailyLossState(
   now = Date.now(),
 ): TwDailyLossState {
   // Daily loss lock is paused. User runs with no daily limit.
-  return { halted: false, reason: null, realizedNet: 0, startEquity: info.equity, currentEquity: info.equity, peakEquity: info.equity };
-  const fp = tickwireAccountFingerprint();
-  const cached = lockResultMem.get(fp);
-  if (cached && now - cached.at < 3_000) return cached.val;
-
-  const todayRealized = deals
-    ? deals.reduce((acc, d) => ((d.type === "DEAL_TYPE_BUY" || d.type === "DEAL_TYPE_SELL") ? acc + (d.profit || 0) + (d.commission || 0) + (d.swap || 0) : acc), 0)
-    : 0;
-  const startEquity = info.equity - todayRealized;
-
-  const effPct = positiveNum(process.env.TW_DAILY_LOSS_PCT) ?? positiveNum(process.env.DAILY_LOSS_PCT) ?? Number(settings.dailyLossPct || 3);
-  const effAmtRaw = positiveNum(process.env.TW_DAILY_MAX_LOSS_AMOUNT) ?? positiveNum(process.env.DAILY_MAX_LOSS_AMOUNT);
-  const effAmt = effAmtRaw != null ? String(effAmtRaw) : settings.dailyMaxLossAmount;
-  const maxDdPct = positiveNum(process.env.TW_MAX_EQUITY_DRAWDOWN_PCT);
-
-  const pk = peakMem.get(fp) || { peak: info.equity, loaded: false };
-  if (!pk.loaded) {
-    pk.loaded = true;
-    peakMem.set(fp, pk);
-    void getKv<{ peak: number }>(`tw_eq_peak:${fp}`).then((v) => {
-      if (v?.peak && v.peak > pk.peak) pk.peak = v.peak;
-    }).catch(() => undefined);
-  }
-  if (info.equity > pk.peak) {
-    pk.peak = info.equity;
-    void setKv(`tw_eq_peak:${fp}`, { peak: pk.peak }).catch(() => undefined);
-  }
-
-  let mem = lockMem.get(fp);
-  if (!mem || now - mem.loadedAt > 10_000) {
-    mem = { rec: lockMem.get(fp)?.rec ?? null, loadedAt: now };
-    lockMem.set(fp, mem);
-    void getKv<DailyLockRecord>(`tw_daily_lock:${fp}`).then((v) => {
-      const cur = lockMem.get(fp);
-      if (cur && !cur.rec) cur.rec = v ?? null;
-    }).catch(() => undefined);
-  }
-
-  const lockSettings: SettingsDTO = {
-    ...settings,
-    dailyTarget: "0", // desk floating-profit target stays managed by tickwireBot.target, not here
-    dailyLossPct: String(Number.isFinite(effPct) && effPct > 0 ? effPct : 3),
-    dailyMaxLossAmount: effAmt || "",
-  };
-
-  const ev = evaluateDailyLock({
-    settings: lockSettings, currency: info.currency || "USD", realizedNet: deals ? todayRealized : null,
-    startEquity: deals ? startEquity : info.equity, currentEquity: info.equity,
-    existing: mem.rec, hasOpenPositions: positions.length > 0, now: new Date(now),
-  });
-  mem.rec = ev.record;
-  mem.loadedAt = now;
-  if (ev.changed) void setKv(`tw_daily_lock:${fp}`, ev.record).catch(() => undefined);
-
-  let halted = ev.record.lossLocked || (ev.record.targetLocked && Boolean(ev.record.reason));
-  let reason = halted ? (ev.lockMessage || ev.record.reason || "Daily loss lock is active.") : null;
-
-  if (!halted && maxDdPct && pk.peak > 0) {
-    const ddPct = ((pk.peak - info.equity) / pk.peak) * 100;
-    if (ddPct >= maxDdPct) {
-      halted = true;
-      reason = `Maximum equity drawdown limit reached (${ddPct.toFixed(2)}% of peak ${pk.peak.toFixed(2)} >= ${maxDdPct}%). New trades locked.`;
-      if (!ev.record.lossLocked) {
-        mem.rec = { ...ev.record, lossLocked: true, targetLocked: true, reason, lockedAt: new Date(now).toISOString() };
-        void setKv(`tw_daily_lock:${fp}`, mem.rec).catch(() => undefined);
-        void logAudit("risk", "tw_drawdown_lock", reason);
-      }
-    }
-  }
-  if (ev.record.lossLocked && ev.changed) void logAudit("risk", "tw_daily_loss_lock", reason || "daily loss lock");
-
-  const out: TwDailyLossState = { halted, reason, startEquity: deals ? startEquity : null, lossLocked: ev.record.lossLocked };
-  lockResultMem.set(fp, { at: now, val: out });
-  return out;
+  void settings; void positions; void deals; void now;
+  return { halted: false, reason: null, startEquity: info.equity, lossLocked: false };
 }
 
 let newsCache: { at: number; events: FxNewsEvent[] } | null = null;

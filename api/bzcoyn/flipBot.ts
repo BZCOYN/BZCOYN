@@ -31,7 +31,6 @@ import { getTwDailyLossState, getUsdHighImpactNews, isMetalsRolloverWindow } fro
 import { getFlipAiGate, kickFlipAiBackground } from "./flipAi";
 import { ORDER_COMMENT, isBrokerSessionOpen } from "./config";
 import { logAudit, getKv } from "./store";
-import { computeEagleWayLive } from "./eagleWay";
 import { computeSmcLive } from "./smcScalp";
 
 const ALL_BASES: TickwireBase[] = ["XAUUSD", "BTCUSD"];
@@ -436,19 +435,25 @@ async function runFlipBaseTick(
       getFormingM1(symbol).catch(() => null),
     ]);
     price = pr; spec = sr;
-    const point = spec.point || 10 ** -spec.digits;
-    const tickSize = spec.tickSize || point;
+    if (!price || !spec) {
+      ctx.onStatus(base, "Quote or symbol spec unavailable");
+      return;
+    }
+    const livePrice = price;
+    const liveSpec = spec;
+    const point = liveSpec.point || 10 ** -liveSpec.digits;
+    const tickSize = liveSpec.tickSize || point;
     const now = Date.now();
-    const priceTimeMs = Date.parse(price.time);
+    const priceTimeMs = Date.parse(livePrice.time);
     const quoteFresh = Number.isFinite(priceTimeMs) && now - priceTimeMs <= 30_000 && sh.pricesLive !== false;
-    const spreadPrice = Math.max(0, price.ask - price.bid);
+    const spreadPrice = Math.max(0, livePrice.ask - livePrice.bid);
     const atrQuick = atrSeries(c1, 14).at(-1) || Math.max(spreadPrice * 4, 0.5);
     const lotNum = Number(ctx.lotSize), orders = ctx.orders;
     if (base === "XAUUSD") { const g = await goldStopPoints(); setGoldStopRange(g.min, g.max); }
-    const dist = computeFlipDistances({ base, mode: ctx.mode, atr: atrQuick, point, tickSize, stopsLevelPoints: spec.stopsLevel, spreadPrice, orders });
+    const dist = computeFlipDistances({ base, mode: ctx.mode, atr: atrQuick, point, tickSize, stopsLevelPoints: liveSpec.stopsLevel, spreadPrice, orders });
     // Basket is a real take-profit. $5 means the position closes at +$5 on MT5.
     if (ctx.basket > 0 && posHere.length) {
-      const tickValue = price.profitTickValue ?? price.lossTickValue ?? 0;
+      const tickValue = livePrice.profitTickValue ?? livePrice.lossTickValue ?? 0;
       if (tickValue > 0 && tickSize > 0) {
         for (const pos of posHere) {
           const isBuy = pos.type === "POSITION_TYPE_BUY" || pos.type === "buy";
@@ -456,7 +461,7 @@ async function runFlipBaseTick(
           const tp = isBuy ? pos.openPrice + dist : pos.openPrice - dist;
           const have = pos.takeProfit ?? 0;
           if (Math.abs(have - tp) > tickSize * 2) {
-            await modifyTickwirePosition(pos.id, pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss : (isBuy ? pos.openPrice - dist : pos.openPrice + dist), Number(tp.toFixed(spec.digits)), `bzf-tp-${pos.id}-${ctx.basket}`).catch(() => null);
+            await modifyTickwirePosition(pos.id, pos.stopLoss && pos.stopLoss > 0 ? pos.stopLoss : (isBuy ? pos.openPrice - dist : pos.openPrice + dist), Number(tp.toFixed(liveSpec.digits)), `bzf-tp-${pos.id}-${ctx.basket}`).catch(() => null);
           }
         }
       }
@@ -469,11 +474,11 @@ async function runFlipBaseTick(
       }
       ctx.onLog({ kind: "info", symbol: base, text: `${base} · cleared ${pendHere.length - cap} extra pending orders.` });
     }
-    const midQuote = (price.bid + price.ask) / 2;
+    const midQuote = (livePrice.bid + livePrice.ask) / 2;
     const formingCandle: Candle | null = forming ? { timeMs: Date.parse(forming.time), open: forming.open, high: Math.max(forming.high, midQuote), low: Math.min(forming.low, midQuote), close: midQuote, spread: forming.spread ?? 0 } : null;
-    const momentum = computeBaseMomentum(base, ctx.mode, c1, formingCandle, price.bid, price.ask, orders, point, tickSize, spec.stopsLevel);
+    const momentum = computeBaseMomentum(base, ctx.mode, c1, formingCandle, livePrice.bid, livePrice.ask, orders, point, tickSize, liveSpec.stopsLevel);
     if (momentum.direction) {
-      const ok = zoneAgrees(symbol, momentum.direction, (price.bid + price.ask) / 2, momentum.atr || atrQuick);
+      const ok = zoneAgrees(symbol, momentum.direction, (livePrice.bid + livePrice.ask) / 2, momentum.atr || atrQuick);
       if (!ok) momentum.reason = `${momentum.reason} · zone not aligned`;
     }
 
@@ -481,8 +486,8 @@ async function runFlipBaseTick(
     let sizingError: string | null = null;
     if (sessionOpen && quoteFresh) {
       const [mBuy, mSell] = await Promise.all([
-        estimateLegMargin(symbol, "buy", lotNum, price.ask, sh.info.leverage, spec.contractSize),
-        estimateLegMargin(symbol, "sell", lotNum, price.bid, sh.info.leverage, spec.contractSize),
+        estimateLegMargin(symbol, "buy", lotNum, livePrice.ask, sh.info.leverage, liveSpec.contractSize),
+        estimateLegMargin(symbol, "sell", lotNum, livePrice.bid, sh.info.leverage, liveSpec.contractSize),
       ]);
       const marginPerLeg = mBuy != null && mSell != null ? Math.max(mBuy, mSell) : (mBuy ?? mSell);
       const chk = await checkFlipSizing({ symbol, base, spec, price, info: sh.info, lotSize: lotNum, orders, initStopDist: dist.initStopDist, marginPerLeg, limitOrders: sh.limitOrders });
@@ -505,7 +510,7 @@ async function runFlipBaseTick(
     const aiGate = ctx.useAi ? getFlipAiGate(base) : { blockArming: false, label: "rules only", fresh: false };
     if (ctx.useAi && selected && !sh.hardForceFlat && sessionOpen && quoteFresh) {
       const aiCtx = {
-        nowIso: new Date(now).toISOString(), bid: price.bid, ask: price.ask, spreadPrice, atr: momentum.atr,
+        nowIso: new Date(now).toISOString(), bid: livePrice.bid, ask: livePrice.ask, spreadPrice, atr: momentum.atr,
         forming: forming ? { open: forming.open, high: forming.high, low: forming.low, close: forming.close } : null,
         closedM1: c1.slice(-16).map((c) => ({ o: c.open, h: c.high, l: c.low, c: c.close })),
         positionState: posHere.length ? posHere.map((p) => `${p.type} ${p.volume} SL ${p.stopLoss ?? "none"}`).join("; ") : "flat (no open positions)",
@@ -536,14 +541,14 @@ async function runFlipBaseTick(
     // SMC stack: 15M bias + 5M sweep + 1M FVG / 9-21. Limit at FVG, market if already in it.
     if (selected && positionsView.length === 0 && !sh.hardForceFlat) {
       try {
-        const sig = await computeSmcLive(symbol, price.bid, price.ask, tickSize, spec.digits);
+        const sig = await computeSmcLive(symbol, livePrice.bid, livePrice.ask, tickSize, liveSpec.digits);
         if (sig.direction && sig.limitPrice && sig.stopLoss) {
-          const already = pendView.some((o) => o.botOwned && o.side === sig.direction && Math.abs(o.openPrice - sig.limitPrice!) < Math.max(tickSize * 5, (price.ask - price.bid) * 2));
+          const already = pendView.some((o) => o.botOwned && o.side === sig.direction && Math.abs(o.openPrice - sig.limitPrice!) < Math.max(tickSize * 5, (livePrice.ask - livePrice.bid) * 2));
           const line = [
             `SMC ${sig.inZone ? (sig.direction === "buy" ? "BUY NOW" : "SELL NOW") : (sig.direction === "buy" ? "BUY LIMIT" : "SELL LIMIT")}`,
-            `fvg ${sig.limitPrice.toFixed(spec.digits)}`,
-            `stop ${sig.stopLoss.toFixed(spec.digits)}`,
-            sig.takeProfit ? `tp ${sig.takeProfit.toFixed(spec.digits)}` : "",
+            `fvg ${sig.limitPrice.toFixed(liveSpec.digits)}`,
+            `stop ${sig.stopLoss.toFixed(liveSpec.digits)}`,
+            sig.takeProfit ? `tp ${sig.takeProfit.toFixed(liveSpec.digits)}` : "",
             sig.reason,
           ].filter(Boolean).join(" | ");
           if (sig.inZone) {
@@ -552,7 +557,7 @@ async function runFlipBaseTick(
               stopLoss: String(sig.stopLoss),
               takeProfit: sig.takeProfit ? String(sig.takeProfit) : undefined,
               idempotencyKey: `bzf-smc-mkt-${base}-${sig.direction}-${Math.floor(now / 30_000)}`.slice(0, 120),
-              source: "engine", comment: FLIP_ORDER_COMMENT, prefetched: { price, spec, at: now },
+              source: "engine", comment: FLIP_ORDER_COMMENT, prefetched: { price: livePrice, spec: liveSpec, at: now },
             }).catch(() => null);
             if (r?.ok) { ctx.onLog({ kind: "trade", symbol: base, text: line }); ctx.onStatus(base, `SMC executed · ${sig.direction}`); }
             else if (r && noteSkipLog(base, r.message || r.code || "smc")) ctx.onLog({ kind: "skip", symbol: base, text: `SMC market not sent: ${(r.message || r.code || "").slice(0, 120)}` });
@@ -563,7 +568,7 @@ async function runFlipBaseTick(
               base, side: sig.direction, volume: String(lotNum), openPrice: sig.limitPrice, stopLoss: sig.stopLoss,
               kind: "limit",
               idempotencyKey: `bzf-smc-${base}-${sig.direction}-${sig.limitPrice}-${Math.floor(now / 60_000)}`.slice(0, 120),
-              comment: FLIP_ORDER_COMMENT, prefetched: { price, spec, at: now },
+              comment: FLIP_ORDER_COMMENT, prefetched: { price: livePrice, spec: liveSpec, at: now },
             }).catch(() => null);
             if (r?.ok) { ctx.onLog({ kind: "trade", symbol: base, text: line }); ctx.onStatus(base, `SMC waiting FVG · ${sig.direction}`); return; }
             if (r && noteSkipLog(base, r.message || r.code || "smc")) ctx.onLog({ kind: "skip", symbol: base, text: `SMC limit not placed: ${(r.message || r.code || "").slice(0, 120)}` });
@@ -580,83 +585,10 @@ async function runFlipBaseTick(
       }
       return;
     }
-    if (false && ctx.mode === "scalp" && selected && positionsView.length === 0 && !sh.hardForceFlat) {
-      try {
-        const sig = await computeEagleWayLive(symbol, price.bid, price.ask, point, tickSize, spec.digits, spec.stopsLevel);
-        if (sig.direction && sig.limitPrice && sig.stopLoss) {
-          const zone = sig.zone?.price ?? sig.limitPrice;
-          const near = Math.max((sig.atr || 0) * 0.25, (price.ask - price.bid) * 3, tickSize * 20);
-          const inZone = sig.direction === "buy"
-            ? price.ask <= zone + near
-            : price.bid >= zone - near;
-          const already = pendView.some((o) => o.botOwned && o.side === sig.direction && Math.abs(o.openPrice - sig.limitPrice!) < Math.max(tickSize * 5, (price.ask - price.bid) * 2));
-          if (inZone) {
-            const r = await placeTickwireOrder({
-              base, side: sig.direction, volume: String(lotNum),
-              stopLoss: String(sig.stopLoss),
-              takeProfit: sig.takeProfit ? String(sig.takeProfit) : undefined,
-              idempotencyKey: `bzf-eagle-mkt-${base}-${sig.direction}-${Math.floor(now / 30_000)}`.slice(0, 120),
-              source: "engine",
-              comment: FLIP_ORDER_COMMENT,
-              prefetched: { price, spec, at: now },
-            }).catch(() => null);
-            const line = [
-              `Eagle Way ${sig.direction === "buy" ? "BUY NOW" : "SELL NOW"} (already in zone)`,
-              `zone ${zone.toFixed(spec.digits)}`,
-              `stop ${sig.stopLoss.toFixed(spec.digits)}`,
-              sig.takeProfit ? `tp ${sig.takeProfit.toFixed(spec.digits)}` : "",
-              sig.reason,
-            ].filter(Boolean).join(" | ");
-            if (r?.ok) {
-              ctx.onLog({ kind: "trade", symbol: base, text: line });
-              ctx.onStatus(base, `Eagle Way executed in zone · ${sig.direction}`);
-            } else if (r && noteSkipLog(base, r.message || r.code || "eagle-mkt")) {
-              ctx.onLog({ kind: "skip", symbol: base, text: `Eagle Way market not sent: ${(r.message || r.code || "").slice(0, 120)}` });
-            }
-            return;
-          }
-          if (!already) {
-            const r = await placeTickwirePendingOrder({
-              base, side: sig.direction, volume: String(lotNum), openPrice: sig.limitPrice, stopLoss: sig.stopLoss,
-              kind: "limit",
-              idempotencyKey: `bzf-eagle-${base}-${sig.direction}-${sig.limitPrice}-${Math.floor(now / 60_000)}`.slice(0, 120),
-              comment: FLIP_ORDER_COMMENT,
-              prefetched: { price, spec, at: now },
-            }).catch(() => null);
-            if (r?.ok) {
-              const line = [
-                `Eagle Way ${sig.direction === "buy" ? "BUY LIMIT" : "SELL LIMIT"}`,
-                `zone ${zone.toFixed(spec.digits)}`,
-                `limit ${sig.limitPrice.toFixed(spec.digits)}`,
-                `stop ${sig.stopLoss.toFixed(spec.digits)}`,
-                sig.takeProfit ? `tp ${sig.takeProfit.toFixed(spec.digits)}` : "",
-                sig.reason,
-              ].filter(Boolean).join(" | ");
-              ctx.onLog({ kind: "trade", symbol: base, text: line });
-              ctx.onStatus(base, `Eagle Way waiting for retest · ${sig.direction}`);
-              return;
-            } else if (r && noteSkipLog(base, r.message || r.code || "eagle")) {
-              ctx.onLog({ kind: "skip", symbol: base, text: `Eagle Way not placed: ${(r.message || r.code || "").slice(0, 120)}` });
-            }
-          } else {
-            ctx.onStatus(base, `Eagle Way limit already set · ${sig.direction}`);
-            return;
-          }
-        } else if (sig.reason && noteSkipLog(base, sig.reason)) {
-          ctx.onLog({ kind: "skip", symbol: base, text: sig.reason });
-          ctx.onStatus(base, sig.reason.slice(0, 80));
-        }
-      } catch (e) {
-        ctx.onLog({ kind: "error", symbol: base, text: `Eagle Way error: ${(e instanceof Error ? e.message : "error").slice(0, 80)}` });
-      }
-      // Scalp mode never falls back to stop-flip arming.
-      return;
-    }
-
     const plan = planFlipActions({
-      now, base, mode: ctx.mode, lotSize: lotNum, orders, bid: price.bid, ask: price.ask,
-      point, tickSize, digits: spec.digits, stopsLevelPoints: spec.stopsLevel,
-      marketOpen: sessionOpen && price !== null, quoteFresh, positions: positionsView, pendingOrders: pendView,
+      now, base, mode: ctx.mode, lotSize: lotNum, orders, bid: livePrice.bid, ask: livePrice.ask,
+      point, tickSize, digits: liveSpec.digits, stopsLevelPoints: liveSpec.stopsLevel,
+      marketOpen: sessionOpen && true, quoteFresh, positions: positionsView, pendingOrders: pendView,
       momentum, useMomentumFilter: ctx.useMomentumFilter !== false, aiBlockArming: ctx.useAi && aiGate.blockArming,
       hardPauseReason, sizingError, allowArm: selected, atr: momentum.atr || atrQuick, state: st,
     });

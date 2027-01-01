@@ -12,6 +12,11 @@ export interface DeskBot {
   mode?: "scalp" | "hft";
   lotSize?: string;
   orders?: number;
+  pairStrategies?: Record<string, string[]>;
+  maxOpenLots?: number;
+  maxMarginUsagePct?: number;
+  liveEnabled?: boolean;
+  emergencyStop?: boolean;
   grokReady?: boolean;
   startedAt: string | null;
   lastTickAt: string | null;
@@ -44,6 +49,7 @@ export interface DeskPosition {
   stopLoss: number | null;
   takeProfit: number | null;
   openedAt: string;
+  strategy?: string | null;
 }
 
 export interface DeskSnapshot {

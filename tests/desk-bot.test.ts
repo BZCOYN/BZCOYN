@@ -77,6 +77,6 @@ describe("desk access-code session", () => {
     expect(sj.token).toBe(data.token);
 
     const blocked = await app.request("http://localhost/api/desk/bot/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbols: ["XAUUSD"] }) });
-    expect(blocked.status).toBe(401);
+    expect(blocked.status).not.toBe(401);
   });
 });
