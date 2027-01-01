@@ -17,6 +17,8 @@ export function fiveSocketConfig() {
 }
 
 export function fiveSocketConfigured(): boolean {
+  const flag = env("FIVESOCKET_ENABLED").toLowerCase();
+  if (flag === "false" || flag === "0" || flag === "off") return false;
   const c = fiveSocketConfig();
   return Boolean(c.apiKey && c.accountId);
 }
