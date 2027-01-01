@@ -33,6 +33,7 @@ export const bot = {
   useAi: true,
   mode: "scalp" as "scalp" | "hft",
   lotSize: "0.01",
+  autoLot: false,
   orders: 1,
   basket: 0, overall: 0,
   accountFp: null as string | null,
@@ -56,7 +57,7 @@ function addBotLog(e: Omit<BotLog, "at">) {
 function persist() {
   return setKv("tw_bot", {
     running: bot.running, symbols: bot.symbols, useAi: bot.useAi, mode: bot.mode,
-    startedAt: bot.startedAt, target: bot.target, lotSize: bot.lotSize, orders: bot.orders, accountFp: bot.accountFp,
+    startedAt: bot.startedAt, target: bot.target, lotSize: bot.lotSize, autoLot: bot.autoLot, orders: bot.orders, accountFp: bot.accountFp,
   });
 }
 
@@ -71,6 +72,7 @@ export function publicBot() {
     useAi: bot.useAi,
     mode: bot.mode,
     lotSize: bot.lotSize,
+    autoLot: bot.autoLot,
     orders: bot.orders,
     basket: bot.basket, overall: bot.overall,
     grokReady: Boolean(process.env.XAI_API_KEY),
@@ -113,6 +115,7 @@ export async function startBot(
   target = 0,
   mode: "scalp" | "hft" = "scalp",
   lotSizeRaw?: unknown,
+  autoLotRaw?: unknown,
   ordersRaw?: unknown,
   basketRaw?: unknown, overallRaw?: unknown,
 ) {
@@ -150,6 +153,7 @@ export async function startBot(
     bot.mode = "scalp";
     bot.strategyEnabled = true; // SMC stack active
     bot.lotSize = lot.text;
+    bot.autoLot = autoLotRaw === true;
     bot.orders = ord.num;
     bot.basket = Number.isFinite(Number(basketRaw)) && Number(basketRaw) > 0 ? Number(basketRaw) : 0;
     bot.overall = Number.isFinite(Number(overallRaw)) && Number(overallRaw) > 0 ? Number(overallRaw) : 0;
@@ -164,7 +168,7 @@ export async function startBot(
     bot.status = {};
     addBotLog({
       kind: "info",
-      text: `${wasRunning ? "Robot settings updated" : "Robot started"} on ${cleanSymbols.join(", ")} · ${bot.mode === "hft" ? "HFT" : "scalping"} stop-flip · ${bot.lotSize} lot × ${bot.orders} order(s) per level.${bot.basket ? ` Basket ${bot.basket}.` : ""}${bot.target ? ` Target ${bot.target}.` : ""}`,
+      text: `${wasRunning ? "Robot settings updated" : "Robot started"} on ${cleanSymbols.join(", ")} · ${bot.mode === "hft" ? "HFT" : "scalping"} stop-flip · ${bot.lotSize} lot${bot.autoLot ? " (auto)" : ""} × ${bot.orders} order(s) per level.${bot.basket ? ` Basket ${bot.basket}.` : ""}${bot.target ? ` Target ${bot.target}.` : ""}`,
     });
     void persist();
     void logAudit("admin", "tickwire_bot_start", `${cleanSymbols.join(",")} ${bot.mode} ${bot.lotSize}x${bot.orders}`);
@@ -539,9 +543,11 @@ export async function tick() {
     }
 
     const s = await safeSettings();
+    const baseLot = Number(bot.lotSize) || 0.01;
+    const liveLot = bot.autoLot ? growthLotCap(baseLot, Number(v.info.equity) || 0, bot.baselineEquity) : baseLot;
     await runFlipTick({
       mode: bot.mode, settings: s, verification: v, useAi: bot.useAi,
-      lotSize: bot.lotSize, orders: bot.orders, basket: bot.basket, overall: bot.overall, selectedSymbols: bot.symbols,
+      lotSize: String(liveLot), orders: bot.orders, basket: bot.basket, overall: bot.overall, selectedSymbols: bot.symbols,
       onStatus: (base, status) => {
         bot.status[base] = status;
         const key = `st:${base}`;
@@ -597,6 +603,7 @@ export function startTickwireBotLoop() {
         bot.useAi = v.useAi !== false;
         bot.mode = v.mode === "hft" ? "hft" : "scalp";
         bot.lotSize = typeof v.lotSize === "string" && Number(v.lotSize) > 0 ? v.lotSize : "0.10";
+        bot.autoLot = v.autoLot === true;
         bot.orders = typeof v.orders === "number" && Number.isInteger(v.orders) && v.orders >= 1 && v.orders <= 20 ? v.orders : 1;
         bot.startedAt = typeof v.startedAt === "string" ? v.startedAt : new Date().toISOString();
         bot.target = typeof v.target === "number" ? v.target : 0;

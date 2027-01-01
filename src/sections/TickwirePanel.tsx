@@ -38,6 +38,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [lot, setLot] = useState("0.01");
+  const [autoLot, setAutoLot] = useState(false);
   const [logsOpen, setLogsOpen] = useState(true);
   const figures = snapshot?.figures ?? null;
   const stats = snapshot?.stats ?? null;
@@ -60,7 +61,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       } else {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: [...SCAN_PAIRS], useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", orders: 1, basket: 0, overall: 0 }),
+          body: JSON.stringify({ symbols: [...SCAN_PAIRS], useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: 1, basket: 0, overall: 0 }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -130,10 +131,21 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               <p className="text-sm font-semibold">Start</p>
               <p className="mt-0.5 text-[11px] text-white/45">Robot picks the pair. You do not choose.</p>
             </div>
-            <label className="text-[11px] text-white/50">
-              Lot
-              <input value={lot} onChange={(e) => setLot(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-16 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
-            </label>
+            <div className="flex items-center gap-2 text-[11px] text-white/50">
+              <label>
+                Lot
+                <input value={lot} onChange={(e) => setLot(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-16 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+              </label>
+              <button
+                type="button"
+                disabled={live}
+                onClick={() => setAutoLot((v) => !v)}
+                className={`rounded-lg border px-2 py-1.5 ${autoLot ? "border-blue-500 text-blue-400" : "border-white/15 text-white/50"}`}
+                title="Raise the lot as the balance grows"
+              >
+                Auto
+              </button>
+            </div>
           </div>
           <div className="mt-3 flex flex-wrap gap-1.5">
             {SCAN_PAIRS.map((p) => (

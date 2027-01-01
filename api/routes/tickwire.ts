@@ -92,7 +92,7 @@ route.post("/bot/start", async (c) => {
   const b = await c.req.json().catch(() => ({})) as { symbols?: string[]; useAi?: boolean; target?: number; mode?: string; lotSize?: unknown; orders?: unknown; basket?: unknown };
   const symbols = [...new Set((b.symbols || []).map((x) => String(x).toUpperCase()))].filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD").filter((x) => (tickwireConfig().symbols as string[]).includes(x));
   if (!symbols.length) return c.json({ error: "Pick at least one pair (XAUUSD or BTCUSD)." }, 400);
-  try { const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.orders, b.basket); return c.json(r.ok ? publicBot() : { error: r.error }, r.ok ? 200 : 422); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
+  try { const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, false, b.orders, b.basket); return c.json(r.ok ? publicBot() : { error: r.error }, r.ok ? 200 : 422); } catch (e) { const f = fail(e); return c.json(f.body, f.status); }
 });
 route.post("/bot/stop", async (c) => { await stopBot(); return c.json(publicBot()); });
 route.get("/plan", async (c) => {
