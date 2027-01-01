@@ -11,7 +11,7 @@ export function fiveSocketConfig() {
     apiKey: env("FIVESOCKET_KEY"),
     expectedLogin: env("FIVESOCKET_EXPECTED_LOGIN"),
     expectedServer: env("FIVESOCKET_EXPECTED_SERVER"),
-    symbols: (env("FIVESOCKET_SYMBOLS") || "FXVOL40,FXVOL60,FXVOL20,PAINX600,GAINX600,FLIPX,SFXVOL40")
+    symbols: (env("FIVESOCKET_SYMBOLS") || "FX Vol 20,FX Vol 60,PainX 600,GainX 600,FlipX 4,FlipX 5,SFX Vol 40")
       .split(",").map((s) => s.trim()).filter(Boolean),
   };
 }

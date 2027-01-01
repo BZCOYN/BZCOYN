@@ -3,15 +3,15 @@ import { Play, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskSnapshot } from "@/lib/deskTypes";
 
-export const SCAN_PAIRS = ["FXVOL40", "FXVOL60", "FXVOL20", "PAINX600", "GAINX600", "FLIPX", "SFXVOL40"] as const;
+export const SCAN_PAIRS = ["FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
 
 const LABELS: Record<string, string> = {
-  FXVOL40: "FX Vol 40",
-  FXVOL60: "FX Vol 60",
   FXVOL20: "FX Vol 20",
+  FXVOL60: "FX Vol 60",
   PAINX600: "PainX 600",
   GAINX600: "GainX 600",
-  FLIPX: "FlipX",
+  FLIPX4: "FlipX 4",
+  FLIPX5: "FlipX 5",
   SFXVOL40: "SFX Vol 40",
 };
 

@@ -11,7 +11,7 @@
  */
 import crypto from "node:crypto";
 
-export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL40", "FXVOL60", "PAINX600", "GAINX600", "FLIPX", "SFXVOL40"] as const;
+export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
 export type TickwireBase = (typeof TICKWIRE_ALLOWED_BASES)[number];
 
 export interface TwConfig {

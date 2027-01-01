@@ -1,17 +1,11 @@
-COYN SyntX watchlist. The live site is the source of truth.
-Repo: https://github.com/BZCOYN/BZCOYN
-Site: https://bzcoyn.onrender.com
+COYN SyntX watchlist. Exact names from the Weltrade quotes screen.
 
-The robot watches these seven Weltrade SyntX pairs and picks the one with a setup. The user does not choose.
-
-1. FX Vol 40
-2. FX Vol 60
+1. FlipX 4
+2. FlipX 5
 3. FX Vol 20
-4. PainX 600
-5. GainX 600
-6. FlipX
-7. SFX Vol 40
+4. FX Vol 60
+5. SFX Vol 40
+6. PainX 600
+7. GainX 600
 
-Server: Weltrade-Demo
-Account to test: Demo SyntX 43556676
-Exact symbol names come from the broker. Match them before placing orders.
+These are the only pairs. Server: Weltrade-Demo

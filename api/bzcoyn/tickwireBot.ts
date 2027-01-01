@@ -119,7 +119,7 @@ export async function startBot(
   ordersRaw?: unknown,
   basketRaw?: unknown, overallRaw?: unknown,
 ) {
-  const allowed = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL40", "FXVOL60", "PAINX600", "GAINX600", "FLIPX", "SFXVOL40"];
+  const allowed = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX4", "FLIPX5", "SFXVOL40"];
   const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => allowed.includes(x));
   if (!cleanSymbols.length) return { ok: false as const, error: "No allowed pairs to start." };
   const lot = parseLotInput(lotSizeRaw);
