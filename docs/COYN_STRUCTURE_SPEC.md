@@ -1,0 +1,45 @@
+# COYN Structure strategy (v1 spec) — SNR + Trendline + SMC + QML + Head & Shoulders
+
+One combined strategy. Signals on CLOSED M5 bars; context from M15 and H1. Mirror everything for buys.
+ATR = M5 Wilder ATR(14). Swing = fractal, 3 bars each side, confirmed 3 bars later (same as existing code).
+
+## 1. Building blocks (SELL version; BUY is the mirror)
+- H1 bias: bearish if latest two confirmed H1 swings show lower high + lower low, OR the latest H1 close broke below the last H1 higher low (CHoCH). Neutral otherwise. Never sell when H1 is clearly bullish (HH+HL and no CHoCH).
+- Classic SNR levels (MSNR style): confirmed M5/M15 swing highs/lows from the last 288 M5 bars (~24h); a level is a zone of ±0.15 ATR around the swing's candle body close extreme (wick allowed). Flipped level: a support that price has CLOSED below at least once becomes resistance (and vice versa).
+- Trendline: rising line through the two latest confirmed M5 swing lows (second higher than first). Trendline break = an M5 close below the extended line after it was respected.
+- SMC CHoCH (bearish): a sweep of a recent swing high (wick above, close back below) followed within 24 bars by an M5 close below the most recent higher low. Supply zone / order block = the last bullish candle before the displacement leg down (its high-low range). FVG optional confluence.
+- QML (Quasimodo, bearish): swing sequence High H1 -> Low L1 -> Higher High H2 -> Lower Low L2 (L2 closes below L1). QML level = H1 (the left shoulder high). Valid for 60 M5 bars after L2.
+- Head & Shoulders (bearish): Left shoulder high LS, head high H > LS, right shoulder high RS < H and RS within 0.35*(H - neckline) of LS; neckline = line through the two lows between LS/H and H/RS. Confirmed when an M5 bar closes below the neckline. Inverse H&S is the bullish mirror.
+
+## 2. Setup (trigger) — at least ONE required
+A. QML retest: price returns into the QML zone (QML level ± 0.25 ATR) after L2, and the signal bar closes bearish.
+B. H&S retest: after neckline break, price pulls back into the right-shoulder zone or the neckline (± 0.25 ATR) and the signal bar closes bearish. (Direct neckline-break entry is NOT a trigger.)
+C. SMC retest: after a bearish CHoCH, price returns into the order block/supply zone and the signal bar closes bearish.
+
+## 3. Confluence points (need trigger + at least 2 points)
+- +1 H1 bias bearish (or neutral counts 0; bullish = veto)
+- +1 rising trendline broken within last 60 M5 bars
+- +1 entry zone overlaps a classic SNR resistance or a flipped support->resistance level
+- +1 a second trigger type also valid at the same time (e.g. QML + H&S)
+- +1 liquidity sweep of a swing high in the last 12 bars before the signal
+Score = points. Take the trade when score >= 2. Higher score wins when several pairs/directions signal.
+
+## 4. Entry / SL / TP (strategy rules — do not change with risk settings)
+- Entry: market at next M5 open.
+- SL: above the highest of (right-shoulder high / QML zone top / order-block high / signal-bar high) + 0.25 ATR. Must be >= max(2.5*spread, 0.6 ATR) and <= 4.5 ATR, else skip.
+- TP: nearest classic SNR support below entry that is at least 2R away; if none within 4R, use 2R.
+- Break even: only after +1R (existing rule).
+- Cooldown: 6 M5 bars per pair after a signal.
+
+## 5. Reference example (user's chart, FX Vol 20, 1 Jan 2027, SAST)
+Uptrend from ~06:45 with rising trendline; highs ~11:15 (LS/H1), ~14:45 (head / H2), ~18:30 (RS ~115,050); break of trendline and of the ~114,500 lows; price returned to ~114,877 resistance (flipped/QML zone) around 20:10-20:20 and the user sees a SELL there. The strategy should flag a bearish setup there (QML/H&S retest + trendline break + SNR flip). This is one example for sanity, NOT something to tune parameters to.
+
+## 6. Owner update v1.1 (overrides sections 3-4 where they conflict)
+Owner's live example (FX Vol 20, 1 Jan 2027): SELL 2 at ~114,700, SL 114,908.73, TP 113,759.11.
+- TP = the ORIGIN of the M5 trendline that was broken (for a sell: the swing low where the broken rising trendline starts; here the 06:05 low 113,759). If that is closer than 1.5R, skip the trade (do not shrink SL).
+- SL = just beyond the nearest zone above the entry that price retested: right-shoulder / QML zone / supply zone / order block, whichever is NEAREST above entry, + 0.15 ATR buffer (here the small supply box ~114,880 -> SL 114,908). Still must be >= max(2.5*spread, 0.6 ATR); if wider than 4.5 ATR skip.
+- Entry zone: supply/demand zone or order block, preferring an OB that overlaps a fair value gap (OB+FVG mix). Entry on the retest of that zone after a break of structure (BOS/CHoCH), bearish close in the zone.
+- Multi-timeframe confluence: compute supply/demand zones and liquidity sweeps on M30 and M15 as well. +1 point if an M15 supply zone is respected after a liquidity sweep, +1 if an M30 supply zone is respected after a liquidity sweep (zones respected on two timeframes = strong).
+- Grades: score >= 4 = A+, 3 = A, 2 = B. Trade B and above; log the grade and the list of confluences in plain words.
+- Late scanning: the robot also catches setups where the break of structure already happened and price is now retesting the OB/FVG/supply zone (valid for up to 60 M5 bars after the BOS), not only fresh patterns.
+- Re-entry: after an entry, if price pulls back into the same entry zone again (zone still valid, SL not hit, TP not hit) and prints another bearish rejection close, open ONE more order with the SAME lot size, same SL and TP. Maximum 1 re-entry per setup (2 orders total). Re-entry also allowed once if the first trade hit break-even and the zone still holds.

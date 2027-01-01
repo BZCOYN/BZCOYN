@@ -29,6 +29,23 @@ function GoldStopCard() {
   );
 }
 
+function CoynStrategyCard() {
+  const [mode, setMode] = React.useState("structure");
+  const [note, setNote] = React.useState("");
+  React.useEffect(() => { apiFetch<{ mode: string }>("/api/admin/coyn-strategy").then((r) => setMode(r.mode)).catch(() => undefined); }, []);
+  return (
+    <div className="panel mt-4 rounded-2xl p-4">
+      <p className="font-semibold">Robot strategy</p>
+      <p className="mt-1 text-xs text-[#9aa4b2]">Default is COYN Structure. The five older tools stay in the code and can be switched back here. This switch is not on the main board.</p>
+      <div className="mt-3 flex gap-2">
+        <button className="btn-ghost rounded-xl px-3 py-2 text-xs" onClick={async () => { const r = await apiFetch<{ mode: string }>("/api/admin/coyn-strategy", { method: "POST", body: JSON.stringify({ mode: "structure" }) }); setMode(r.mode); setNote("COYN Structure is on."); }}>Use COYN Structure</button>
+        <button className="btn-ghost rounded-xl px-3 py-2 text-xs" onClick={async () => { const r = await apiFetch<{ mode: string }>("/api/admin/coyn-strategy", { method: "POST", body: JSON.stringify({ mode: "five-tool" }) }); setMode(r.mode); setNote("Five-tool mode is on."); }}>Use five tools</button>
+      </div>
+      <p className="mt-2 text-xs text-[#9ec8ff]">Current: {mode}{note ? ` · ${note}` : ""}</p>
+    </div>
+  );
+}
+
 function SessionReport() {
   const [r, setR] = React.useState<{ timezone: string; sessionsNote: string; sourceNote?: string; bestPair: string | null; bestSession: string | null; bestHour: string | null; totalTrades: number; totalNet: number; overallWinRate: number; pairs: { pair: string; trades: number; net: number; winRate: number }[]; sessions: { session: string; trades: number; net: number; winRate: number }[]; hours: { hour: number; trades: number; net: number; winRate: number }[] } | null>(null);
   React.useEffect(() => { apiFetch<NonNullable<typeof r>>("/api/admin/session-report").then(setR).catch(() => setR(null)); }, []);
@@ -88,7 +105,7 @@ export default function Admin() {
       </div>}
       
         <div className="panel mt-4 rounded-2xl p-4"><p className="text-[10px] uppercase tracking-[0.16em] text-[#6fb1ff]">Desk mode</p><p className="font-display mt-1 text-base font-semibold">HFT</p><p className="mt-1 text-xs leading-relaxed text-[#9aa4b2]">The main desk is locked to HFT. Scalping stays here if you ever need it. Clients do not see this switch.</p></div>
-{tab === "trading" && <><GoldStopCard /><SessionReport /></>}
+{tab === "trading" && <><GoldStopCard /><SessionReport /><CoynStrategyCard /></>}
       {tab === "trading" && <div className="mt-4 space-y-5"><TargetRiskPanel overview={ov} reload={reload} setMsg={setMsg} /><div className="panel rounded-3xl p-5"><p className="font-semibold">Live trading switch: {ov.settings.liveTradingEnabled ? "ON" : "OFF (default)"}</p><p className="mt-1 text-xs text-[#9aa4b2]">Unknown account environment is treated as live. Demo verification still obeys all risk gates.</p><div className="mt-3 flex flex-wrap gap-2"><input className="input-dark max-w-xs font-mono-num" placeholder="Type ENABLE LIVE TRADING" value={liveConfirm} onChange={(e) => setLiveConfirm(e.target.value)} /><button onClick={async () => { await apiFetch("/api/admin/settings", { method: "POST", body: JSON.stringify({ liveTradingEnabled: !ov.settings.liveTradingEnabled, confirmText: liveConfirm }) }); setLiveConfirm(""); await reload(); }} className="btn-ghost rounded-xl px-4 text-xs">{ov.settings.liveTradingEnabled ? "Turn live OFF" : "Confirm & turn live ON"}</button></div></div></div>}
       {tab === "connections" && <div className="mt-4 grid gap-3 sm:grid-cols-2">{connTargets.map((t) => <div key={t} className="panel rounded-2xl p-4"><div className="flex items-center justify-between"><span className="font-mono-num text-xs uppercase">{t}</span><button onClick={async () => { const r = await apiFetch<{ message: string; ok: boolean }>("/api/admin/connections/test", { method: "POST", body: JSON.stringify({ target: t }) }); setResults((x) => ({ ...x, [t]: r.message })); }} className="btn-ghost rounded-xl px-3 py-2 text-xs">Test</button></div>{results[t] && <p className="mt-2 text-xs text-[#9ec8ff]">{results[t]}</p>}</div>)}</div>}
       {tab === "members" && <div className="panel mt-4 rounded-3xl p-6"><p className="font-display text-lg font-semibold">Members</p><p className="mt-2 text-sm text-[#9aa4b2]">Coming soon. Sign-up stays off until the robot itself is solid. Only you can use it for now.</p></div>}

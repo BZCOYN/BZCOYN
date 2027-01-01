@@ -1,6 +1,8 @@
-const VERSION = 'bzcoyn-shell-v8-green';
+const VERSION = 'bzcoyn-shell-v9-coyn-power';
 const OFFLINE_SHELL = 'bzcoyn-offline-shell';
 const BRAND_ASSETS = [
+  '/brand/icon.png',
+  '/brand/coyn-logo.png',
   '/brand/icon.svg',
   '/brand/bzcoyn-logo-transparent.svg',
   '/brand/chatgpt.svg',

@@ -18,6 +18,8 @@ import { tickwireConfig } from "./bzcoyn/tickwire";
 import { handleTickwireWebhook } from "./bzcoyn/tickwireTrading";
 import { startBackgroundLoop } from "./bzcoyn/engine";
 import { startTickwireBotLoop } from "./bzcoyn/tickwireBot";
+import { loadCredentialOverrides } from "./bzcoyn/credentialOverrides";
+import { loadStrategyMode } from "./bzcoyn/strategyMode";
 
 const app = new Hono<{ Bindings: HttpBindings }>();
 
@@ -106,6 +108,8 @@ app.post(
     return c.json(r.body, r.status as 200);
   },
 );
+void loadCredentialOverrides().catch(() => undefined);
+void loadStrategyMode().catch(() => undefined);
 startBackgroundLoop();
 startTickwireBotLoop();
 

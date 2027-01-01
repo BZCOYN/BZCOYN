@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Play, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskSnapshot } from "@/lib/deskTypes";
@@ -34,6 +34,18 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [maxLots, setMaxLots] = useState("0");
   const [logsOpen, setLogsOpen] = useState(true);
   const [beNote, setBeNote] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [conn, setConn] = useState({ tickwireApiKey: "", tickwireTradingKey: "", tickwireAccountId: "", fiveSocketKey: "", fiveSocketAccountId: "" });
+  const [connNote, setConnNote] = useState<string | null>(null);
+  const [connMeta, setConnMeta] = useState<{ tickwireApiKeyLast4?: string | null; tickwireTradingKeyLast4?: string | null; fiveSocketKeyLast4?: string | null; tickwireAccountId?: string; fiveSocketAccountId?: string } | null>(null);
+  const shownLot = live && bot?.lotSize ? String(bot.lotSize) : lot;
+  useEffect(() => {
+    if (!settingsOpen) return;
+    apiFetch<NonNullable<typeof connMeta>>("/api/desk/connection").then((r) => {
+      setConnMeta(r);
+      setConn((cur) => ({ ...cur, tickwireAccountId: cur.tickwireAccountId || r.tickwireAccountId || "", fiveSocketAccountId: cur.fiveSocketAccountId || r.fiveSocketAccountId || "" }));
+    }).catch((e) => setConnNote(e instanceof Error ? e.message : "Could not read saved connection."));
+  }, [settingsOpen]);
   const figures = snapshot?.figures ?? null;
   const stats = snapshot?.stats ?? null;
   const positions = snapshot?.positions ?? [];
@@ -56,7 +68,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         const symbols = [...DEFAULT_PAIRS];
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: 1, basket: 0, overall: 0, maxOpenLots: Number(maxLots) || 0, maxMarginUsagePct: 0, maxDailyLossPct: Number(dailyLoss) || 0, liveEnabled: false, multiOrder: false }),
+          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: shownLot || "0.01", autoLot, orders: 1, basket: 0, overall: 0, maxOpenLots: Number(maxLots) || 0, maxMarginUsagePct: 0, maxDailyLossPct: Number(dailyLoss) || 0, liveEnabled: false, multiOrder: false }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -119,7 +131,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       <div className="mx-auto w-full max-w-[560px] px-3 pb-10 pt-4">
         <header className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <img src="/brand/coyn-logo.png" alt="COYN" className="h-10 w-10 rounded-full object-cover" />
+            <img src="/brand/coyn-logo.png" alt="COYN POWER" className="h-10 w-10 object-contain" />
             <div>
               <p className="text-sm font-semibold tracking-wide">COYN POWER 1.0</p>
               <p className="text-[10px] uppercase tracking-[0.18em] text-white/45">{fresh ? (syncing ? "Updating" : "Live") : "Connecting"}</p>
@@ -153,12 +165,12 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold">Start</p>
-              <p className="mt-0.5 text-[11px] text-white/45">Scans four pairs. Trades only the strongest high-probability setup. One pair at a time.</p>
+              <p className="mt-0.5 text-[11px] text-white/45">Scans four pairs with COYN Structure. Buys and sells. One pair at a time.</p>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-white/50">
               <label>
                 Lot
-                <input value={lot} onChange={(e) => setLot(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-16 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+                <input value={shownLot} onChange={(e) => setLot(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-16 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
               </label>
               <button
                 type="button"
@@ -238,6 +250,41 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               </div>
             ))}
           </div>
+        </section>
+
+        <section className="mt-4">
+          <button type="button" onClick={() => setSettingsOpen((v) => !v)} className="text-sm font-semibold">Settings / Connection</button>
+          {settingsOpen && (
+            <div className="mt-2 space-y-2 rounded-2xl border border-white/10 bg-[#0b0b0b] p-3 text-[11px] text-white/60">
+              <p>Keys stay on the server. Saved keys show only the last 4 characters. A bad key does not lock this board.</p>
+              <label className="block">Tickwire API key {connMeta?.tickwireApiKeyLast4 ? `· saved …${connMeta.tickwireApiKeyLast4}` : ""}
+                <input type="password" value={conn.tickwireApiKey} onChange={(e) => setConn((c) => ({ ...c, tickwireApiKey: e.target.value }))} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+              </label>
+              <label className="block">Tickwire trading key {connMeta?.tickwireTradingKeyLast4 ? `· saved …${connMeta.tickwireTradingKeyLast4}` : ""}
+                <input type="password" value={conn.tickwireTradingKey} onChange={(e) => setConn((c) => ({ ...c, tickwireTradingKey: e.target.value }))} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+              </label>
+              <label className="block">Tickwire account ID
+                <input value={conn.tickwireAccountId} onChange={(e) => setConn((c) => ({ ...c, tickwireAccountId: e.target.value }))} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+              </label>
+              <label className="block">FiveSocket key {connMeta?.fiveSocketKeyLast4 ? `· saved …${connMeta.fiveSocketKeyLast4}` : ""}
+                <input type="password" value={conn.fiveSocketKey} onChange={(e) => setConn((c) => ({ ...c, fiveSocketKey: e.target.value }))} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+              </label>
+              <label className="block">FiveSocket account
+                <input value={conn.fiveSocketAccountId} onChange={(e) => setConn((c) => ({ ...c, fiveSocketAccountId: e.target.value }))} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+              </label>
+              <div className="flex gap-2">
+                <button type="button" className="rounded-lg border border-white/15 px-3 py-1.5 text-white" onClick={() => {
+                  setConnNote(null);
+                  void apiFetch<{ message: string }>("/api/desk/connection", { method: "POST", body: JSON.stringify(conn) }).then((r) => setConnNote(r.message)).catch((e) => setConnNote(e instanceof Error ? e.message : "Save failed."));
+                }}>Save</button>
+                <button type="button" className="rounded-lg border border-white/15 px-3 py-1.5 text-white" onClick={() => {
+                  setConnNote(null);
+                  void apiFetch<{ message: string }>("/api/desk/connection/test", { method: "POST", body: JSON.stringify(conn) }).then((r) => setConnNote(r.message)).catch((e) => setConnNote(e instanceof Error ? e.message : "Test failed."));
+                }}>Test connection</button>
+              </div>
+              {connNote && <p className="text-white/80">{connNote}</p>}
+            </div>
+          )}
         </section>
 
         <section className="mt-4">
