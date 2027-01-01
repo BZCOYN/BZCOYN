@@ -65,6 +65,8 @@ export function keyKind(key: string): "full" | "read_only" | "sandbox" | "agent"
 }
 
 export function tickwireConfigured(): boolean {
+  const flag = env("TICKWIRE_ENABLED").toLowerCase();
+  if (flag === "false" || flag === "0" || flag === "off") return false;
   const c = tickwireConfig();
   return Boolean(c.apiKey && c.accountId);
 }
