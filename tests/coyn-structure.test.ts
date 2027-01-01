@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectCoynStructure, h1Bias } from "../api/bzcoyn/coynStructure";
+import { detectCoynStructure, h1Bias, reentryRejection } from "../api/bzcoyn/coynStructure";
 import type { Bar } from "../api/bzcoyn/syntxStrategies";
 
 function b(i: number, price: number, wick = 0.3): Bar {
@@ -96,5 +96,14 @@ describe("COYN Structure", () => {
     expect(sig.entry - sig.target).toBeGreaterThanOrEqual(1.5 * risk - 1e-9);
     expect(sig.reason).toContain("trendline origin");
     expect(sig.reason).toContain(sig.grade);
+  });
+
+  it("allows one re-entry rejection on the same zone, including after break-even", () => {
+    const zoneLo = 114.6;
+    const zoneHi = 114.9;
+    const reject = { timeMs: 1, open: 114.85, high: 114.95, low: 114.55, close: 114.62 };
+    const noReject = { timeMs: 2, open: 114.62, high: 114.95, low: 114.55, close: 114.88 };
+    expect(reentryRejection(reject, "sell", zoneLo, zoneHi)).toBe(true);
+    expect(reentryRejection(noReject, "sell", zoneLo, zoneHi)).toBe(false);
   });
 });
