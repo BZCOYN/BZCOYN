@@ -3,7 +3,7 @@
  * Broker min/step/max are applied so orders are accepted. User lot is otherwise used as typed.
  */
 
-export const COYN_COMMENT = "COYN";
+export const COYN_COMMENT = "COYN POWER 1.0";
 export const COYN_MAGIC = 112233;
 export const BREAK_EVEN_R = 1;
 
@@ -14,7 +14,7 @@ export const DEFAULT_WATCH_PAIRS = [
 ] as const;
 
 export const SELECTABLE_PAIRS = [
-  ...DEFAULT_WATCH_PAIRS, "XAUUSD", "BTCUSD",
+  ...DEFAULT_WATCH_PAIRS,
 ] as const;
 
 export const PAIR_LABELS: Record<string, string> = {
@@ -26,8 +26,6 @@ export const PAIR_LABELS: Record<string, string> = {
   SFXVOL40: "SFX Vol 40",
   PAINX600: "PainX 600",
   GAINX600: "GainX 600",
-  XAUUSD: "XAUUSD",
-  BTCUSD: "BTCUSD",
 };
 
 /** Known Weltrade-Demo specs used only when the live symbol spec is missing a field. */

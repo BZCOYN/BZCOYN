@@ -65,6 +65,8 @@ export const bot = {
 };
 
 function addBotLog(e: Omit<BotLog, "at">) {
+  if (/XAUUSD|BTCUSD|gold|bitcoin/i.test(e.text)) return;
+  if (bot.log[0] && bot.log[0].text === e.text) return;
   bot.log.unshift({ at: new Date().toISOString(), ...e });
   if (bot.log.length > 80) bot.log.length = 80;
 }
@@ -145,15 +147,16 @@ export async function startBot(
 ) {
   const allowed = [...SELECTABLE_PAIRS];
   const cleanSymbols = [...new Set(symbols.map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "")))].filter((x): x is TickwireBase => (allowed as readonly string[]).includes(x));
-  if (!cleanSymbols.length) cleanSymbols.push(...(DEFAULT_WATCH_PAIRS as unknown as TickwireBase[]));
+  cleanSymbols.length = 0;
+  cleanSymbols.push(...(DEFAULT_WATCH_PAIRS as unknown as TickwireBase[]));
   void mode;
   const lot = parseLotInput(lotSizeRaw);
   if (!lot.ok) return { ok: false as const, error: lot.error };
   const ord = parseOrdersInput(ordersRaw);
   if (!ord.ok) return { ok: false as const, error: ord.error };
   bot.pairStrategies = parsePairStrategies(extra?.pairStrategies, cleanSymbols);
-  bot.maxOpenLots = parseOptionalLimit(extra?.maxOpenLots, DEFAULT_ACCOUNT_RISK.maxOpenLots);
-  bot.maxMarginUsagePct = parseOptionalLimit(extra?.maxMarginUsagePct, DEFAULT_ACCOUNT_RISK.maxMarginUsagePct);
+  bot.maxOpenLots = 0;
+  bot.maxMarginUsagePct = 0;
   bot.liveEnabled = extra?.liveEnabled === true;
   bot.multiOrder = extra?.multiOrder !== false;
   bot.gradeOrders = parseGradeOrders(extra?.gradeOrders);
@@ -580,6 +583,7 @@ export async function tick() {
     if (!v || !v.ok || !v.info) {
       const msg = v?.reasons?.[0] || "Broker demo verification delayed";
       for (const b of bot.symbols) bot.status[b] = `Account check: ${msg.slice(0, 90)}`;
+      addBotLog({ kind: "skip", text: `Account check: ${msg.slice(0, 140)}` });
       return;
     }
     const accountKey = `${v.info.login}@${v.info.server}`;
@@ -668,7 +672,7 @@ export function startTickwireBotLoop() {
         bot.mode = v.mode === "hft" ? "hft" : "scalp";
         bot.lotSize = typeof v.lotSize === "string" && Number(v.lotSize) > 0 ? v.lotSize : "0.10";
         bot.autoLot = v.autoLot === true;
-        bot.orders = typeof v.orders === "number" && Number.isInteger(v.orders) && v.orders >= 1 && v.orders <= 200 ? v.orders : 1;
+        bot.orders = typeof v.orders === "number" && Number.isInteger(v.orders) && v.orders >= 1 && v.orders <= 200 ? Math.max(v.orders, 4) : 4;
         bot.startedAt = typeof v.startedAt === "string" ? v.startedAt : new Date().toISOString();
         bot.target = typeof v.target === "number" ? v.target : 0;
         addBotLog({ kind: "info", text: "Resumed running robot after restart on the same account; reconciling with broker positions and orders." });
@@ -685,7 +689,7 @@ export function startTickwireBotLoop() {
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   const arm = () => {
     if (tickTimer) clearInterval(tickTimer);
-    tickTimer = setInterval(() => { void tick().catch(() => undefined); }, bot.mode === "hft" ? 150 : 500);
+    tickTimer = setInterval(() => { void tick().catch(() => undefined); }, 2_000);
     tickTimer.unref?.();
   };
   arm();

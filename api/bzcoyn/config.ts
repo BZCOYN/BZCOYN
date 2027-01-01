@@ -17,7 +17,7 @@ export const DEFAULT_SETTINGS = {
  */
 
 /** Comment written on every BZCOYN order (visible in MT5). Older robot trades used "bzcoyn-bot". */
-export const ORDER_COMMENT = "COYN";
+export const ORDER_COMMENT = "COYN POWER 1.0";
 export const LEGACY_BOT_COMMENTS = ["bzcoyn-bot"];
 
 /**

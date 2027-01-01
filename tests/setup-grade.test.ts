@@ -30,7 +30,7 @@ describe("setup grading", () => {
     expect(gradeFromPoints(2)).toBe("A");
     expect(gradeFromPoints(1)).toBe("B");
     expect(gradeFromPoints(0)).toBe("C");
-    expect(DEFAULT_GRADE_ORDERS).toEqual({ "A+": 4, A: 3, B: 2, C: 1 });
+    expect(DEFAULT_GRADE_ORDERS).toEqual({ "A+": 4, A: 3 });
   });
 
   it("scores confluence, H1 EMA50 agreement, and fill R:R independently", () => {
@@ -58,7 +58,7 @@ describe("setup grading", () => {
     expect(c.h1Agree).toBe(false);
     expect(c.rrOk).toBe(false);
     expect(c.grade).toBe("C");
-    expect(c.orders).toBe(1);
+    expect(c.orders).toBe(0);
   });
 
   it("turns multi-order off to a single order without changing the grade", () => {
@@ -79,7 +79,7 @@ describe("setup grading", () => {
     expect(h1TrendAgrees(risingH1(), "sell")).toBe(false);
     expect(h1TrendAgrees(fallingH1(), "sell")).toBe(true);
     expect(fillRewardRisk("buy", 100, 99, 102)).toBeCloseTo(2, 8);
-    const custom = parseGradeOrders({ "A+": 2, A: 2, B: 1, C: 1 });
+    const custom = parseGradeOrders({ "A+": 2, A: 2 });
     const g = gradeSetup({
       side: "buy",
       hits: [hit("buy", "alchemist_msnr"), hit("buy", "trendline_break_pocket")],

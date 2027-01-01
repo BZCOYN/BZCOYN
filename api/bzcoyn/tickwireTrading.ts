@@ -43,7 +43,11 @@ export async function verifyDemoAccount(): Promise<DemoVerification> {
   if (acc) { out.state = acc.state; out.connectionStatus = acc.connectionStatus; }
   else reasons.push("Account state could not be read from Tickwire.");
   out.health = healthR.status === "fulfilled" ? healthR.value : { status: "down", connected: false, reasons: [] };
-  out.connected = out.health.connected === true && acc?.connectionStatus === "CONNECTED";
+  // Account CONNECTED is enough to trade. Health "down" is a Tickwire probe status and can
+  // stay down while the terminal is DEPLOYED and CONNECTED, especially when the API is busy.
+  const accountConnected = acc?.connectionStatus === "CONNECTED";
+  const healthConnected = out.health.connected === true;
+  out.connected = accountConnected || healthConnected;
   if (!out.connected) reasons.push(`Tickwire terminal is not connected (state ${out.state ?? "?"}, ${acc?.connectionStatus ?? "unreachable"}, health ${out.health.status}).`);
   if (infoR.status === "fulfilled") out.info = infoR.value;
   else reasons.push("Account information unavailable from Tickwire.");
@@ -72,10 +76,13 @@ export function verifyDemoAccountCached(ttlMs = 10_000): Promise<DemoVerificatio
 
 /** Same checks as demo verification, but a live account is allowed when the user enabled live trading. */
 export async function verifyTradingAccount(allowLive: boolean): Promise<DemoVerification> {
-  const v = await verifyDemoAccount();
-  if (v.ok || !allowLive || v.isDemo !== false) return v;
-  const reasons = v.reasons.filter((r) => !r.includes("not a demo account"));
-  return { ...v, reasons, ok: reasons.length === 0 };
+  const v = await cachedLoad(`tw:verify-trade:${tickwireConfig().accountId}:${allowLive ? "live" : "demo"}`, 8_000, async () => {
+    const raw = await verifyDemoAccount();
+    if (raw.ok || !allowLive || raw.isDemo !== false) return raw;
+    const reasons = raw.reasons.filter((r) => !r.includes("not a demo account"));
+    return { ...raw, reasons, ok: reasons.length === 0 };
+  }, { timeoutMs: 9_000, staleForMs: 20_000, cacheIf: (row) => row.ok });
+  return v;
 }
 
 const symbolCache = { accountId: "", at: 0, list: [] as string[] };
