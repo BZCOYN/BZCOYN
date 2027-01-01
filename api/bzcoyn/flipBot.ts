@@ -416,9 +416,8 @@ async function runFlipBaseTick(
   const posHere = sh.positions.filter((p) => baseOfBrokerSymbol(p.symbol) === base);
   const pendHere = sh.orders.filter((o) => baseOfBrokerSymbol(o.symbol) === base && orderSideOf(o) !== null);
 
-  // Cheap exit for unselected pair with nothing to manage.
+  // Unselected pair with nothing to manage: stay quiet. Do not log gold or BTC as not selected.
   if (!selected && posHere.length === 0 && !pendHere.some((o) => isBotOwnedPending(o))) {
-    ctx.onStatus(base, "Not selected");
     return;
   }
 
