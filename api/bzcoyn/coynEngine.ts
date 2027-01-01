@@ -11,7 +11,7 @@ import { cachedLoad, invalidateCache } from "./cache";
 import {
   prepContext, pickLiveSignal, liveHitsOnLastBar, reanchorStops, resampleBars, STRATEGY_LABELS, STRATEGY_IDS, type Bar, type StrategyId,
 } from "./syntxStrategies";
-import { gradeComment, gradeFromComment, gradeSetup, type GradeOrderMap } from "./setupGrade";
+import { gradeComment, gradeFromComment, gradeSetup, isTradableGrade, type GradeOrderMap } from "./setupGrade";
 import { exposureAllows, tradingAllowed, type AccountRiskSettings } from "./accountRisk";
 import {
   BREAK_EVEN_R, COYN_MAGIC, KNOWN_SPECS, brokerMinStopDistance, decideBreakEven,
@@ -51,6 +51,16 @@ const initialRiskByPos = new Map<string, number>();
 const strategyByPos = new Map<string, string>();
 const gradeByPos = new Map<string, string>();
 const missingLogged = new Set<string>();
+let lastSkipLog = "";
+let lastSkipAt = 0;
+
+function logOnce(onLog: (e: CoynLog) => void, text: string, symbol?: string) {
+  const now = Date.now();
+  if (text === lastSkipLog && now - lastSkipAt < 60_000) return;
+  lastSkipLog = text;
+  lastSkipAt = now;
+  onLog({ kind: "skip", symbol, text });
+}
 
 export function strategyForPosition(id: string): string | null {
   return strategyByPos.get(String(id)) ?? null;
@@ -212,7 +222,7 @@ export async function closeCoynPositions(): Promise<number> {
 export async function runCoynTick(input: CoynTickInput): Promise<void> {
   const v = await verifyTradingAccount(input.risk.liveEnabled);
   if (!v.ok) {
-    input.onLog({ kind: "skip", text: `Account check: ${(v.reasons[0] || "not verified").slice(0, 120)}` });
+    logOnce(input.onLog, `Account check: ${(v.reasons[0] || "not verified").slice(0, 120)}`);
     return;
   }
   const gate = tradingAllowed({ isDemo: v.isDemo, liveEnabled: input.risk.liveEnabled, emergencyStop: input.risk.emergencyStop });
@@ -223,7 +233,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
 
   let positions: TwPosition[] = [];
   try { positions = await tw.positions(tickwireConfig().accountId, 5_000); } catch {
-    input.onLog({ kind: "skip", text: "Could not read open positions; retrying next tick." });
+    logOnce(input.onLog, "Could not read open positions; waiting, then trying again.");
     return;
   }
 
@@ -231,14 +241,15 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
 
   let openCount = positions.length;
   let openLots = positions.reduce((s, p) => s + (Number(p.volume) || 0), 0);
-  let slots = Math.max(0, input.orders - openCount);
+  const slotCap = input.multiOrder ? Math.max(input.orders, 4) : input.orders;
+  let slots = Math.max(0, slotCap - openCount);
   const cap = exposureAllows({
     openLots, addLots: 0, maxOpenLots: input.risk.maxOpenLots,
     margin: input.margin, equity: input.equity, maxMarginUsagePct: input.risk.maxMarginUsagePct,
-    openCount, maxPositions: input.orders,
+    openCount, maxPositions: slotCap,
   });
   if (slots <= 0 || !cap.ok) {
-    for (const base of input.symbols) input.onStatus(base, cap.ok ? `Watching · ${openCount} open (orders cap ${input.orders})` : cap.reason);
+    for (const base of input.symbols) input.onStatus(base, cap.ok ? `Watching · ${openCount} open (orders cap ${slotCap})` : cap.reason);
     return;
   }
 
@@ -295,6 +306,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       input.onStatus(base, "Watching · no setup on last M5 close");
       continue;
     }
+    if (base === "XAUUSD" || base === "BTCUSD") continue;
 
     const gapKey = `${base}:${sig.strategy}`;
     const lastSigBar = lastSignalBarByStrat.get(gapKey);
@@ -328,6 +340,11 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       side: sig.side, hits, h1, fill, stop, target,
       multiOrder: input.multiOrder, gradeOrders: input.gradeOrders,
     });
+    if (!isTradableGrade(graded.grade)) {
+      input.onStatus(base, `Skip grade ${graded.grade}`);
+      logOnce(input.onLog, `Skip ${base}: grade ${graded.grade} is not A+ or A.`, base);
+      continue;
+    }
     const wanted = graded.orders;
     let opened = 0;
     const label = STRATEGY_LABELS[sig.strategy as StrategyId] || sig.strategy;
@@ -339,16 +356,16 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
 
     for (let n = 0; n < wanted; n++) {
       if (slots <= 0) {
-        input.onLog({ kind: "skip", symbol: base, text: `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened} because the orders cap ${input.orders} had no remaining slots.` });
+        logOnce(input.onLog, `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened} because the orders cap had no remaining slots.`, base);
         break;
       }
       const room = exposureAllows({
         openLots, addLots: lot, maxOpenLots: input.risk.maxOpenLots,
         margin: input.margin, equity: input.equity, maxMarginUsagePct: input.risk.maxMarginUsagePct,
-        openCount, maxPositions: input.orders,
+        openCount, maxPositions: slotCap,
       });
       if (!room.ok) {
-        input.onLog({ kind: "skip", symbol: base, text: `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened}. ${room.reason}` });
+        logOnce(input.onLog, `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened}. ${room.reason}`, base);
         break;
       }
       const chunks = splitLot(lot, sp.maxVolume, sp.minVolume, sp.volumeStep);
@@ -393,7 +410,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       if (placedThis) opened += 1;
     }
     if (opened < wanted && opened > 0) {
-      input.onLog({ kind: "skip", symbol: base, text: `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened}.` });
+      logOnce(input.onLog, `Grade ${graded.grade} wanted ${wanted} orders; opened ${opened}.`, base);
     }
     input.onStatus(base, `${label} ${graded.grade} ${sig.side} SL ${stop} TP ${target}`);
   }

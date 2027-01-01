@@ -18,9 +18,9 @@ export interface AccountRiskSettings {
 }
 
 export const DEFAULT_ACCOUNT_RISK: AccountRiskSettings = {
-  maxOpenLots: 1,
-  maxMarginUsagePct: 30,
-  maxPositions: 1,
+  maxOpenLots: 0,
+  maxMarginUsagePct: 0,
+  maxPositions: 4,
   liveEnabled: false,
   emergencyStop: false,
 };

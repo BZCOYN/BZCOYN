@@ -11,8 +11,9 @@
  * 3. Reward:risk of the chosen signal at the fill is >= 2.0
  *    (re-anchored TP distance / SL distance).
  *
- * Grades: A+ = 3 points, A = 2, B = 1, C = 0.
- * Default orders: A+ 4, A 3, B 2, C 1. Editable on the board.
+ * Grades used for trading: A+ = 3 points, A = 2 points.
+ * B (1 point) and C (0 points) are skipped and never open orders.
+ * Default orders: A+ 4, A 3.
  */
 
 import { emaSpan, type Bar, type Side, type SSignal } from "./syntxStrategies";
@@ -22,11 +23,9 @@ export type SetupGrade = "A+" | "A" | "B" | "C";
 export interface GradeOrderMap {
   "A+": number;
   A: number;
-  B: number;
-  C: number;
 }
 
-export const DEFAULT_GRADE_ORDERS: GradeOrderMap = { "A+": 4, A: 3, B: 2, C: 1 };
+export const DEFAULT_GRADE_ORDERS: GradeOrderMap = { "A+": 4, A: 3 };
 
 export interface GradeResult {
   grade: SetupGrade;
@@ -46,7 +45,7 @@ export function parseGradeOrders(raw: unknown): GradeOrderMap {
     if (!Number.isInteger(n) || n < 1) return DEFAULT_GRADE_ORDERS[key];
     return Math.min(n, 20);
   };
-  return { "A+": one("A+"), A: one("A"), B: one("B"), C: one("C") };
+  return { "A+": one("A+"), A: one("A") };
 }
 
 export function gradeFromPoints(points: number): SetupGrade {
@@ -95,8 +94,8 @@ export function gradeSetup(opts: {
   const rrOk = rr >= 2.0 - 1e-12;
   const points = (confluence ? 1 : 0) + (h1Agree ? 1 : 0) + (rrOk ? 1 : 0);
   const grade = gradeFromPoints(points);
-  const mapped = opts.gradeOrders[grade] || DEFAULT_GRADE_ORDERS[grade];
-  const orders = opts.multiOrder ? mapped : 1;
+  const mapped = grade === "A+" || grade === "A" ? (opts.gradeOrders[grade] || DEFAULT_GRADE_ORDERS[grade]) : 0;
+  const orders = grade === "A+" || grade === "A" ? (opts.multiOrder ? mapped : 1) : 0;
   const reasons = [
     confluence ? `confluence ${sameDir.length} strategies` : "single strategy",
     h1Agree ? "H1 EMA50 trend agrees" : "H1 EMA50 trend does not agree",
@@ -105,15 +104,17 @@ export function gradeSetup(opts: {
   return { grade, points, confluence, h1Agree, rrOk, rr, orders, reasons };
 }
 
-export function gradeComment(grade: SetupGrade): string {
-  return `COYN ${grade}`;
+export function gradeComment(_grade?: SetupGrade): string {
+  return "COYN POWER 1.0";
 }
 
 export function gradeFromComment(comment: string | null | undefined): SetupGrade | null {
   const c = (comment || "").trim();
-  if (c === "COYN A+" || c.endsWith(" A+")) return "A+";
-  if (c === "COYN A" || /\bCOYN A\b/.test(c)) return "A";
-  if (c === "COYN B" || /\bCOYN B\b/.test(c)) return "B";
-  if (c === "COYN C" || /\bCOYN C\b/.test(c)) return "C";
+  if (c.includes("A+")) return "A+";
+  if (/\bA\b/.test(c) && !c.includes("POWER")) return "A";
   return null;
+}
+
+export function isTradableGrade(grade: SetupGrade): boolean {
+  return grade === "A+" || grade === "A";
 }

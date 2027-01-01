@@ -123,11 +123,9 @@ async function buildFiveSocketSnapshot() {
 async function buildSnapshot() {
   if (fiveSocketConfigured()) return buildFiveSocketSnapshot();
   const cfgDiag = configDiagnostics();
-  const [verR, posR, xauR, btcR, dealsR] = await Promise.allSettled([
+  const [verR, posR, dealsR] = await Promise.allSettled([
     verifyDemoAccountCached(10_000),
     getPositionsCached(800),
-    getMarketCached("XAUUSD", 2_500),
-    getMarketCached("BTCUSD", 2_500),
     getTodayDealsCached(20_000),
   ]);
   const ver = verR.status === "fulfilled" ? verR.value : null;
@@ -153,15 +151,7 @@ async function buildSnapshot() {
     };
   });
 
-  const mkMarket = (base: "XAUUSD" | "BTCUSD", r: PromiseSettledResult<Awaited<ReturnType<typeof getMarketCached>>>): MarketRow => {
-    const m = r.status === "fulfilled" ? r.value : null;
-    const q = m?.quote || null;
-    return {
-      base, symbol: m?.symbol || null,
-      quote: q ? { bid: q.bid ?? "", ask: q.ask ?? "", spread: q.spread ?? null, digits: q.digits ?? null, stale: Boolean(q.stale), marketOpen: q.marketOpen !== false, ageMs: q.ageMs ?? null } : null,
-    };
-  };
-  const market: MarketRow[] = [mkMarket("XAUUSD", xauR), mkMarket("BTCUSD", btcR)];
+  const market: MarketRow[] = [];
 
   const session = await getSession().catch(() => null);
   const rawDeals = dealsR.status === "fulfilled" ? dealsR.value : null;
@@ -259,7 +249,7 @@ route.get("/state", async (c) => {
 route.post("/bot/start", async (c) => {
   const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; autoLot?: unknown; orders?: unknown; basket?: unknown; overall?: unknown; pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; liveEnabled?: unknown; multiOrder?: unknown; gradeOrders?: unknown };
   const rawSymbols = Array.isArray(b.symbols) ? b.symbols : [];
-  const allowed = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX1", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
+  const allowed = ["FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX1", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
   const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "")))].filter((x): x is TickwireBase => (allowed as readonly string[]).includes(x));
   if (!symbols.length) symbols.push(...["FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1"] as TickwireBase[]);
   const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.autoLot === true, b.orders, b.basket, b.overall, { pairStrategies: b.pairStrategies, maxOpenLots: b.maxOpenLots, maxMarginUsagePct: b.maxMarginUsagePct, liveEnabled: b.liveEnabled === true, multiOrder: b.multiOrder !== false, gradeOrders: b.gradeOrders });

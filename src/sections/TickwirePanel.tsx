@@ -3,29 +3,7 @@ import { Play, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskSnapshot } from "@/lib/deskTypes";
 
-export const SCAN_PAIRS = ["FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1", "XAUUSD", "BTCUSD"] as const;
 export const DEFAULT_PAIRS = ["FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1"] as const;
-export const STRATS = [
-  { id: "alchemist_msnr", label: "MSNR" },
-  { id: "failure_wave_scalp", label: "Failure Wave" },
-  { id: "crt_candle_range", label: "Candle Range" },
-  { id: "trendline_break_pocket", label: "Trendline" },
-  { id: "liquidity_sweep_trap", label: "Sweep" },
-] as const;
-const ALL_STRAT_IDS = STRATS.map((s) => s.id);
-
-const LABELS: Record<string, string> = {
-  FXVOL20: "FX Vol 20",
-  FXVOL60: "FX Vol 60",
-  PAINX600: "PainX 600",
-  GAINX600: "GainX 600",
-  FLIPX1: "FlipX 1",
-  FLIPX4: "FlipX 4",
-  FLIPX5: "FlipX 5",
-  SFXVOL40: "SFX Vol 40",
-  XAUUSD: "XAUUSD",
-  BTCUSD: "BTCUSD",
-};
 
 export interface TickwirePanelProps {
   snapshot: DeskSnapshot | null;
@@ -51,15 +29,11 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [err, setErr] = useState<string | null>(null);
   const [lot, setLot] = useState("0.01");
   const [autoLot, setAutoLot] = useState(false);
-  const [orders, setOrders] = useState("1");
-  const [picked, setPicked] = useState<string[]>([...DEFAULT_PAIRS]);
-  const [pairStrategies, setPairStrategies] = useState<Record<string, string[]>>(() => Object.fromEntries(DEFAULT_PAIRS.map((p) => [p, [...ALL_STRAT_IDS]])));
-  const [maxLots, setMaxLots] = useState("1");
-  const [maxMargin, setMaxMargin] = useState("30");
+  const [orders, setOrders] = useState("4");
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [closeOnEstop, setCloseOnEstop] = useState(false);
   const [multiOrder, setMultiOrder] = useState(true);
-  const [gradeOrders, setGradeOrders] = useState({ "A+": "4", A: "3", B: "2", C: "1" });
+  const [gradeOrders, setGradeOrders] = useState({ "A+": "4", A: "3" });
   const [logsOpen, setLogsOpen] = useState(true);
   const [beNote, setBeNote] = useState<string | null>(null);
   const figures = snapshot?.figures ?? null;
@@ -67,21 +41,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const positions = snapshot?.positions ?? [];
   const floating = stats?.floatingProfit ?? null;
   const pnlColor = floating == null || floating === 0 ? "text-white" : floating > 0 ? "text-blue-400" : "text-red-400";
-
-  function togglePair(p: string) {
-    if (live) return;
-    setPicked((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]));
-    setPairStrategies((cur) => (cur[p] ? cur : { ...cur, [p]: [...ALL_STRAT_IDS] }));
-  }
-
-  function toggleStrat(pair: string, id: string) {
-    if (live) return;
-    setPairStrategies((cur) => {
-      const now = cur[pair] || [...ALL_STRAT_IDS];
-      const next = now.includes(id) ? now.filter((x) => x !== id) : [...now, id];
-      return { ...cur, [pair]: next.length ? next : now };
-    });
-  }
 
   async function toggle() {
     if (busy) return;
@@ -96,10 +55,10 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         });
         onBotChange(updated);
       } else {
-        const symbols = picked.length ? picked : [...DEFAULT_PAIRS];
+        const symbols = [...DEFAULT_PAIRS];
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: Number(orders) || 1, basket: 0, overall: 0, pairStrategies, maxOpenLots: maxLots, maxMarginUsagePct: maxMargin, liveEnabled, multiOrder, gradeOrders: { "A+": Number(gradeOrders["A+"]) || 4, A: Number(gradeOrders.A) || 3, B: Number(gradeOrders.B) || 2, C: Number(gradeOrders.C) || 1 } }),
+          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: Number(orders) || 4, basket: 0, overall: 0, maxOpenLots: 0, maxMarginUsagePct: 0, liveEnabled, multiOrder, gradeOrders: { "A+": Number(gradeOrders["A+"]) || 4, A: Number(gradeOrders.A) || 3 } }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -164,7 +123,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           <div className="flex items-center gap-2.5">
             <img src="/brand/coyn-logo.png" alt="COYN" className="h-10 w-10 rounded-full object-cover" />
             <div>
-              <p className="text-sm font-semibold tracking-wide">COYN</p>
+              <p className="text-sm font-semibold tracking-wide">COYN POWER 1.0</p>
               <p className="text-[10px] uppercase tracking-[0.18em] text-white/45">{fresh ? (syncing ? "Updating" : "Live") : "Connecting"}</p>
             </div>
           </div>
@@ -196,7 +155,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold">Start</p>
-              <p className="mt-0.5 text-[11px] text-white/45">Choose pairs. Robot trades COYN setups.</p>
+              <p className="mt-0.5 text-[11px] text-white/45">Robot trades A+ and A setups.</p>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-white/50">
               <label>
@@ -222,17 +181,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <span className="text-white/35">max open at once</span>
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
-            <label>
-              Max lots
-              <input value={maxLots} onChange={(e) => setMaxLots(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-14 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
-            </label>
-            <label>
-              Max margin %
-              <input value={maxMargin} onChange={(e) => setMaxMargin(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-14 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
-            </label>
-            <span className="text-white/35">0 = off</span>
-          </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
             <button type="button" disabled={live} onClick={() => setLiveEnabled((v) => !v)} className={`rounded-lg border px-2 py-1.5 ${liveEnabled ? "border-red-500 text-red-400" : "border-white/15 text-white/50"}`}>
               {liveEnabled ? "Live trading ON" : "Live trading OFF"}
             </button>
@@ -242,44 +190,13 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
             <button type="button" disabled={live} onClick={() => setMultiOrder((v) => !v)} className={`rounded-lg border px-2 py-1.5 ${multiOrder ? "border-blue-500 text-blue-400" : "border-white/15 text-white/50"}`}>
               {multiOrder ? "Multi-order ON" : "Multi-order OFF"}
             </button>
-            {(["A+", "A", "B", "C"] as const).map((g) => (
+            {(["A+", "A"] as const).map((g) => (
               <label key={g}>
                 {g}
                 <input value={gradeOrders[g]} onChange={(e) => setGradeOrders((cur) => ({ ...cur, [g]: e.target.value.replace(/[^0-9]/g, "") }))} disabled={live} className="ml-1 w-10 rounded-lg border border-white/15 bg-black px-1 py-1 font-mono text-white" />
               </label>
             ))}
           </div>
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {SCAN_PAIRS.map((p) => {
-              const on = picked.includes(p);
-              return (
-                <button
-                  key={p}
-                  type="button"
-                  disabled={live}
-                  onClick={() => togglePair(p)}
-                  className={`rounded-full border px-2 py-0.5 text-[10px] ${on ? "border-blue-500/30 text-blue-300" : "border-white/15 text-white/35"}`}
-                >
-                  {LABELS[p]}
-                </button>
-              );
-            })}
-          </div>
-          {picked.map((pair) => (
-            <div key={pair} className="mt-2">
-              <p className="text-[10px] text-white/40">{LABELS[pair]} strategies</p>
-              <div className="mt-1 flex flex-wrap gap-1">
-                {STRATS.map((s) => {
-                  const on = (pairStrategies[pair] || ALL_STRAT_IDS).includes(s.id);
-                  return (
-                    <button key={s.id} type="button" disabled={live} onClick={() => toggleStrat(pair, s.id)} className={`rounded-full border px-2 py-0.5 text-[10px] ${on ? "border-blue-500/30 text-blue-300" : "border-white/15 text-white/35"}`}>
-                      {s.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
           <button type="button" onClick={() => void toggle()} disabled={busy} className={`mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${live ? "bg-red-600 text-white" : "bg-blue-600 text-white"} disabled:opacity-50`}>
             {busy ? "Working…" : live ? <><Square className="h-4 w-4" /> Stop</> : <><Play className="h-4 w-4" /> Start</>}
           </button>

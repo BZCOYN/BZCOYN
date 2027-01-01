@@ -32,7 +32,7 @@ export interface TwConfig {
 const env = (n: string) => (process.env[n] || "").trim();
 
 export function tickwireConfig(): TwConfig {
-  const wanted = (env("TICKWIRE_SYMBOLS") || "FLIPX4,FLIPX5,FXVOL20,FXVOL60,SFXVOL40,PAINX600,GAINX600,FLIPX1,XAUUSD,BTCUSD").split(",").map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")).filter(Boolean);
+  const wanted = (env("TICKWIRE_SYMBOLS") || "FLIPX4,FLIPX5,FXVOL20,FXVOL60,SFXVOL40,PAINX600,GAINX600,FLIPX1").split(",").map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")).filter(Boolean);
   const symbols = wanted.filter((s): s is TickwireBase => (TICKWIRE_ALLOWED_BASES as readonly string[]).includes(s));
   let path = env("TICKWIRE_WEBHOOK_PATH") || "/hooks/tickwire";
   if (!path.startsWith("/")) path = `/${path}`;
