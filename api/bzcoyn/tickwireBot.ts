@@ -59,6 +59,7 @@ export const bot = {
   startedAt: null as string | null,
   lastTickAt: null as string | null,
   status: {} as Record<string, string>,
+  phase: "Idle",
   log: [] as BotLog[],
   target: 0,
   baselineEquity: null as number | null,
@@ -108,6 +109,7 @@ export function publicBot() {
     startedAt: bot.startedAt,
     lastTickAt: bot.lastTickAt,
     status: bot.status,
+    phase: bot.phase,
     log: bot.log.slice(0, 40),
     target: bot.target,
     targetHit: bot.targetHit,
@@ -176,7 +178,7 @@ export async function startBot(
       bot.mode = "scalp";
       bot.lotSize = lot.text;
       bot.autoLot = autoLotRaw === true;
-      bot.orders = ord.num;
+      bot.orders = 1;
       bot.basket = Number.isFinite(Number(basketRaw)) && Number(basketRaw) > 0 ? Number(basketRaw) : 0;
       bot.overall = Number.isFinite(Number(overallRaw)) && Number(overallRaw) > 0 ? Number(overallRaw) : 0;
       bot.accountFp = `fs:${bal.login}@${bal.server}`;
@@ -212,7 +214,7 @@ export async function startBot(
     bot.mode = "scalp";
     bot.lotSize = lot.text;
     bot.autoLot = autoLotRaw === true;
-    bot.orders = ord.num;
+    bot.orders = 1;
     bot.basket = Number.isFinite(Number(basketRaw)) && Number(basketRaw) > 0 ? Number(basketRaw) : 0;
     bot.overall = Number.isFinite(Number(overallRaw)) && Number(overallRaw) > 0 ? Number(overallRaw) : 0;
     bot.accountFp = fp;
@@ -227,7 +229,7 @@ export async function startBot(
     bot.status = {};
     addBotLog({
       kind: "info",
-      text: `${wasRunning ? "Robot settings updated" : "Robot started"} on ${cleanSymbols.join(", ")} · COYN five-tool M5 · ${bot.lotSize} lot${bot.autoLot ? " (auto)" : ""} · max ${bot.orders} open order(s).`,
+      text: `${wasRunning ? "Robot settings updated" : "Robot started"}. Scanning ${cleanSymbols.join(", ")}. One pair at a time. ${bot.lotSize} lot${bot.autoLot ? " (auto)" : ""}.`,
     });
     void persist();
     void logAudit("admin", "tickwire_bot_start", `${cleanSymbols.join(",")} ${bot.mode} ${bot.lotSize}x${bot.orders}`);
@@ -636,6 +638,9 @@ export async function tick() {
       onStatus: (base, status) => {
         bot.status[base] = status;
       },
+      onPhase: (phase) => {
+        bot.phase = phase;
+      },
       onLog: (e) => addBotLog(e),
     });
 
@@ -682,7 +687,7 @@ export function startTickwireBotLoop() {
         bot.mode = v.mode === "hft" ? "hft" : "scalp";
         bot.lotSize = typeof v.lotSize === "string" && Number(v.lotSize) > 0 ? v.lotSize : "0.10";
         bot.autoLot = v.autoLot === true;
-        bot.orders = typeof v.orders === "number" && Number.isInteger(v.orders) && v.orders >= 1 && v.orders <= 200 ? Math.max(v.orders, 4) : 4;
+        bot.orders = 1;
         bot.startedAt = typeof v.startedAt === "string" ? v.startedAt : new Date().toISOString();
         bot.target = typeof v.target === "number" ? v.target : 0;
         addBotLog({ kind: "info", text: "Resumed running robot after restart on the same account; reconciling with broker positions and orders." });

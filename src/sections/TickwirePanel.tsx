@@ -29,7 +29,6 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [err, setErr] = useState<string | null>(null);
   const [lot, setLot] = useState("0.01");
   const [autoLot, setAutoLot] = useState(false);
-  const [orders, setOrders] = useState("4");
   const [closeOnEstop, setCloseOnEstop] = useState(false);
   const [dailyLoss, setDailyLoss] = useState("5");
   const [maxLots, setMaxLots] = useState("0");
@@ -57,7 +56,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         const symbols = [...DEFAULT_PAIRS];
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: Number(orders) || 4, basket: 0, overall: 0, maxOpenLots: Number(maxLots) || 0, maxMarginUsagePct: 0, maxDailyLossPct: Number(dailyLoss) || 0, liveEnabled: false, multiOrder: false }),
+          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: 1, basket: 0, overall: 0, maxOpenLots: Number(maxLots) || 0, maxMarginUsagePct: 0, maxDailyLossPct: Number(dailyLoss) || 0, liveEnabled: false, multiOrder: false }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -154,7 +153,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold">Start</p>
-              <p className="mt-0.5 text-[11px] text-white/45">One order per setup. H1 structure first.</p>
+              <p className="mt-0.5 text-[11px] text-white/45">Scans four pairs. Trades only the strongest high-probability setup. One pair at a time.</p>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-white/50">
               <label>
@@ -172,13 +171,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               </button>
             </div>
           </div>
-          <div className="mt-3 flex items-center gap-2 text-[11px] text-white/50">
-            <label>
-              Orders
-              <input value={orders} onChange={(e) => setOrders(e.target.value.replace(/[^0-9]/g, ""))} disabled={live} className="ml-2 w-14 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
-            </label>
-            <span className="text-white/35">max open at once</span>
-          </div>
+          <p className="mt-3 text-[11px] text-white/45">One pair at a time. A second pair stays closed while one trade is open.</p>
           <p className="mt-3 text-[11px] text-white/45">{snapshot?.broker?.isDemo === false ? "Live account — robot orders stay off" : "Demo account · live trading stays off"}</p>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
             <label>
@@ -206,6 +199,22 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           </label>
           {beNote && <p className="mt-2 text-xs text-white/50">{beNote}</p>}
           {(err || dataError) && <p className="mt-2 text-xs text-red-400">{err || dataError}</p>}
+        </section>
+
+        <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
+          <p className="text-sm font-semibold">{live ? "Scanning" : "Idle"}</p>
+          <p className="mt-1 text-[11px] text-white/55">{live ? (bot?.phase || "Scanning the four pairs.") : "Start the robot to scan FX Vol 20, FX Vol 60, FlipX 4, and FlipX 5."}</p>
+          {live && (
+            <div className="mt-3 space-y-1.5">
+              {DEFAULT_PAIRS.map((pair) => (
+                <div key={pair} className="flex items-start justify-between gap-3 text-[11px]">
+                  <span className="text-white/70">{pair === "FXVOL20" ? "FX Vol 20" : pair === "FXVOL60" ? "FX Vol 60" : pair === "FLIPX4" ? "FlipX 4" : "FlipX 5"}</span>
+                  <span className="text-right text-white/45">{bot?.status?.[pair] || "Waiting for first scan"}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {bot?.lastTickAt && live && <p className="mt-2 text-[10px] text-white/30">Last check {new Date(bot.lastTickAt).toLocaleTimeString()}</p>}
         </section>
 
         <section className="mt-4">
