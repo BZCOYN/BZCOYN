@@ -461,115 +461,141 @@ async function fetchYahooBars(symbol: string, from: string, to: string) {
   return bars;
 }
 
-route.post("/backtest", async (c) => {
-  const body = await c.req.json().catch(() => ({})) as { csv?: string; from?: string; to?: string; strategy?: string; pair?: string };
-  const { parseCsvBars, testStrategies } = await import("../bzcoyn/desk/tester");
-  const fromDate = body.from || "2018-01-01";
-  const toDate = body.to || new Date().toISOString().slice(0, 10);
-  const from = Date.parse(fromDate);
-  const to = Date.parse(toDate);
-  let bars;
-  let source = "csv";
-  const csv = String(body.csv || "").trim();
-  if (csv) {
-    bars = parseCsvBars(csv).filter((b) => b.timeMs >= from && b.timeMs <= to);
-  } else {
-    const pair = body.pair === "BTCUSD" ? "BTC-USD" : "GC=F";
-    source = pair === "BTC-USD" ? "BTCUSD" : "XAUUSD";
-    bars = await fetchYahooBars(pair, fromDate, toDate);
+async function fetchBrokerBars(pair: "XAUUSD" | "BTCUSD", tf: "1m" | "5m" | "15m" | "1h", limit: number) {
+  const { tickwireConfig, tw } = await import("../bzcoyn/tickwire");
+  const cfg = tickwireConfig();
+  if (!cfg.accountId || !cfg.apiKey) return null;
+  const rows = await tw.candles(cfg.accountId, pair, tf, limit, 8_000).catch(() => null);
+  if (!rows?.length) return null;
+  return rows.map((c) => ({ timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close, volume: 0 }))
+    .filter((b) => Number.isFinite(b.timeMs))
+    .sort((a, b) => a.timeMs - b.timeMs);
+}
+
+function yearlyFromTrades(trades: Array<{ exitTime: number; net: number }>, startEquity: number) {
+  const byYear = new Map<number, { trades: number; net: number }>();
+  for (const tr of trades) {
+    const y = new Date(tr.exitTime).getUTCFullYear();
+    const cur = byYear.get(y) || { trades: 0, net: 0 };
+    cur.trades += 1;
+    cur.net += tr.net;
+    byYear.set(y, cur);
   }
-  if (bars.length < 50) return c.json({ error: `Only ${bars.length} bars in that range. Need at least 50.` }, 400);
+  let equity = startEquity;
+  return [...byYear.entries()].sort((a, b) => a[0] - b[0]).map(([year, v]) => {
+    equity += v.net;
+    return { year, trades: v.trades, net: Number(v.net.toFixed(2)), equity: Number(equity.toFixed(2)) };
+  });
+}
+
+route.post("/backtest", async (c) => {
+  const body = await c.req.json().catch(() => ({})) as { from?: string; to?: string; strategy?: string; pair?: string; period?: string };
+  const { runBacktest } = await import("../bzcoyn/desk/backtest");
+  const pair = body.pair === "BTCUSD" ? "BTCUSD" : "XAUUSD";
+  const period = body.period || "full";
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  let fromDate = body.from || "2018-01-01";
+  let toDate = body.to || today;
+  if (period === "today") fromDate = today;
+  if (period === "week") fromDate = new Date(now.getTime() - 7 * 86400_000).toISOString().slice(0, 10);
+  if (period === "month") fromDate = new Date(now.getTime() - 30 * 86400_000).toISOString().slice(0, 10);
+  if (period === "full") fromDate = "2018-01-01";
+
+  let bars;
+  let source = "public daily";
+  const short = period === "today" || period === "week" || period === "month";
+  if (short) {
+    const tf = period === "today" ? "1m" : period === "week" ? "15m" : "1h";
+    const limit = period === "today" ? 500 : 1000;
+    const broker = await fetchBrokerBars(pair, tf, limit);
+    if (broker && broker.length >= 20) {
+      bars = broker;
+      source = `your broker (${tf})`;
+    }
+  }
+  if (!bars) {
+    const yahoo = pair === "BTCUSD" ? "BTC-USD" : "GC=F";
+    bars = await fetchYahooBars(yahoo, fromDate, toDate);
+    source = "public daily (broker has no long history)";
+  }
+  if (!bars || bars.length < 20) return c.json({ error: `Only ${bars?.length || 0} bars. Not enough to score.` }, 400);
 
   const strategies = [
     {
-      id: "smc",
-      name: "SMC (bias + sweep + FVG)",
-      onBar(b, i) {
-        if (i < 30) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
-        const recent = b.slice(i - 8, i);
-        let hh = 0, hl = 0, lh = 0, ll = 0;
-        for (let k = 1; k < recent.length; k++) {
-          if (recent[k].high > recent[k - 1].high) hh++;
-          if (recent[k].low > recent[k - 1].low) hl++;
-          if (recent[k].high < recent[k - 1].high) lh++;
-          if (recent[k].low < recent[k - 1].low) ll++;
-        }
-        const side = hh >= 3 && hl >= 2 ? "buy" : lh >= 3 && ll >= 2 ? "sell" : null;
-        if (!side) return { side: null, stopLoss: null, takeProfit: null, reason: "no bias" };
-        const look = b.slice(i - 12, i - 1);
-        const last = b[i];
-        const hi = Math.max(...look.map((x) => x.high));
-        const lo = Math.min(...look.map((x) => x.low));
-        const swept = side === "buy" ? last.low < lo && last.close > lo : last.high > hi && last.close < hi;
-        if (!swept) return { side: null, stopLoss: null, takeProfit: null, reason: "no sweep" };
-        const risk = Math.max(last.high - last.low, last.close * 0.001);
-        return {
-          side,
-          stopLoss: side === "buy" ? last.low - risk * 0.2 : last.high + risk * 0.2,
-          takeProfit: side === "buy" ? last.close + risk * 1.5 : last.close - risk * 1.5,
-          reason: "smc",
-        };
-      },
-    },
-    {
       id: "breakout",
-      name: "20-bar breakout",
-      onBar(b, i) {
-        if (i < 20) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
-        const win = b.slice(i - 20, i);
+      name: "Breakout",
+      onBar(b: Array<{ high: number; low: number; close: number }>, i: number) {
+        const n = 10;
+        if (i < n) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
+        const win = b.slice(i - n, i);
         const hi = Math.max(...win.map((x) => x.high));
         const lo = Math.min(...win.map((x) => x.low));
         const px = b[i].close;
-        if (px > hi) return { side: "buy", stopLoss: lo, takeProfit: px + (px - lo), reason: "break" };
-        if (px < lo) return { side: "sell", stopLoss: hi, takeProfit: px - (hi - px), reason: "break" };
+        const risk = Math.max(px - lo, hi - px, px * 0.003);
+        if (px > hi) return { side: "buy" as const, stopLoss: px - risk, takeProfit: px + risk * 1.5, reason: "break" };
+        if (px < lo) return { side: "sell" as const, stopLoss: px + risk, takeProfit: px - risk * 1.5, reason: "break" };
         return { side: null, stopLoss: null, takeProfit: null, reason: "inside" };
       },
     },
     {
-      id: "mean",
-      name: "Mean revert",
-      onBar(b, i) {
-        if (i < 10) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
-        const avg = b.slice(i - 10, i).reduce((s, x) => s + x.close, 0) / 10;
-        const px = b[i].close;
-        const band = avg * 0.002;
-        if (px < avg - band) return { side: "buy", stopLoss: px - band, takeProfit: avg, reason: "below" };
-        if (px > avg + band) return { side: "sell", stopLoss: px + band, takeProfit: avg, reason: "above" };
-        return { side: null, stopLoss: null, takeProfit: null, reason: "near" };
+      id: "smc",
+      name: "SMC sweep",
+      onBar(b: Array<{ high: number; low: number; close: number }>, i: number) {
+        if (i < 12) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
+        const look = b.slice(i - 10, i - 1);
+        const last = b[i];
+        const hi = Math.max(...look.map((x) => x.high));
+        const lo = Math.min(...look.map((x) => x.low));
+        const risk = Math.max(last.high - last.low, last.close * 0.002);
+        if (last.low < lo && last.close > lo) return { side: "buy" as const, stopLoss: last.low - risk * 0.3, takeProfit: last.close + risk * 1.5, reason: "sweep" };
+        if (last.high > hi && last.close < hi) return { side: "sell" as const, stopLoss: last.high + risk * 0.3, takeProfit: last.close - risk * 1.5, reason: "sweep" };
+        return { side: null, stopLoss: null, takeProfit: null, reason: "none" };
       },
     },
     {
       id: "ema",
-      name: "9/21 EMA cross",
-      onBar(b, i) {
+      name: "EMA cross",
+      onBar(b: Array<{ close: number }>, i: number) {
         if (i < 25) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
         const closes = b.map((x) => x.close);
-        const k9 = 2 / 10, k21 = 2 / 22;
         let e9 = closes[0], e21 = closes[0];
-        for (let k = 1; k <= i; k++) { e9 = closes[k] * k9 + e9 * (1 - k9); e21 = closes[k] * k21 + e21 * (1 - k21); }
+        for (let k = 1; k <= i; k++) { e9 = closes[k] * 0.2 + e9 * 0.8; e21 = closes[k] * 0.0909 + e21 * 0.9091; }
         const px = b[i].close;
-        const risk = px * 0.003;
-        if (e9 > e21) return { side: "buy", stopLoss: px - risk, takeProfit: px + risk * 1.5, reason: "ema up" };
-        if (e9 < e21) return { side: "sell", stopLoss: px + risk, takeProfit: px - risk * 1.5, reason: "ema down" };
+        const risk = px * 0.004;
+        if (e9 > e21) return { side: "buy" as const, stopLoss: px - risk, takeProfit: px + risk * 1.5, reason: "up" };
+        if (e9 < e21) return { side: "sell" as const, stopLoss: px + risk, takeProfit: px - risk * 1.5, reason: "down" };
         return { side: null, stopLoss: null, takeProfit: null, reason: "flat" };
       },
     },
   ];
-
-  const chosen = body.strategy && body.strategy !== "all"
-    ? strategies.filter((s) => s.id === body.strategy)
-    : strategies;
-  if (!chosen.length) return c.json({ error: "Unknown strategy" }, 400);
-
-  const reports = testStrategies(bars, chosen);
-  const best = reports.find((r) => r.passed) || reports[0];
+  const chosen = body.strategy && body.strategy !== "all" ? strategies.filter((s) => s.id === body.strategy) : strategies;
+  const START = 10_000;
+  const results = chosen.map((s) => {
+    const run = runBacktest(bars, s, undefined, START);
+    const yearly = yearlyFromTrades(run.trades, START);
+    const wins = run.trades.filter((t) => t.net > 0).length;
+    return {
+      id: s.id,
+      name: s.name,
+      trades: run.trades.length,
+      winRate: run.trades.length ? wins / run.trades.length : 0,
+      net: Number(run.metrics.net.toFixed(2)),
+      ending: Number((START + run.metrics.net).toFixed(2)),
+      yearly,
+    };
+  }).sort((a, b) => b.net - a.net);
+  const best = results[0] || null;
   return c.json({
     bars: bars.length,
     source,
+    pair,
+    period,
     from: fromDate,
     to: toDate,
-    best: best ? { name: best.name, winRate: best.winRate, testNet: best.testNet, passed: best.passed } : null,
-    results: reports,
+    startEquity: START,
+    best: best ? { name: best.name, winRate: best.winRate, net: best.net, ending: best.ending } : null,
+    results,
   });
 });
 

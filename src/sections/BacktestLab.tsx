@@ -1,41 +1,28 @@
 import { useState } from "react";
 import { apiFetch } from "@/lib/api";
 
-type Row = {
-  id: string;
-  name: string;
-  buildNet: number;
-  testNet: number;
-  baselineAvg: number;
-  passed: boolean;
-  trades: number;
-  winRate: number;
-};
-
+type Year = { year: number; trades: number; net: number; equity: number };
+type Row = { id: string; name: string; trades: number; winRate: number; net: number; ending: number; yearly: Year[] };
 type Result = {
-  bars: number;
-  from: string;
-  to: string;
-  best: { name: string; winRate: number; testNet: number; passed: boolean } | null;
+  bars: number; source: string; pair: string; period: string; from: string; to: string; startEquity: number;
+  best: { name: string; winRate: number; net: number; ending: number } | null;
   results: Row[];
 };
 
-const STRATEGIES = [
-  { id: "all", label: "All strategies" },
-  { id: "smc", label: "SMC (bias + sweep + FVG)" },
-  { id: "breakout", label: "20-bar breakout" },
-  { id: "mean", label: "Mean revert" },
-  { id: "ema", label: "9/21 EMA cross" },
+const PERIODS = [
+  { id: "today", label: "Today" },
+  { id: "week", label: "This week" },
+  { id: "month", label: "This month" },
+  { id: "full", label: "2018–today" },
 ];
 
 export default function BacktestLab() {
-  const [strategy, setStrategy] = useState("all");
   const [pair, setPair] = useState("XAUUSD");
-  const [from, setFrom] = useState("2018-01-01");
-  const [to, setTo] = useState(new Date().toISOString().slice(0, 10));
+  const [period, setPeriod] = useState("full");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
 
   async function run() {
     setBusy(true);
@@ -43,9 +30,10 @@ export default function BacktestLab() {
     try {
       const out = await apiFetch<Result>("/api/desk/backtest", {
         method: "POST",
-        body: JSON.stringify({ pair, from, to, strategy }),
+        body: JSON.stringify({ pair, period }),
       });
       setResult(out);
+      setOpen(out.results[0]?.id || null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Backtest failed");
     } finally {
@@ -56,43 +44,25 @@ export default function BacktestLab() {
   return (
     <div className="space-y-3">
       <div className="rounded-2xl border border-white/10 bg-black/30 p-4">
-        <h2 className="font-display text-lg font-semibold text-white">Backtest Lab</h2>
+        <h2 className="font-display text-lg font-semibold text-white">Backtest</h2>
         <p className="mt-1 text-xs text-[#8fb3a0]">
-          Click run. It pulls gold or Bitcoin history from 2018 until today and scores each strategy. No file needed.
+          Today, this week, and this month use your connected broker. 2018–today uses public daily prices because your broker does not keep that far back.
         </p>
         <div className="mt-3 grid gap-2">
-          <label className="text-xs text-[#8fb3a0]">Pair</label>
           <select value={pair} onChange={(e) => setPair(e.target.value)} className="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white">
             <option value="XAUUSD">Gold (XAUUSD)</option>
             <option value="BTCUSD">Bitcoin (BTCUSD)</option>
           </select>
-          <label className="text-xs text-[#8fb3a0]">Strategy</label>
-          <select
-            value={strategy}
-            onChange={(e) => setStrategy(e.target.value)}
-            className="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white"
-          >
-            {STRATEGIES.map((s) => (
-              <option key={s.id} value={s.id}>{s.label}</option>
+          <div className="grid grid-cols-4 gap-1">
+            {PERIODS.map((p) => (
+              <button key={p.id} type="button" onClick={() => setPeriod(p.id)}
+                className={`rounded-lg py-2 text-[11px] font-semibold ${period === p.id ? "bg-[#00F48E] text-black" : "border border-white/10 text-[#8fb3a0]"}`}>
+                {p.label}
+              </button>
             ))}
-          </select>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="text-xs text-[#8fb3a0]">From</label>
-              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white" />
-            </div>
-            <div>
-              <label className="text-xs text-[#8fb3a0]">To</label>
-              <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm text-white" />
-            </div>
           </div>
-          <button
-            type="button"
-            onClick={run}
-            disabled={busy}
-            className="rounded-xl bg-[#00F48E] py-2 text-sm font-semibold text-black disabled:opacity-50"
-          >
-            {busy ? "Testing…" : "Run backtest"}
+          <button type="button" onClick={run} disabled={busy} className="rounded-xl bg-[#00F48E] py-2 text-sm font-semibold text-black disabled:opacity-50">
+            {busy ? "Running…" : "Run backtest"}
           </button>
           {error && <p className="text-xs text-red-400">{error}</p>}
         </div>
@@ -100,23 +70,35 @@ export default function BacktestLab() {
 
       {result && (
         <div className="rounded-2xl border border-white/10 bg-black/30 p-4">
-          <p className="text-xs text-[#8fb3a0]">{result.bars} bars · {result.from} to {result.to}</p>
+          <p className="text-xs text-[#8fb3a0]">{result.pair} · {result.bars} bars · {result.source}</p>
+          <p className="mt-1 text-xs text-[#8fb3a0]">{result.from} → {result.to} · start ${result.startEquity.toLocaleString()}</p>
           {result.best && (
             <p className="mt-2 text-sm text-white">
-              Best: <span className="text-[#00F48E]">{result.best.name}</span> · win rate {(result.best.winRate * 100).toFixed(0)}% · test net {result.best.testNet.toFixed(2)}
-              {result.best.passed ? " · passed coin-flip" : " · did not beat coin-flip"}
+              Best: <span className="text-[#00F48E]">{result.best.name}</span> · {(result.best.winRate * 100).toFixed(0)}% win · ${result.best.net.toFixed(0)} · ends ${result.best.ending.toFixed(0)}
             </p>
           )}
           <div className="mt-3 space-y-2">
             {result.results.map((r) => (
               <div key={r.id} className="rounded-xl border border-white/10 px-3 py-2 text-xs">
-                <div className="flex items-center justify-between">
+                <button type="button" onClick={() => setOpen(open === r.id ? null : r.id)} className="flex w-full items-center justify-between">
                   <span className="font-semibold text-white">{r.name}</span>
-                  <span className={r.passed ? "text-[#00F48E]" : "text-red-400"}>{r.passed ? "PASS" : "FAIL"}</span>
-                </div>
+                  <span className={r.net >= 0 ? "text-[#00F48E]" : "text-red-400"}>{r.net >= 0 ? "+" : ""}{r.net.toFixed(0)}</span>
+                </button>
                 <p className="mt-1 text-[#8fb3a0]">
-                  Win rate {(r.winRate * 100).toFixed(0)}% · trades {r.trades} · test net {r.testNet.toFixed(2)} · build net {r.buildNet.toFixed(2)}
+                  {(r.winRate * 100).toFixed(0)}% win · {r.trades} trades · ends ${r.ending.toFixed(0)}
                 </p>
+                {open === r.id && r.yearly.length > 0 && (
+                  <div className="mt-2 space-y-1 border-t border-white/10 pt-2">
+                    {r.yearly.map((y) => (
+                      <div key={y.year} className="flex justify-between text-[#8fb3a0]">
+                        <span>{y.year}</span>
+                        <span>{y.trades} trades</span>
+                        <span className={y.net >= 0 ? "text-[#00F48E]" : "text-red-400"}>{y.net >= 0 ? "+" : ""}{y.net.toFixed(0)}</span>
+                        <span>eq ${y.equity.toFixed(0)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
