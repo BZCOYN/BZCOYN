@@ -441,4 +441,109 @@ route.post("/ai/execute", async (c) => {
   }
 });
 
+
+route.post("/backtest", async (c) => {
+  const body = await c.req.json().catch(() => ({})) as { csv?: string; from?: string; to?: string; strategy?: string };
+  const csv = String(body.csv || "").trim();
+  if (!csv) return c.json({ error: "Upload a CSV of bars first. Columns: time,open,high,low,close" }, 400);
+  const { parseCsvBars, testStrategies } = await import("../bzcoyn/desk/tester");
+  let bars = parseCsvBars(csv);
+  const from = Date.parse(body.from || "2018-01-01");
+  const to = Date.parse(body.to || "2026-12-31");
+  bars = bars.filter((b) => b.timeMs >= from && b.timeMs <= to);
+  if (bars.length < 50) return c.json({ error: `Only ${bars.length} bars in that range. Need at least 50.` }, 400);
+
+  const strategies = [
+    {
+      id: "smc",
+      name: "SMC (bias + sweep + FVG)",
+      onBar(b, i) {
+        if (i < 30) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
+        const recent = b.slice(i - 8, i);
+        let hh = 0, hl = 0, lh = 0, ll = 0;
+        for (let k = 1; k < recent.length; k++) {
+          if (recent[k].high > recent[k - 1].high) hh++;
+          if (recent[k].low > recent[k - 1].low) hl++;
+          if (recent[k].high < recent[k - 1].high) lh++;
+          if (recent[k].low < recent[k - 1].low) ll++;
+        }
+        const side = hh >= 3 && hl >= 2 ? "buy" : lh >= 3 && ll >= 2 ? "sell" : null;
+        if (!side) return { side: null, stopLoss: null, takeProfit: null, reason: "no bias" };
+        const look = b.slice(i - 12, i - 1);
+        const last = b[i];
+        const hi = Math.max(...look.map((x) => x.high));
+        const lo = Math.min(...look.map((x) => x.low));
+        const swept = side === "buy" ? last.low < lo && last.close > lo : last.high > hi && last.close < hi;
+        if (!swept) return { side: null, stopLoss: null, takeProfit: null, reason: "no sweep" };
+        const risk = Math.max(last.high - last.low, last.close * 0.001);
+        return {
+          side,
+          stopLoss: side === "buy" ? last.low - risk * 0.2 : last.high + risk * 0.2,
+          takeProfit: side === "buy" ? last.close + risk * 1.5 : last.close - risk * 1.5,
+          reason: "smc",
+        };
+      },
+    },
+    {
+      id: "breakout",
+      name: "20-bar breakout",
+      onBar(b, i) {
+        if (i < 20) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
+        const win = b.slice(i - 20, i);
+        const hi = Math.max(...win.map((x) => x.high));
+        const lo = Math.min(...win.map((x) => x.low));
+        const px = b[i].close;
+        if (px > hi) return { side: "buy", stopLoss: lo, takeProfit: px + (px - lo), reason: "break" };
+        if (px < lo) return { side: "sell", stopLoss: hi, takeProfit: px - (hi - px), reason: "break" };
+        return { side: null, stopLoss: null, takeProfit: null, reason: "inside" };
+      },
+    },
+    {
+      id: "mean",
+      name: "Mean revert",
+      onBar(b, i) {
+        if (i < 10) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
+        const avg = b.slice(i - 10, i).reduce((s, x) => s + x.close, 0) / 10;
+        const px = b[i].close;
+        const band = avg * 0.002;
+        if (px < avg - band) return { side: "buy", stopLoss: px - band, takeProfit: avg, reason: "below" };
+        if (px > avg + band) return { side: "sell", stopLoss: px + band, takeProfit: avg, reason: "above" };
+        return { side: null, stopLoss: null, takeProfit: null, reason: "near" };
+      },
+    },
+    {
+      id: "ema",
+      name: "9/21 EMA cross",
+      onBar(b, i) {
+        if (i < 25) return { side: null, stopLoss: null, takeProfit: null, reason: "warmup" };
+        const closes = b.map((x) => x.close);
+        const k9 = 2 / 10, k21 = 2 / 22;
+        let e9 = closes[0], e21 = closes[0];
+        for (let k = 1; k <= i; k++) { e9 = closes[k] * k9 + e9 * (1 - k9); e21 = closes[k] * k21 + e21 * (1 - k21); }
+        const px = b[i].close;
+        const risk = px * 0.003;
+        if (e9 > e21) return { side: "buy", stopLoss: px - risk, takeProfit: px + risk * 1.5, reason: "ema up" };
+        if (e9 < e21) return { side: "sell", stopLoss: px + risk, takeProfit: px - risk * 1.5, reason: "ema down" };
+        return { side: null, stopLoss: null, takeProfit: null, reason: "flat" };
+      },
+    },
+  ];
+
+  const chosen = body.strategy && body.strategy !== "all"
+    ? strategies.filter((s) => s.id === body.strategy)
+    : strategies;
+  if (!chosen.length) return c.json({ error: "Unknown strategy" }, 400);
+
+  const reports = testStrategies(bars, chosen);
+  const best = reports.find((r) => r.passed) || reports[0];
+  return c.json({
+    bars: bars.length,
+    from: body.from || "2018-01-01",
+    to: body.to || "2026-12-31",
+    best: best ? { name: best.name, winRate: best.winRate, testNet: best.testNet, passed: best.passed } : null,
+    results: reports,
+  });
+});
+
 export const deskRoutes = route;
+

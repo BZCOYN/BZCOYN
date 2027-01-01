@@ -5,6 +5,7 @@ import ConnectScreen from "@/sections/ConnectScreen";
 import TickwirePanel from "@/sections/TickwirePanel";
 import AiChartScanner from "@/sections/AiChartScanner";
 import ScannerHistory from "@/sections/ScannerHistory";
+import BacktestLab from "@/sections/BacktestLab";
 
 const SNAPSHOT_KEY = "bzcoyn_desk_snapshot_v1";
 const SCROLL_KEY = "bzcoyn_desk_scroll_y";
@@ -26,7 +27,7 @@ export default function UserApp() {
   const [syncing, setSyncing] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
-  const [section, setSection] = useState<"robot" | "scanner" | "history">("robot");
+  const [section, setSection] = useState<"robot" | "scanner" | "backtest" | "history">("robot");
 
   const unlockedRef = useRef(unlocked);
   const snapshotRef = useRef(snapshot);
@@ -193,6 +194,13 @@ export default function UserApp() {
             >
               AI Scanner
             </button>
+            <button
+              type="button"
+              onClick={() => setSection("backtest")}
+              className={`flex-1 rounded-xl py-2 text-sm font-semibold ${section === "backtest" ? "bg-[#00F48E] text-black" : "text-[#8fb3a0]"}`}
+            >
+              Backtest
+            </button>
           </div>
           <button
             type="button"
@@ -217,6 +225,10 @@ export default function UserApp() {
       ) : section === "scanner" ? (
         <div className="mx-auto max-w-[640px] px-2 pb-8 pt-2 sm:px-3">
           <AiChartScanner />
+        </div>
+      ) : section === "backtest" ? (
+        <div className="mx-auto max-w-[640px] px-2 pb-8 pt-2 sm:px-3">
+          <BacktestLab />
         </div>
       ) : (
         <div className="mx-auto max-w-[640px] px-2 pb-8 pt-2 sm:px-3">
