@@ -19,7 +19,7 @@ import type { FxNewsEvent } from "./fxapis";
 import type { SettingsDTO } from "../../contracts/bzcoyn";
 import {
   resolveAllowed, getSpecCached, safeSettings, verifyDemoAccountCached, getTodayDealsCached,
-  closeTickwirePosition, modifyTickwirePosition, placeTickwirePendingOrder,
+  closeTickwirePosition, modifyTickwirePosition, placeTickwirePendingOrder, placeTickwireOrder,
   modifyTickwirePendingOrder, cancelTickwirePendingOrder, estimateLegMargin, checkFlipSizing,
   type DemoVerification, type TwOrderOutcome,
 } from "./tickwireTrading";
@@ -538,7 +538,37 @@ async function runFlipBaseTick(
       try {
         const sig = await computeEagleWayLive(symbol, price.bid, price.ask, point, tickSize, spec.digits, spec.stopsLevel);
         if (sig.direction && sig.limitPrice && sig.stopLoss) {
+          const zone = sig.zone?.price ?? sig.limitPrice;
+          const near = Math.max((sig.atr || 0) * 0.25, (price.ask - price.bid) * 3, tickSize * 20);
+          const inZone = sig.direction === "buy"
+            ? price.ask <= zone + near
+            : price.bid >= zone - near;
           const already = pendView.some((o) => o.botOwned && o.side === sig.direction && Math.abs(o.openPrice - sig.limitPrice!) < Math.max(tickSize * 5, (price.ask - price.bid) * 2));
+          if (inZone) {
+            const r = await placeTickwireOrder({
+              base, side: sig.direction, volume: String(lotNum),
+              stopLoss: String(sig.stopLoss),
+              takeProfit: sig.takeProfit ? String(sig.takeProfit) : undefined,
+              idempotencyKey: `bzf-eagle-mkt-${base}-${sig.direction}-${Math.floor(now / 30_000)}`.slice(0, 120),
+              source: "engine",
+              comment: FLIP_ORDER_COMMENT,
+              prefetched: { price, spec, at: now },
+            }).catch(() => null);
+            const line = [
+              `Eagle Way ${sig.direction === "buy" ? "BUY NOW" : "SELL NOW"} (already in zone)`,
+              `zone ${zone.toFixed(spec.digits)}`,
+              `stop ${sig.stopLoss.toFixed(spec.digits)}`,
+              sig.takeProfit ? `tp ${sig.takeProfit.toFixed(spec.digits)}` : "",
+              sig.reason,
+            ].filter(Boolean).join(" | ");
+            if (r?.ok) {
+              ctx.onLog({ kind: "trade", symbol: base, text: line });
+              ctx.onStatus(base, `Eagle Way executed in zone · ${sig.direction}`);
+            } else if (r && noteSkipLog(base, r.message || r.code || "eagle-mkt")) {
+              ctx.onLog({ kind: "skip", symbol: base, text: `Eagle Way market not sent: ${(r.message || r.code || "").slice(0, 120)}` });
+            }
+            return;
+          }
           if (!already) {
             const r = await placeTickwirePendingOrder({
               base, side: sig.direction, volume: String(lotNum), openPrice: sig.limitPrice, stopLoss: sig.stopLoss,
@@ -548,10 +578,9 @@ async function runFlipBaseTick(
               prefetched: { price, spec, at: now },
             }).catch(() => null);
             if (r?.ok) {
-              const zone = sig.zone?.price;
               const line = [
                 `Eagle Way ${sig.direction === "buy" ? "BUY LIMIT" : "SELL LIMIT"}`,
-                `zone ${zone != null ? zone.toFixed(spec.digits) : "-"}`,
+                `zone ${zone.toFixed(spec.digits)}`,
                 `limit ${sig.limitPrice.toFixed(spec.digits)}`,
                 `stop ${sig.stopLoss.toFixed(spec.digits)}`,
                 sig.takeProfit ? `tp ${sig.takeProfit.toFixed(spec.digits)}` : "",
