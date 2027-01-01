@@ -23,6 +23,7 @@ export interface DeskBot {
   startedAt: string | null;
   lastTickAt: string | null;
   status: Record<string, string>;
+  phase?: string;
   log: DeskBotLog[];
   target: number;
   targetHit: boolean;
