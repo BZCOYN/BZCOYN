@@ -662,5 +662,90 @@ route.post("/backtest", async (c) => {
   });
 });
 
+route.get("/connection", async (c) => {
+  const { credentialOverrides, last4, loadCredentialOverrides } = await import("../bzcoyn/credentialOverrides");
+  await loadCredentialOverrides().catch(() => undefined);
+  const o = credentialOverrides();
+  const tw = tickwireConfig();
+  const fs = fiveSocketConfig();
+  return c.json({
+    tickwireAccountId: tw.accountId,
+    tickwireApiKeyLast4: last4(o.tickwireApiKey || tw.apiKey),
+    tickwireTradingKeyLast4: last4(o.tickwireTradingKey || tw.tradingKey),
+    fiveSocketAccountId: fs.accountId || "",
+    fiveSocketKeyLast4: last4(o.fiveSocketKey || fs.apiKey),
+    tickwireFromSite: Boolean(o.tickwireApiKey || o.tickwireAccountId),
+    fiveSocketFromSite: Boolean(o.fiveSocketKey || o.fiveSocketAccountId),
+  });
+});
+
+route.post("/connection", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const clean = (v: unknown) => typeof v === "string" ? v.trim() : "";
+  const patch = {
+    tickwireApiKey: clean(b.tickwireApiKey) || undefined,
+    tickwireTradingKey: clean(b.tickwireTradingKey) || undefined,
+    tickwireAccountId: clean(b.tickwireAccountId) || undefined,
+    fiveSocketKey: clean(b.fiveSocketKey) || undefined,
+    fiveSocketAccountId: clean(b.fiveSocketAccountId) || undefined,
+  };
+  if (!Object.values(patch).some(Boolean)) return c.json({ error: "Enter at least one key or account ID to save." }, 400);
+  try {
+    const { saveCredentialOverrides } = await import("../bzcoyn/credentialOverrides");
+    await saveCredentialOverrides(patch);
+  } catch (e) {
+    return c.json({ error: e instanceof Error ? e.message : "Could not save the keys." }, 500);
+  }
+  const { clearTwAccountCaches } = await import("../bzcoyn/tickwireTrading");
+  clearTwAccountCaches();
+  invalidateCache("desk:");
+  invalidateCache("tw:");
+  return c.json({ ok: true, message: "Saved. The site stays open even if the new keys do not connect." });
+});
+
+route.post("/connection/test", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const clean = (v: unknown) => typeof v === "string" ? v.trim() : "";
+  const { credentialOverrides } = await import("../bzcoyn/credentialOverrides");
+  const o = credentialOverrides();
+  const apiKey = clean(b.tickwireApiKey) || o.tickwireApiKey || tickwireConfig().apiKey;
+  const accountId = clean(b.tickwireAccountId) || o.tickwireAccountId || tickwireConfig().accountId;
+  const fsKey = clean(b.fiveSocketKey) || o.fiveSocketKey || fiveSocketConfig().apiKey;
+  const fsAccount = clean(b.fiveSocketAccountId) || o.fiveSocketAccountId || fiveSocketConfig().accountId;
+  const notes: string[] = [];
+  let ok = false;
+  if (apiKey && accountId) {
+    try {
+      const base = tickwireConfig().baseUrl;
+      const res = await fetch(`${base}/users/current/accounts/${encodeURIComponent(accountId)}/account-information`, {
+        headers: { "X-API-Key": apiKey, Accept: "application/json" },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!res.ok) notes.push(`Tickwire answered HTTP ${res.status}. Not connected.`);
+      else {
+        const info = await res.json() as { login?: string | number; server?: string };
+        notes.push(`Tickwire connected${info.login ? ` · #${info.login}` : ""}${info.server ? ` · ${info.server}` : ""}.`);
+        ok = true;
+      }
+    } catch {
+      notes.push("Tickwire did not answer. Not connected.");
+    }
+  } else notes.push("Tickwire key or account ID is missing. Not connected.");
+  if (fsKey && fsAccount) {
+    try {
+      const base = fiveSocketConfig().baseUrl;
+      const res = await fetch(`${base}/v1/accounts/${encodeURIComponent(fsAccount)}/balance`, {
+        headers: { Authorization: `Bearer ${fsKey}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(8_000),
+      });
+      notes.push(res.ok ? "FiveSocket connected." : `FiveSocket answered HTTP ${res.status}. Not connected.`);
+      if (res.ok) ok = true;
+    } catch {
+      notes.push("FiveSocket did not answer. Not connected.");
+    }
+  }
+  return c.json({ ok, message: notes.join(" ") });
+});
+
 export const deskRoutes = route;
 

@@ -10,6 +10,7 @@
  * expectations, and only XAUUSD / BTCUSD (plus a broker suffix like `m`).
  */
 import crypto from "node:crypto";
+import { credentialOverrides } from "./credentialOverrides";
 
 export const TICKWIRE_ALLOWED_BASES = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX1", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
 
@@ -39,9 +40,9 @@ export function tickwireConfig(): TwConfig {
   if (path.startsWith("/api/")) path = "/hooks/tickwire"; // keep it out of the CSRF-guarded /api tree
   return {
     baseUrl: (env("TICKWIRE_BASE_URL") || "https://api.tickwire.io").replace(/\/+$/, ""),
-    accountId: env("TICKWIRE_ACCOUNT_ID") || DEFAULT_TICKWIRE_ACCOUNT_ID,
-    apiKey: env("TICKWIRE_API_KEY"),
-    tradingKey: env("TICKWIRE_TRADING_API_KEY") || env("TICKWIRE_API_KEY"),
+    accountId: credentialOverrides().tickwireAccountId || env("TICKWIRE_ACCOUNT_ID") || DEFAULT_TICKWIRE_ACCOUNT_ID,
+    apiKey: credentialOverrides().tickwireApiKey || env("TICKWIRE_API_KEY"),
+    tradingKey: credentialOverrides().tickwireTradingKey || credentialOverrides().tickwireApiKey || env("TICKWIRE_TRADING_API_KEY") || env("TICKWIRE_API_KEY"),
     expectedLogin: env("TICKWIRE_EXPECTED_LOGIN"),
     expectedServer: env("TICKWIRE_EXPECTED_SERVER"),
     symbols: symbols.length ? symbols : [...TICKWIRE_ALLOWED_BASES],
@@ -158,7 +159,16 @@ export const tw = {
   spec: (id: string, symbol: string, timeoutMs = 8_000) => twCall<TwSpec>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/specification`, { timeoutMs }),
   candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "1h", limit = 100, timeoutMs = 8_000) =>
     twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`, { timeoutMs }),
-  positions: (id: string, timeoutMs = 7_000) => twCall<TwPosition[]>(`${acct(id)}/positions?includeDeals=false`, { timeoutMs }),
+  positions: async (id: string, timeoutMs = 7_000) => {
+    const raw = await twCall<unknown>(`${acct(id)}/positions?includeDeals=false`, { timeoutMs });
+    if (Array.isArray(raw)) return raw as TwPosition[];
+    if (raw && typeof raw === "object") {
+      const obj = raw as { data?: unknown; positions?: unknown };
+      if (Array.isArray(obj.data)) return obj.data as TwPosition[];
+      if (Array.isArray(obj.positions)) return obj.positions as TwPosition[];
+    }
+    throw new TickwireError(502, "TICKWIRE_POSITIONS_SHAPE", "Tickwire positions response was not a list.");
+  },
   orders: (id: string, timeoutMs = 6_000) => twCall<TwOrder[]>(`${acct(id)}/orders`, { timeoutMs }),
   snapshot: (id: string, timeoutMs = 6_000) => twCall<TwSnapshot>(`${acct(id)}/snapshot`, { timeoutMs }),
   currentCandle: (id: string, symbol: string, timeframe: "1m" | "5m" = "1m", timeoutMs = 5_000) =>

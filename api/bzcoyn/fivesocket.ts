@@ -2,13 +2,15 @@
  * FiveSocket client. Server-only. Used when FIVESOCKET_KEY is set.
  * Docs: https://docs.fivesocket.com
  */
+import { credentialOverrides } from "./credentialOverrides";
+
 const env = (n: string) => (process.env[n] || "").trim();
 
 export function fiveSocketConfig() {
   return {
     baseUrl: (env("FIVESOCKET_BASE_URL") || "https://api.fivesocket.com").replace(/\/+$/, ""),
-    accountId: env("FIVESOCKET_ACCOUNT_ID"),
-    apiKey: env("FIVESOCKET_KEY"),
+    accountId: credentialOverrides().fiveSocketAccountId || env("FIVESOCKET_ACCOUNT_ID"),
+    apiKey: credentialOverrides().fiveSocketKey || env("FIVESOCKET_KEY"),
     expectedLogin: env("FIVESOCKET_EXPECTED_LOGIN"),
     expectedServer: env("FIVESOCKET_EXPECTED_SERVER"),
     symbols: (env("FIVESOCKET_SYMBOLS") || "FX Vol 20,FX Vol 60,PainX 600,GainX 600,FlipX 4,FlipX 5,SFX Vol 40")

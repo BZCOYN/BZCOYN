@@ -87,4 +87,16 @@ route.post("/gold-stop", async (c) => {
   await setKv("gold_sl_points", { min, max });
   return c.json({ ok: true, min, max });
 });
+route.get("/coyn-strategy", async (c) => {
+  const { coynStrategyMode, loadStrategyMode } = await import("../bzcoyn/strategyMode");
+  await loadStrategyMode().catch(() => undefined);
+  return c.json({ mode: coynStrategyMode() });
+});
+route.post("/coyn-strategy", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { mode?: string };
+  if (b.mode !== "structure" && b.mode !== "five-tool") return c.json({ error: "Mode must be structure or five-tool." }, 400);
+  const { setStrategyMode } = await import("../bzcoyn/strategyMode");
+  await setStrategyMode(b.mode);
+  return c.json({ ok: true, mode: b.mode });
+});
 export const adminRoutes = route;
