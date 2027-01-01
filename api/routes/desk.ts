@@ -5,7 +5,8 @@ import {
   checkRate, clientIp, clearDeskSession, deskSessionToken, isDeskAuthorized,
   issueDeskSession, verifyDeskAccessCode,
 } from "../bzcoyn/auth";
-import { baseOfBrokerSymbol, tickwireConfig, configDiagnostics } from "../bzcoyn/tickwire";
+import { baseOfBrokerSymbol, tickwireConfig, tickwireConfigured, configDiagnostics } from "../bzcoyn/tickwire";
+import { fiveSocketConfig, fiveSocketConfigured, fsBalance, fsPositions, type FsPosition } from "../bzcoyn/fivesocket";
 import {
   closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
   placeTickwirePendingOrder, twTradeLimited,
@@ -70,7 +71,57 @@ type MarketRow = {
   quote: { bid: string; ask: string; spread: number | null; digits: number | null; stale: boolean; marketOpen: boolean; ageMs: number | null } | null;
 };
 
+async function buildFiveSocketSnapshot() {
+  const c = fiveSocketConfig();
+  const [balR, posR] = await Promise.allSettled([fsBalance(), fsPositions()]);
+  const bal = balR.status === "fulfilled" ? balR.value : null;
+  const positionsRaw: FsPosition[] = posR.status === "fulfilled" ? (posR.value.positions || []) : [];
+  const positions = positionsRaw.map((p) => {
+    const profit = Number(p.profit) || 0;
+    const netProfit = profit + (Number(p.swap) || 0) + (Number(p.commission) || 0);
+    return {
+      id: String(p.id), symbol: p.symbol, base: p.symbol.replace(/[^A-Za-z0-9]/g, "").toUpperCase(),
+      side: p.side, volume: Number(p.volume), openPrice: Number(p.openPrice),
+      currentPrice: p.currentPrice == null ? null : Number(p.currentPrice),
+      profit, netProfit: Number(netProfit.toFixed(2)),
+      stopLoss: p.stopLoss == null ? null : Number(p.stopLoss),
+      takeProfit: p.takeProfit == null ? null : Number(p.takeProfit),
+      openedAt: p.openedAt,
+    };
+  });
+  const floatingNet = positions.reduce((s, p) => s + p.netProfit, 0);
+  const problems: string[] = [];
+  if (!bal) problems.push(balR.status === "rejected" ? String(balR.reason instanceof Error ? balR.reason.message : balR.reason) : "FiveSocket balance unavailable.");
+  return {
+    computedAt: new Date().toISOString(),
+    broker: {
+      configured: true,
+      connected: Boolean(bal),
+      verified: Boolean(bal),
+      isDemo: (bal?.server || c.expectedServer || "").toLowerCase().includes("demo"),
+      login: bal?.login || c.expectedLogin || null,
+      server: bal?.server || c.expectedServer || null,
+      brokerName: bal?.company || "FiveSocket",
+      problems,
+      warnings: [],
+    },
+    figures: bal ? {
+      currency: bal.currency, balance: Number(bal.balance), equity: Number(bal.equity),
+      margin: Number(bal.margin), freeMargin: Number(bal.marginFree), leverage: Number(bal.leverage),
+    } : null,
+    stats: {
+      floatingProfit: Number(floatingNet.toFixed(2)),
+      realizedToday: null, todayNetProfit: null, closedToday: null, winRate: null,
+      openCount: positions.length, dealsAvailable: false,
+    },
+    market: [],
+    positions,
+    bot: publicBot(),
+  };
+}
+
 async function buildSnapshot() {
+  if (fiveSocketConfigured()) return buildFiveSocketSnapshot();
   const cfgDiag = configDiagnostics();
   const [verR, posR, xauR, btcR, dealsR] = await Promise.allSettled([
     verifyDemoAccountCached(10_000),
@@ -161,7 +212,7 @@ async function buildSnapshot() {
   return {
     computedAt: new Date().toISOString(),
     broker: {
-      configured: Boolean(tickwireConfig().accountId),
+      configured: tickwireConfigured(),
       connected: ver?.connected ?? null,
       verified: Boolean(ver?.ok),
       isDemo: ver?.isDemo ?? null,
@@ -190,7 +241,13 @@ async function buildSnapshot() {
 
 route.get("/state", async (c) => {
   try {
-    const snap = await cachedLoad(`desk:snapshot:${tickwireConfig().accountId}`, 800, buildSnapshot, { timeoutMs: 8_000, staleForMs: 15_000, swr: true });
+    const useFs = fiveSocketConfigured();
+    const snap = await cachedLoad(
+      `desk:snapshot:${useFs ? fiveSocketConfig().accountId : tickwireConfig().accountId}`,
+      useFs ? 20_000 : 800,
+      buildSnapshot,
+      { timeoutMs: 12_000, staleForMs: useFs ? 60_000 : 15_000, swr: true },
+    );
     return c.json(snap);
   } catch (e) {
     return c.json({ error: e instanceof Error ? e.message : "Desk data unavailable.", code: "STATE_UNAVAILABLE" }, 503);
