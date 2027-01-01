@@ -3,16 +3,28 @@ import { Play, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskSnapshot } from "@/lib/deskTypes";
 
-export const SCAN_PAIRS = ["FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
+export const SCAN_PAIRS = ["FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1", "XAUUSD", "BTCUSD"] as const;
+export const DEFAULT_PAIRS = ["FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1"] as const;
+export const STRATS = [
+  { id: "alchemist_msnr", label: "MSNR" },
+  { id: "failure_wave_scalp", label: "Failure Wave" },
+  { id: "crt_candle_range", label: "Candle Range" },
+  { id: "trendline_break_pocket", label: "Trendline" },
+  { id: "liquidity_sweep_trap", label: "Sweep" },
+] as const;
+const ALL_STRAT_IDS = STRATS.map((s) => s.id);
 
 const LABELS: Record<string, string> = {
   FXVOL20: "FX Vol 20",
   FXVOL60: "FX Vol 60",
   PAINX600: "PainX 600",
   GAINX600: "GainX 600",
+  FLIPX1: "FlipX 1",
   FLIPX4: "FlipX 4",
   FLIPX5: "FlipX 5",
   SFXVOL40: "SFX Vol 40",
+  XAUUSD: "XAUUSD",
+  BTCUSD: "BTCUSD",
 };
 
 export interface TickwirePanelProps {
@@ -39,12 +51,35 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
   const [err, setErr] = useState<string | null>(null);
   const [lot, setLot] = useState("0.01");
   const [autoLot, setAutoLot] = useState(false);
+  const [orders, setOrders] = useState("1");
+  const [picked, setPicked] = useState<string[]>([...DEFAULT_PAIRS]);
+  const [pairStrategies, setPairStrategies] = useState<Record<string, string[]>>(() => Object.fromEntries(DEFAULT_PAIRS.map((p) => [p, [...ALL_STRAT_IDS]])));
+  const [maxLots, setMaxLots] = useState("1");
+  const [maxMargin, setMaxMargin] = useState("30");
+  const [liveEnabled, setLiveEnabled] = useState(false);
+  const [closeOnEstop, setCloseOnEstop] = useState(false);
   const [logsOpen, setLogsOpen] = useState(true);
+  const [beNote, setBeNote] = useState<string | null>(null);
   const figures = snapshot?.figures ?? null;
   const stats = snapshot?.stats ?? null;
   const positions = snapshot?.positions ?? [];
   const floating = stats?.floatingProfit ?? null;
   const pnlColor = floating == null || floating === 0 ? "text-white" : floating > 0 ? "text-blue-400" : "text-red-400";
+
+  function togglePair(p: string) {
+    if (live) return;
+    setPicked((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]));
+    setPairStrategies((cur) => (cur[p] ? cur : { ...cur, [p]: [...ALL_STRAT_IDS] }));
+  }
+
+  function toggleStrat(pair: string, id: string) {
+    if (live) return;
+    setPairStrategies((cur) => {
+      const now = cur[pair] || [...ALL_STRAT_IDS];
+      const next = now.includes(id) ? now.filter((x) => x !== id) : [...now, id];
+      return { ...cur, [pair]: next.length ? next : now };
+    });
+  }
 
   async function toggle() {
     if (busy) return;
@@ -59,9 +94,10 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
         });
         onBotChange(updated);
       } else {
+        const symbols = picked.length ? picked : [...DEFAULT_PAIRS];
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: [...SCAN_PAIRS], useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: 1, basket: 0, overall: 0 }),
+          body: JSON.stringify({ symbols, useAi: true, target: 0, mode: "hft", lotSize: lot || "0.01", autoLot, orders: Number(orders) || 1, basket: 0, overall: 0, pairStrategies, maxOpenLots: maxLots, maxMarginUsagePct: maxMargin, liveEnabled }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -84,6 +120,35 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
       });
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not close.");
+    }
+    void onRefresh();
+  }
+
+  async function emergency() {
+    try {
+      await apiFetch("/api/desk/bot/emergency", {
+        method: "POST",
+        body: JSON.stringify({ closeCoyn: closeOnEstop }),
+        timeoutMs: 20_000,
+      });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Emergency shutdown failed.");
+    }
+    void onRefresh();
+  }
+
+  async function breakEven() {
+    setBeNote(null);
+    try {
+      const r = await apiFetch<{ moved: string[]; skipped: Array<{ id: string; symbol: string; reason: string }> }>("/api/desk/positions/breakeven", {
+        method: "POST",
+        body: JSON.stringify({}),
+        timeoutMs: 20_000,
+      });
+      const skip = r.skipped?.length ? ` Skipped: ${r.skipped.map((s) => `${s.symbol} #${s.id} (${s.reason})`).join("; ")}` : "";
+      setBeNote(`Moved ${r.moved?.length || 0}.${skip}`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Break even failed.");
     }
     void onRefresh();
   }
@@ -129,7 +194,7 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold">Start</p>
-              <p className="mt-0.5 text-[11px] text-white/45">Robot picks the pair. You do not choose.</p>
+              <p className="mt-0.5 text-[11px] text-white/45">Choose pairs. Robot trades COYN setups.</p>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-white/50">
               <label>
@@ -147,14 +212,75 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               </button>
             </div>
           </div>
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {SCAN_PAIRS.map((p) => (
-              <span key={p} className="rounded-full border border-blue-500/30 px-2 py-0.5 text-[10px] text-blue-300">{LABELS[p]}</span>
-            ))}
+          <div className="mt-3 flex items-center gap-2 text-[11px] text-white/50">
+            <label>
+              Orders
+              <input value={orders} onChange={(e) => setOrders(e.target.value.replace(/[^0-9]/g, ""))} disabled={live} className="ml-2 w-14 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+            </label>
+            <span className="text-white/35">max open at once</span>
           </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
+            <label>
+              Max lots
+              <input value={maxLots} onChange={(e) => setMaxLots(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-14 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+            </label>
+            <label>
+              Max margin %
+              <input value={maxMargin} onChange={(e) => setMaxMargin(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-14 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
+            </label>
+            <span className="text-white/35">0 = off</span>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
+            <button type="button" disabled={live} onClick={() => setLiveEnabled((v) => !v)} className={`rounded-lg border px-2 py-1.5 ${liveEnabled ? "border-red-500 text-red-400" : "border-white/15 text-white/50"}`}>
+              {liveEnabled ? "Live trading ON" : "Live trading OFF"}
+            </button>
+            <span>{snapshot?.broker?.isDemo === false ? "Live account" : "Demo account"}</span>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {SCAN_PAIRS.map((p) => {
+              const on = picked.includes(p);
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  disabled={live}
+                  onClick={() => togglePair(p)}
+                  className={`rounded-full border px-2 py-0.5 text-[10px] ${on ? "border-blue-500/30 text-blue-300" : "border-white/15 text-white/35"}`}
+                >
+                  {LABELS[p]}
+                </button>
+              );
+            })}
+          </div>
+          {picked.map((pair) => (
+            <div key={pair} className="mt-2">
+              <p className="text-[10px] text-white/40">{LABELS[pair]} strategies</p>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {STRATS.map((s) => {
+                  const on = (pairStrategies[pair] || ALL_STRAT_IDS).includes(s.id);
+                  return (
+                    <button key={s.id} type="button" disabled={live} onClick={() => toggleStrat(pair, s.id)} className={`rounded-full border px-2 py-0.5 text-[10px] ${on ? "border-blue-500/30 text-blue-300" : "border-white/15 text-white/35"}`}>
+                      {s.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
           <button type="button" onClick={() => void toggle()} disabled={busy} className={`mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${live ? "bg-red-600 text-white" : "bg-blue-600 text-white"} disabled:opacity-50`}>
             {busy ? "Working…" : live ? <><Square className="h-4 w-4" /> Stop</> : <><Play className="h-4 w-4" /> Start</>}
           </button>
+          <button type="button" onClick={() => void breakEven()} className="mt-2 flex min-h-10 w-full items-center justify-center rounded-xl border border-white/15 text-sm text-white/80">
+            Break even
+          </button>
+          <button type="button" onClick={() => void emergency()} className="mt-2 flex min-h-10 w-full items-center justify-center rounded-xl border border-red-500/40 text-sm text-red-400">
+            Emergency shutdown
+          </button>
+          <label className="mt-2 flex items-center gap-2 text-[11px] text-white/45">
+            <input type="checkbox" checked={closeOnEstop} onChange={(e) => setCloseOnEstop(e.target.checked)} />
+            Also close all COYN positions
+          </label>
+          {beNote && <p className="mt-2 text-xs text-white/50">{beNote}</p>}
           {(err || dataError) && <p className="mt-2 text-xs text-red-400">{err || dataError}</p>}
         </section>
 
@@ -169,7 +295,8 @@ export default function TickwirePanel({ snapshot, fresh, syncing, dataError, onR
               <div key={p.id} className="flex items-center justify-between rounded-2xl border border-white/10 bg-[#0b0b0b] px-3 py-3">
                 <div>
                   <p className="text-sm font-semibold">{p.symbol} <span className={p.side === "buy" ? "text-blue-400" : "text-red-400"}>{p.side}</span></p>
-                  <p className="text-[11px] text-white/40">{p.volume} · {p.openPrice}</p>
+                  <p className="text-[11px] text-white/40">{p.volume} · {p.openPrice} · SL {p.stopLoss ?? "—"} · TP {p.takeProfit ?? "—"}</p>
+                  <p className="text-[11px] text-white/35">{p.strategy || "manual / other"}</p>
                 </div>
                 <div className="text-right">
                   <p className={`font-mono text-sm ${p.netProfit >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(p.netProfit, figures?.currency)}</p>

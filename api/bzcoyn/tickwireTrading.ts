@@ -70,6 +70,14 @@ export function verifyDemoAccountCached(ttlMs = 10_000): Promise<DemoVerificatio
   return cachedLoad(`tw:verify:${tickwireConfig().accountId}`, ttlMs, verifyDemoAccount, { timeoutMs: 9_000, staleForMs: 0, cacheIf: (v) => v.ok });
 }
 
+/** Same checks as demo verification, but a live account is allowed when the user enabled live trading. */
+export async function verifyTradingAccount(allowLive: boolean): Promise<DemoVerification> {
+  const v = await verifyDemoAccount();
+  if (v.ok || !allowLive || v.isDemo !== false) return v;
+  const reasons = v.reasons.filter((r) => !r.includes("not a demo account"));
+  return { ...v, reasons, ok: reasons.length === 0 };
+}
+
 const symbolCache = { accountId: "", at: 0, list: [] as string[] };
 async function brokerSymbols(): Promise<string[]> {
   const id = tickwireConfig().accountId;
@@ -86,8 +94,7 @@ export function clearTwAccountCaches() {
   invalidateCache("desk:");
 }
 export async function resolveAllowed(base: string): Promise<string | null> {
-  const c = tickwireConfig(); const b = base.toUpperCase();
-  if (!(c.symbols as string[]).includes(b)) return null;
+  const b = base.toUpperCase().replace(/[^A-Z0-9]/g, "");
   return resolveBrokerSymbol(b, await brokerSymbols());
 }
 
@@ -138,8 +145,7 @@ export function getMarketCached(base: TickwireBase, ttlMs = 2_500) {
 }
 
 export async function getManagedPositions() {
-  const all = await getPositionsCached(2_500);
-  return all.filter((p) => baseOfBrokerSymbol(p.symbol) !== null);
+  return getPositionsCached(2_500);
 }
 
 export interface TwOrderOutcome { ok: boolean; state: "filled" | "placed" | "rejected" | "not_sent" | "unknown"; code?: string; message: string; reasons?: string[]; result?: { orderId: string | null; positionId: string | null; price: number | null; stringCode: string; numericCode: number; outcome: string | null; replayed: boolean } }
@@ -473,7 +479,7 @@ async function positionAction(positionId: string, body: Record<string, unknown>,
   if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
   const pos = (await tw.positions(c.accountId, 5_000).catch(() => getPositionsCached(0))).find((p) => String(p.id) === String(positionId));
   if (!pos) return { ok: false, state: "not_sent", code: "POSITION_NOT_FOUND", message: "Position not found on the Tickwire account (may already be closed)." };
-  if (!baseOfBrokerSymbol(pos.symbol)) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "BZCOYN only manages XAUUSD and BTCUSD positions." };
+  if (!pos.symbol) return { ok: false, state: "not_sent", code: "SYMBOL_NOT_ALLOWED", message: "Position symbol is missing." };
   const out = await twTradeLimited({ ...body, positionId: String(positionId) }, key, reason, { priority: "urgent", timeoutMs: 20_000 });
   void logAudit("session", "tickwire_position", `${String(body.actionType)} ${positionId} → ${out.code || ""}`);
   return out;

@@ -11,7 +11,7 @@ import {
   closeTickwirePosition, getMarketCached, getPositionsCached, getTodayDealsCached, verifyDemoAccountCached,
   placeTickwirePendingOrder, twTradeLimited,
 } from "../bzcoyn/tickwireTrading";
-import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession } from "../bzcoyn/tickwireBot";
+import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession, breakEvenAll, emergencyShutdown, positionStrategy } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
 import type { TickwireBase } from "../bzcoyn/tickwire";
 
@@ -133,10 +133,10 @@ async function buildSnapshot() {
   const ver = verR.status === "fulfilled" ? verR.value : null;
   const info = ver?.info || null;
   const positionsRaw = posR.status === "fulfilled" ? posR.value : [];
-  const managed = positionsRaw.filter((p) => baseOfBrokerSymbol(p.symbol) !== null);
+  const managed = positionsRaw;
 
   const positions: PositionRow[] = managed.map((p) => {
-    const base = baseOfBrokerSymbol(p.symbol)!;
+    const base = baseOfBrokerSymbol(p.symbol) || p.symbol;
     const profit = Number(p.profit) || 0;
     const netProfit = profit + (Number(p.swap) || 0) + (Number(p.commission) || 0);
     return {
@@ -148,6 +148,7 @@ async function buildSnapshot() {
       stopLoss: p.stopLoss == null ? null : Number(p.stopLoss),
       takeProfit: p.takeProfit == null ? null : Number(p.takeProfit),
       openedAt: p.time,
+      strategy: positionStrategy(String(p.id)),
     };
   });
 
@@ -255,15 +256,22 @@ route.get("/state", async (c) => {
 });
 
 route.post("/bot/start", async (c) => {
-  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; autoLot?: unknown; orders?: unknown; basket?: unknown; overall?: unknown };
+  const b = await c.req.json().catch(() => ({})) as { symbols?: unknown; useAi?: unknown; target?: unknown; mode?: unknown; lotSize?: unknown; autoLot?: unknown; orders?: unknown; basket?: unknown; overall?: unknown; pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; liveEnabled?: unknown };
   const rawSymbols = Array.isArray(b.symbols) ? b.symbols : [];
-  const allowed = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
+  const allowed = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX1", "FLIPX4", "FLIPX5", "SFXVOL40"] as const;
   const symbols = [...new Set(rawSymbols.map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "")))].filter((x): x is TickwireBase => (allowed as readonly string[]).includes(x));
-  if (!symbols.length) symbols.push(...["FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX4", "FLIPX5", "SFXVOL40"] as TickwireBase[]);
-  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.autoLot === true, b.orders, b.basket, b.overall);
+  if (!symbols.length) symbols.push(...["FLIPX4", "FLIPX5", "FXVOL20", "FXVOL60", "SFXVOL40", "PAINX600", "GAINX600", "FLIPX1"] as TickwireBase[]);
+  const r = await startBot(symbols, b.useAi === true, Number(b.target) || 0, b.mode === "hft" ? "hft" : "scalp", b.lotSize, b.autoLot === true, b.orders, b.basket, b.overall, { pairStrategies: b.pairStrategies, maxOpenLots: b.maxOpenLots, maxMarginUsagePct: b.maxMarginUsagePct, liveEnabled: b.liveEnabled === true });
   invalidateCache("desk:");
   if (!r.ok) return c.json({ error: r.error, bot: publicBot() }, 422);
   return c.json(publicBot());
+});
+
+route.post("/bot/emergency", async (c) => {
+  const b = await c.req.json().catch(() => ({})) as { closeCoyn?: unknown };
+  const r = await emergencyShutdown(b.closeCoyn === true);
+  invalidateCache("desk:");
+  return c.json(r);
 });
 
 route.post("/bot/stop", async (c) => {
@@ -289,6 +297,16 @@ route.post("/bot/target", async (c) => {
 });
 
 const closeSchema = z.object({ positionId: z.string().min(1).max(64), idempotencyKey: z.string().min(8).max(80) });
+route.post("/positions/breakeven", async (c) => {
+  try {
+    const r = await breakEvenAll();
+    invalidateCache("desk:");
+    return c.json(r);
+  } catch (e) {
+    return c.json({ error: e instanceof Error ? e.message : "Break even failed." }, 422);
+  }
+});
+
 route.post("/positions/close", async (c) => {
   const p = closeSchema.safeParse(await c.req.json().catch(() => null));
   if (!p.success) return c.json({ error: "positionId and idempotencyKey required." }, 400);
@@ -510,7 +528,8 @@ async function fetchYahoo(symbol: string, interval: string, range: string) {
   const bars = [];
   for (let i = 0; i < ts.length; i++) {
     const open = q.open?.[i], high = q.high?.[i], low = q.low?.[i], close = q.close?.[i];
-    if (![open, high, low, close].every((n) => typeof n === "number" && Number.isFinite(n))) continue;
+    if (typeof open !== "number" || typeof high !== "number" || typeof low !== "number" || typeof close !== "number") continue;
+    if (![open, high, low, close].every((n) => Number.isFinite(n))) continue;
     bars.push({ timeMs: ts[i] * 1000, open, high, low, close });
   }
   return bars;

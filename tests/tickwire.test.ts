@@ -23,6 +23,6 @@ describe("Duplicate events", () => {
 describe("Symbol allow-list", () => {
   it("maps bases to broker names with suffixes", () => { expect(resolveBrokerSymbol("XAUUSD", ["EURUSD", "XAUUSDm", "BTCUSDm"])).toBe("XAUUSDm"); expect(resolveBrokerSymbol("BTCUSD", ["BTCUSD"])).toBe("BTCUSD"); expect(resolveBrokerSymbol("BTCUSD", ["EURUSD"])).toBeNull(); });
   it("handles JustMarkets .m symbols", () => { const js = ["EURUSD.m", "XAUUSD.m", "BTCUSD.m", "XAUEUR.m"]; expect(resolveBrokerSymbol("XAUUSD", js)).toBe("XAUUSD.m"); expect(resolveBrokerSymbol("BTCUSD", js)).toBe("BTCUSD.m"); expect(baseOfBrokerSymbol("BTCUSD.m")).toBe("BTCUSD"); expect(baseOfBrokerSymbol("EURUSD.m")).toBeNull(); });
-  it("refuses anything that is not XAUUSD/BTCUSD", () => { expect(resolveBrokerSymbol("EURUSD", ["EURUSD"])).toBeNull(); expect(baseOfBrokerSymbol("EURUSD")).toBeNull(); expect(baseOfBrokerSymbol("XAUUSDm")).toBe("XAUUSD"); expect(baseOfBrokerSymbol("XAUUSDLONGNAME")).toBeNull(); });
+  it("refuses anything that is not an allowed pair", () => { expect(resolveBrokerSymbol("EURUSD", ["EURUSD"])).toBeNull(); expect(baseOfBrokerSymbol("EURUSD")).toBeNull(); expect(baseOfBrokerSymbol("XAUUSDm")).toBe("XAUUSD"); expect(baseOfBrokerSymbol("XAUUSDLONGNAME")).toBeNull(); expect(resolveBrokerSymbol("FLIPX4", ["FlipX 4", "FX Vol 20"])).toBe("FlipX 4"); });
   it("classifies keys by prefix only", () => { expect(keyKind("tw_live_x")).toBe("full"); expect(keyKind("twag_x")).toBe("agent"); expect(keyKind("")).toBe("missing"); });
 });

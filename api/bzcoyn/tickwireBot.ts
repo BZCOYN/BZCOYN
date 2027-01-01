@@ -12,17 +12,22 @@
  * - Account fingerprint namespaces persisted robot/session/lock state so changing
  *   TICKWIRE_* env vars on Render never carries over an old account's baseline or locks.
  */
-import { atrSeries, detectSetup, ema, groupM5, type Candle, type SetupCandidate } from "./indicators";
+import { atrSeries, ema, type Candle, type SetupCandidate } from "./indicators";
 import { getKv, setKv, logAudit } from "./store";
 import { tw, tickwireConfig, tickwireConfigured, tickwireAccountFingerprint, configDiagnostics, baseOfBrokerSymbol, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
 import { fiveSocketConfigured, fsBalance } from "./fivesocket";
 import {
-  closeTickwirePosition, getMarketCached, getSpecCached, getTodayDealsCached,
+  closeTickwirePosition, getMarketCached, getTodayDealsCached,
   safeSettings, verifyDemoAccountCached, clearTwAccountCaches,
 } from "./tickwireTrading";
-import { runFlipTick, preflightFlipStart, resetFlipBotRuntime, cancelAllBotPendingOrders } from "./flipBot";
-import { ORDER_COMMENT, isBrokerSessionOpen } from "./config";
+import { resetFlipBotRuntime, cancelAllBotPendingOrders } from "./flipBot";
+import { ORDER_COMMENT } from "./config";
 import { cachedLoad } from "./cache";
+import { runCoynTick, resetCoynRuntime, applyBreakEvenAll, closeCoynPositions, strategyForPosition } from "./coynEngine";
+import { DEFAULT_WATCH_PAIRS, SELECTABLE_PAIRS } from "./coynTrade";
+import { DEFAULT_ACCOUNT_RISK, parseOptionalLimit } from "./accountRisk";
+import { STRATEGY_IDS, type StrategyId } from "./syntxStrategies";
+import { verifyTradingAccount } from "./tickwireTrading";
 
 export const BOT_COMMENT = ORDER_COMMENT;
 
@@ -37,6 +42,12 @@ export const bot = {
   autoLot: false,
   orders: 1,
   basket: 0, overall: 0,
+  autoLotLast: null as number | null,
+  pairStrategies: {} as Record<string, StrategyId[]>,
+  maxOpenLots: DEFAULT_ACCOUNT_RISK.maxOpenLots,
+  maxMarginUsagePct: DEFAULT_ACCOUNT_RISK.maxMarginUsagePct,
+  liveEnabled: false,
+  emergencyStop: false,
   accountFp: null as string | null,
   accountKey: null as string | null,
   startedAt: null as string | null,
@@ -52,13 +63,14 @@ export const bot = {
 
 function addBotLog(e: Omit<BotLog, "at">) {
   bot.log.unshift({ at: new Date().toISOString(), ...e });
-  if (bot.log.length > 40) bot.log.length = 40;
+  if (bot.log.length > 80) bot.log.length = 80;
 }
 
 function persist() {
   return setKv("tw_bot", {
     running: bot.running, symbols: bot.symbols, useAi: bot.useAi, mode: bot.mode,
     startedAt: bot.startedAt, target: bot.target, lotSize: bot.lotSize, autoLot: bot.autoLot, orders: bot.orders, accountFp: bot.accountFp,
+    pairStrategies: bot.pairStrategies, maxOpenLots: bot.maxOpenLots, maxMarginUsagePct: bot.maxMarginUsagePct, liveEnabled: bot.liveEnabled,
   });
 }
 
@@ -75,12 +87,17 @@ export function publicBot() {
     lotSize: bot.lotSize,
     autoLot: bot.autoLot,
     orders: bot.orders,
+    pairStrategies: bot.pairStrategies,
+    maxOpenLots: bot.maxOpenLots,
+    maxMarginUsagePct: bot.maxMarginUsagePct,
+    liveEnabled: bot.liveEnabled,
+    emergencyStop: bot.emergencyStop,
     basket: bot.basket, overall: bot.overall,
     grokReady: Boolean(process.env.XAI_API_KEY),
     startedAt: bot.startedAt,
     lastTickAt: bot.lastTickAt,
     status: bot.status,
-    log: bot.log.slice(0, 25),
+    log: bot.log.slice(0, 40),
     target: bot.target,
     targetHit: bot.targetHit,
     floatingProfit: Number(bot.floatingProfit.toFixed(2)),
@@ -92,14 +109,13 @@ function parseLotInput(raw: unknown): { ok: true; text: string; num: number } | 
   if (!/^\d+(\.\d+)?$/.test(s)) return { ok: false, error: `Lot size "${s}" must be a positive number like 0.10 or 0.01.` };
   const n = Number(s);
   if (!Number.isFinite(n) || n <= 0) return { ok: false, error: "Lot size must be greater than zero (e.g. 0.01 or 0.10)." };
-  if (n > 10000) return { ok: false, error: `Lot size ${s} is unrealistically large.` };
   return { ok: true, text: s, num: n };
 }
 
 function parseOrdersInput(raw: unknown): { ok: true; num: number } | { ok: false; error: string } {
   if (raw === undefined || raw === null || raw === "") return { ok: true, num: 1 };
   const n = typeof raw === "number" ? raw : Number(String(raw).trim());
-  if (!Number.isInteger(n) || n < 1 || n > 20) return { ok: false, error: `Orders must be a whole number from 1 to 20 (you entered "${String(raw)}").` };
+  if (!Number.isInteger(n) || n < 1 || n > 200) return { ok: false, error: `Orders must be a whole number of 1 or more (you entered "${String(raw)}").` };
   return { ok: true, num: n };
 }
 
@@ -119,14 +135,21 @@ export async function startBot(
   autoLotRaw?: unknown,
   ordersRaw?: unknown,
   basketRaw?: unknown, overallRaw?: unknown,
+  extra?: { pairStrategies?: unknown; maxOpenLots?: unknown; maxMarginUsagePct?: unknown; liveEnabled?: unknown },
 ) {
-  const allowed = ["XAUUSD", "BTCUSD", "FXVOL20", "FXVOL60", "PAINX600", "GAINX600", "FLIPX4", "FLIPX5", "SFXVOL40"];
-  const cleanSymbols = [...new Set(symbols)].filter((x): x is TickwireBase => allowed.includes(x));
-  if (!cleanSymbols.length) return { ok: false as const, error: "No allowed pairs to start." };
+  const allowed = [...SELECTABLE_PAIRS];
+  const cleanSymbols = [...new Set(symbols.map((x) => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "")))].filter((x): x is TickwireBase => (allowed as readonly string[]).includes(x));
+  if (!cleanSymbols.length) cleanSymbols.push(...(DEFAULT_WATCH_PAIRS as unknown as TickwireBase[]));
+  void mode;
   const lot = parseLotInput(lotSizeRaw);
   if (!lot.ok) return { ok: false as const, error: lot.error };
   const ord = parseOrdersInput(ordersRaw);
   if (!ord.ok) return { ok: false as const, error: ord.error };
+  bot.pairStrategies = parsePairStrategies(extra?.pairStrategies, cleanSymbols);
+  bot.maxOpenLots = parseOptionalLimit(extra?.maxOpenLots, DEFAULT_ACCOUNT_RISK.maxOpenLots);
+  bot.maxMarginUsagePct = parseOptionalLimit(extra?.maxMarginUsagePct, DEFAULT_ACCOUNT_RISK.maxMarginUsagePct);
+  bot.liveEnabled = extra?.liveEnabled === true;
+  bot.emergencyStop = false;
 
   try {
     if (fiveSocketConfigured()) {
@@ -152,8 +175,9 @@ export async function startBot(
       void persist();
       return { ok: true as const };
     }
-    const v = await withTimeout(verifyDemoAccountCached(10_000), 9_500, "Broker verification timed out. The desk stays open — press Start to retry.");
+    const v = await withTimeout(verifyTradingAccount(bot.liveEnabled), 9_500, "Broker verification timed out. The desk stays open — press Start to retry.");
     if (!v.ok) return { ok: false as const, error: `Cannot start: ${v.reasons.join(" ")}` };
+    if (v.isDemo === false && !bot.liveEnabled) return { ok: false as const, error: "Live account: enable live trading on the board before Start." };
 
     const fp = tickwireAccountFingerprint();
     const accountChanged = Boolean(bot.accountFp && bot.accountFp !== fp) || Boolean(bot.accountKey && v.info && `${v.info.login}@${v.info.server}` !== bot.accountKey);
@@ -166,16 +190,11 @@ export async function startBot(
       addBotLog({ kind: "info", text: "Account identity changed — old baseline balance and cached state reset for the new account." });
     }
 
-    // Validate lot and orders against broker min/max/step, pending limits and free margin BEFORE starting.
-    const pf = await preflightFlipStart(cleanSymbols, lot.num, ord.num);
-    if (!pf.ok) return { ok: false as const, error: pf.error };
-
     const wasRunning = bot.running;
     if (!bot.baselineEquity || !wasRunning) bot.baselineEquity = v.info?.equity ?? null;
     bot.symbols = cleanSymbols;
     bot.useAi = true; // background advisor only; never sits in order path
     bot.mode = "scalp";
-    bot.strategyEnabled = true; // SMC stack active
     bot.lotSize = lot.text;
     bot.autoLot = autoLotRaw === true;
     bot.orders = ord.num;
@@ -184,6 +203,7 @@ export async function startBot(
     bot.accountFp = fp;
     bot.accountKey = v.info ? `${v.info.login}@${v.info.server}` : null;
     resetFlipBotRuntime();
+    resetCoynRuntime();
     (globalThis as { __bzArm?: () => void }).__bzArm?.();
     bot.running = true;
     bot.startedAt = bot.startedAt && wasRunning ? bot.startedAt : new Date().toISOString();
@@ -192,7 +212,7 @@ export async function startBot(
     bot.status = {};
     addBotLog({
       kind: "info",
-      text: `${wasRunning ? "Robot settings updated" : "Robot started"} on ${cleanSymbols.join(", ")} · ${bot.mode === "hft" ? "HFT" : "scalping"} stop-flip · ${bot.lotSize} lot${bot.autoLot ? " (auto)" : ""} × ${bot.orders} order(s) per level.${bot.basket ? ` Basket ${bot.basket}.` : ""}${bot.target ? ` Target ${bot.target}.` : ""}`,
+      text: `${wasRunning ? "Robot settings updated" : "Robot started"} on ${cleanSymbols.join(", ")} · COYN five-tool M5 · ${bot.lotSize} lot${bot.autoLot ? " (auto)" : ""} · max ${bot.orders} open order(s).`,
     });
     void persist();
     void logAudit("admin", "tickwire_bot_start", `${cleanSymbols.join(",")} ${bot.mode} ${bot.lotSize}x${bot.orders}`);
@@ -207,6 +227,7 @@ export async function stopBot(reason = "Robot stopped. Pending BUY STOP/SELL STO
   bot.running = false;
   bot.status = {};
   resetFlipBotRuntime();
+  resetCoynRuntime();
   addBotLog({ kind: "info", text: reason });
   void persist();
   void logAudit("admin", "tickwire_bot_stop", reason);
@@ -547,7 +568,7 @@ export async function tick() {
   if (!bot.running || !tickwireConfigured()) return;
   bot.lastTickAt = new Date(new Date().toISOString()).toISOString();
   try {
-    const v = await verifyDemoAccountCached(4_000).catch(() => null);
+    const v = await verifyTradingAccount(bot.liveEnabled).catch(() => null);
     if (!v || !v.ok || !v.info) {
       const msg = v?.reasons?.[0] || "Broker demo verification delayed";
       for (const b of bot.symbols) bot.status[b] = `Account check: ${msg.slice(0, 90)}`;
@@ -566,24 +587,32 @@ export async function tick() {
       bot.baselineEquity = v.info.equity;
     }
 
-    const s = await safeSettings();
-    const baseLot = Number(bot.lotSize) || 0.01;
-    const liveLot = bot.autoLot ? growthLotCap(baseLot, Number(v.info.equity) || 0, bot.baselineEquity) : baseLot;
-    await runFlipTick({
-      mode: bot.mode, settings: s, verification: v, useAi: bot.useAi,
-      lotSize: String(liveLot), orders: bot.orders, basket: bot.basket, overall: bot.overall, selectedSymbols: bot.symbols,
+    const positions = await tw.positions(tickwireConfig().accountId, 5_000).catch(() => []);
+    bot.floatingProfit = computeFloatingProfit(positions);
+    await runCoynTick({
+      symbols: bot.symbols,
+      lotSize: Number(bot.lotSize) || 0.01,
+      autoLot: bot.autoLot,
+      orders: bot.orders,
+      balance: Number(v.info.balance) || Number(v.info.equity) || 0,
+      baselineBalance: bot.baselineEquity || Number(v.info.balance) || 0,
+      lastAutoLot: bot.autoLotLast,
+      pairStrategies: bot.pairStrategies,
+      risk: {
+        maxOpenLots: bot.maxOpenLots,
+        maxMarginUsagePct: bot.maxMarginUsagePct,
+        maxPositions: bot.orders,
+        liveEnabled: bot.liveEnabled,
+        emergencyStop: bot.emergencyStop,
+      },
+      equity: Number(v.info.equity) || 0,
+      margin: Number(v.info.margin) || 0,
+      isDemo: v.isDemo,
+      onAutoLot: (lot) => { bot.autoLotLast = lot; },
       onStatus: (base, status) => {
         bot.status[base] = status;
-        const key = `st:${base}`;
-        if (bot.status[key] !== status) {
-          bot.status[key] = status;
-          addBotLog({ kind: "info", symbol: base, text: `${base} · ${status}` });
-        }
       },
       onLog: (e) => addBotLog(e),
-      onFloating: (positions) => {
-        bot.floatingProfit = computeFloatingProfit(positions.filter((p) => baseOfBrokerSymbol(p.symbol) !== null));
-      },
     });
 
     if (bot.target > 0 && !bot.targetHit && !targetStopping) {
@@ -622,13 +651,14 @@ export function startTickwireBotLoop() {
       const sameAccount = v.accountFp === curFp;
       if (v.running === true && sameAccount && !cfgDiag.errors.length) {
         bot.running = true;
-        bot.symbols = Array.isArray(v.symbols) ? (v.symbols.filter((x): x is TickwireBase => x === "XAUUSD" || x === "BTCUSD") as TickwireBase[]) : bot.symbols;
+        bot.symbols = Array.isArray(v.symbols) ? (v.symbols.filter((x): x is TickwireBase => (SELECTABLE_PAIRS as readonly string[]).includes(String(x))) as TickwireBase[]) : bot.symbols;
+        if (!bot.symbols.length) bot.symbols = [...DEFAULT_WATCH_PAIRS] as unknown as TickwireBase[];
         // keep empty if user has not chosen any
         bot.useAi = v.useAi !== false;
         bot.mode = v.mode === "hft" ? "hft" : "scalp";
         bot.lotSize = typeof v.lotSize === "string" && Number(v.lotSize) > 0 ? v.lotSize : "0.10";
         bot.autoLot = v.autoLot === true;
-        bot.orders = typeof v.orders === "number" && Number.isInteger(v.orders) && v.orders >= 1 && v.orders <= 20 ? v.orders : 1;
+        bot.orders = typeof v.orders === "number" && Number.isInteger(v.orders) && v.orders >= 1 && v.orders <= 200 ? v.orders : 1;
         bot.startedAt = typeof v.startedAt === "string" ? v.startedAt : new Date().toISOString();
         bot.target = typeof v.target === "number" ? v.target : 0;
         addBotLog({ kind: "info", text: "Resumed running robot after restart on the same account; reconciling with broker positions and orders." });
@@ -650,6 +680,41 @@ export function startTickwireBotLoop() {
   };
   arm();
   (globalThis as { __bzArm?: () => void }).__bzArm = arm;
+}
+
+function parsePairStrategies(raw: unknown, symbols: string[]): Record<string, StrategyId[]> {
+  const out: Record<string, StrategyId[]> = {};
+  const src = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  for (const sym of symbols) {
+    const list = Array.isArray(src[sym]) ? src[sym] : [...STRATEGY_IDS];
+    const clean = list.map((x) => String(x)).filter((x): x is StrategyId => (STRATEGY_IDS as readonly string[]).includes(x));
+    out[sym] = clean.length ? clean : [...STRATEGY_IDS];
+  }
+  return out;
+}
+
+export async function emergencyShutdown(closeCoyn: boolean) {
+  bot.emergencyStop = true;
+  bot.running = false;
+  resetCoynRuntime();
+  let closed = 0;
+  if (closeCoyn) closed = await closeCoynPositions().catch(() => 0);
+  addBotLog({ kind: "info", text: closeCoyn ? `Emergency shutdown. New trades stopped. Closed ${closed} COYN position(s).` : "Emergency shutdown. New trades stopped. Open trades keep their stop loss." });
+  void persist();
+  return { ok: true as const, closed, bot: publicBot() };
+}
+
+export function positionStrategy(id: string): string | null {
+  return strategyForPosition(id);
+}
+
+export async function breakEvenAll() {
+  const result = await applyBreakEvenAll();
+  addBotLog({
+    kind: "info",
+    text: `Break even: moved ${result.moved.length}. ${result.moved.join("; ") || "none"}${result.skipped.length ? ` Skipped: ${result.skipped.map((s) => `${s.symbol} #${s.id} (${s.reason})`).join("; ")}` : ""}`,
+  });
+  return result;
 }
 
 export async function resetSession() {

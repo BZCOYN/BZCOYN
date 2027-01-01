@@ -17,7 +17,7 @@ export const DEFAULT_SETTINGS = {
  */
 
 /** Comment written on every BZCOYN order (visible in MT5). Older robot trades used "bzcoyn-bot". */
-export const ORDER_COMMENT = "Coyn Booster V1.0";
+export const ORDER_COMMENT = "COYN";
 export const LEGACY_BOT_COMMENTS = ["bzcoyn-bot"];
 
 /**
@@ -56,7 +56,7 @@ export const LIFECYCLE_LABELS: Record<string, string> = {
 export const TICK_INTERVAL_MS = Math.max(8000, Number(process.env.ENGINE_TICK_MS || 12000) || 12000);
 
 /** Crypto and synthetic indices trade through the weekend. Forex and metals follow the FX week. */
-const ALWAYS_OPEN = /BTC|ETH|CRYPTO|VOLATILITY|BOOM|CRASH|STEP|JUMP|RANGE|SYNTH|\bV(10|25|50|75|100)\b/i;
+const ALWAYS_OPEN = /BTC|ETH|CRYPTO|VOLATILITY|BOOM|CRASH|STEP|JUMP|RANGE|SYNTH|FLIPX|PAINX|GAINX|FXVOL|SFXVOL|FX VOL|SFX VOL|\bV(10|25|50|75|100)\b/i;
 
 export function isBrokerSessionOpen(symbol: string, now = new Date()): boolean {
   if (ALWAYS_OPEN.test(symbol)) return true;

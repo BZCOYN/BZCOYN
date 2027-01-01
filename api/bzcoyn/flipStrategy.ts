@@ -57,7 +57,7 @@ export interface FlipTuneParams {
 export const LIVE_FLIP_TUNE: FlipTuneParams = { minKerMult: 1, trailStepMult: 1 };
 
 export function tunedFlipDistances(
-  base: "XAUUSD" | "BTCUSD", mode: FlipMode, atr: number, point: number, tickSize: number,
+  base: string, mode: FlipMode, atr: number, point: number, tickSize: number,
   stopsLevelPoints: number | null | undefined, spreadPrice: number, orders: number, tp?: FlipTuneParams,
 ): FlipDistances {
   const params = tp === undefined ? LIVE_FLIP_TUNE : tp;
@@ -114,7 +114,7 @@ export function brokerMinStopDist(point: number, tickSize: number, stopsLevelPoi
 export const goldStopRange = { min: 25, max: 70 };
 export function setGoldStopRange(min: number, max: number) { goldStopRange.min = min; goldStopRange.max = max; }
 export function computeFlipDistances(p: {
-  base: "XAUUSD" | "BTCUSD"; mode: FlipMode; atr: number; point: number; tickSize: number;
+  base: string; mode: FlipMode; atr: number; point: number; tickSize: number;
   stopsLevelPoints?: number | null; spreadPrice: number; orders: number; minLot?: number;
 }): FlipDistances {
   const isGold = p.base === "XAUUSD";
@@ -258,7 +258,7 @@ export function computeMomentumSignal(closedM1: Candle[], forming: Candle | null
 }
 
 /** Compute ATR, tuned distances and momentum signal once so backtest and planner use identical values. */
-export function momentumAndDistances(base: "XAUUSD" | "BTCUSD", mode: FlipMode, closedM1: Candle[], forming: Candle | null, bid: number, ask: number, orders: number, point: number, tickSize: number, stopsLevelPoints?: number | null, tp?: FlipTuneParams): { momentum: MomentumResult; dist: FlipDistances } {
+export function momentumAndDistances(base: string, mode: FlipMode, closedM1: Candle[], forming: Candle | null, bid: number, ask: number, orders: number, point: number, tickSize: number, stopsLevelPoints?: number | null, tp?: FlipTuneParams): { momentum: MomentumResult; dist: FlipDistances } {
   const spreadPrice = Math.max(0, ask - bid);
   const n = closedM1.length;
   let trSum = 0;
@@ -273,7 +273,7 @@ export function momentumAndDistances(base: "XAUUSD" | "BTCUSD", mode: FlipMode, 
 }
 
 /** Shared wrapper so live bot and backtest compute M1 momentum identically from closed + forming bars. */
-export function computeBaseMomentum(base: "XAUUSD" | "BTCUSD", mode: FlipMode, closedM1: Candle[], forming: Candle | null, bid: number, ask: number, orders: number, point: number, tickSize: number, stopsLevelPoints?: number | null): MomentumResult {
+export function computeBaseMomentum(base: string, mode: FlipMode, closedM1: Candle[], forming: Candle | null, bid: number, ask: number, orders: number, point: number, tickSize: number, stopsLevelPoints?: number | null): MomentumResult {
   return momentumAndDistances(base, mode, closedM1, forming, bid, ask, orders, point, tickSize, stopsLevelPoints).momentum;
 }
 
@@ -364,7 +364,7 @@ export function initialFlipSymbolState(): FlipSymbolState {
 
 export interface FlipPlannerInput {
   now: number;
-  base: "XAUUSD" | "BTCUSD";
+  base: string;
   mode: FlipMode;
   lotSize: number;
   orders: number;
