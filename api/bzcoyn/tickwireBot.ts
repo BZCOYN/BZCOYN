@@ -15,6 +15,7 @@
 import { atrSeries, detectSetup, ema, groupM5, type Candle, type SetupCandidate } from "./indicators";
 import { getKv, setKv, logAudit } from "./store";
 import { tw, tickwireConfig, tickwireConfigured, tickwireAccountFingerprint, configDiagnostics, baseOfBrokerSymbol, type TickwireBase, type TwCandle, type TwPosition } from "./tickwire";
+import { fiveSocketConfigured, fsBalance } from "./fivesocket";
 import {
   closeTickwirePosition, getMarketCached, getSpecCached, getTodayDealsCached,
   safeSettings, verifyDemoAccountCached, clearTwAccountCaches,
@@ -128,6 +129,29 @@ export async function startBot(
   if (!ord.ok) return { ok: false as const, error: ord.error };
 
   try {
+    if (fiveSocketConfigured()) {
+      const bal = await withTimeout(fsBalance(), 12_000, "FiveSocket did not answer. Press Start to retry.");
+      const wasRunning = bot.running;
+      bot.baselineEquity = Number(bal.equity) || Number(bal.balance) || null;
+      bot.symbols = cleanSymbols;
+      bot.useAi = true;
+      bot.mode = "scalp";
+      bot.lotSize = lot.text;
+      bot.autoLot = autoLotRaw === true;
+      bot.orders = ord.num;
+      bot.basket = Number.isFinite(Number(basketRaw)) && Number(basketRaw) > 0 ? Number(basketRaw) : 0;
+      bot.overall = Number.isFinite(Number(overallRaw)) && Number(overallRaw) > 0 ? Number(overallRaw) : 0;
+      bot.accountFp = `fs:${bal.login}@${bal.server}`;
+      bot.accountKey = `${bal.login}@${bal.server}`;
+      bot.running = true;
+      bot.startedAt = bot.startedAt && wasRunning ? bot.startedAt : new Date().toISOString();
+      bot.target = Number.isFinite(Number(target)) && Number(target) > 0 ? Number(target) : 0;
+      bot.targetHit = false;
+      bot.status = {};
+      addBotLog({ kind: "info", text: `Robot started on FiveSocket ${bal.login}@${bal.server} · ${cleanSymbols.join(", ")} · ${bot.lotSize} lot${bot.autoLot ? " (auto)" : ""} × ${bot.orders}.` });
+      void persist();
+      return { ok: true as const };
+    }
     const v = await withTimeout(verifyDemoAccountCached(10_000), 9_500, "Broker verification timed out. The desk stays open — press Start to retry.");
     if (!v.ok) return { ok: false as const, error: `Cannot start: ${v.reasons.join(" ")}` };
 
