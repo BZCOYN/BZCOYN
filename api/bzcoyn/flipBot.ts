@@ -357,12 +357,29 @@ export async function runFlipTick(ctx: FlipLoopContext): Promise<void> {
     const overallHit = ctx.overall > 0 && total >= ctx.overall;
     const oneHit = ctx.basket > 0 && positions.some((p) => netOf(p) >= ctx.basket || (p.unrealizedProfit ?? 0) >= ctx.basket);
     if (overallHit || oneHit) {
-      for (const p of positions) {
-        await closeTickwirePosition(p.id, `bzf-bask-${p.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null);
-      }
+      await Promise.all(positions.map((p) => closeTickwirePosition(p.id, `bzf-bask-${p.id}-${Math.floor(Date.now() / 1000)}`).catch(() => null)));
       ctx.onLog({ kind: "trade", text: overallHit ? `Overall $${ctx.overall} hit. Closed all open trades.` : `Per trade $${ctx.basket} hit. Closed all open trades.` });
       return;
     }
+    // Lock winners. Once a trade is in profit, move the stop to break-even, then trail tight so it cannot give it all back.
+    const lockAmt = Math.max(0.5, Math.min(ctx.basket > 0 ? ctx.basket * 0.4 : 1.5, 3));
+    await Promise.all(positions.map(async (p) => {
+      const net = netOf(p);
+      if (net < lockAmt) return;
+      const isBuy = p.type === "POSITION_TYPE_BUY" || p.type === "buy";
+      const entry = Number(p.openPrice);
+      if (!Number.isFinite(entry) || entry <= 0) return;
+      const cur = Number(p.currentPrice ?? (isBuy ? p.openPrice : p.openPrice));
+      const point = Math.max(0.00001, Math.abs(cur - entry) * 0.001 || 0.01);
+      // Trail to keep roughly 60% of the open profit, but never below break-even.
+      const keep = Math.max(point * 5, Math.abs(cur - entry) * 0.4);
+      const desired = isBuy ? Math.max(entry + point, cur - keep) : Math.min(entry - point, cur + keep);
+      const have = Number(p.stopLoss ?? 0);
+      const better = isBuy ? desired > have + point : (have <= 0 || desired < have - point);
+      if (better && Number.isFinite(desired) && desired > 0) {
+        await modifyTickwirePosition(p.id, Number(desired.toFixed(5)), null, `bzf-lock-${p.id}-${Math.floor(Date.now() / 5000)}`).catch(() => null);
+      }
+    }));
   }
 
   const [newsInfo, deals] = await Promise.all([
