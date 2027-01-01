@@ -543,10 +543,13 @@ async function runFlipBaseTick(
           }
         } else if (sig.reason && noteSkipLog(base, sig.reason)) {
           ctx.onLog({ kind: "skip", symbol: base, text: sig.reason });
+          ctx.onStatus(base, sig.reason.slice(0, 80));
         }
       } catch (e) {
         ctx.onLog({ kind: "error", symbol: base, text: `Eagle Way error: ${(e instanceof Error ? e.message : "error").slice(0, 80)}` });
       }
+      // Scalp mode never falls back to stop-flip arming.
+      return;
     }
 
     const plan = planFlipActions({
