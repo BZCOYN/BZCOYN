@@ -22,6 +22,7 @@ export interface DeskBot {
   grokReady?: boolean;
   startedAt: string | null;
   lastTickAt: string | null;
+  lastScanAt?: string | null;
   status: Record<string, string>;
   phase?: string;
   log: DeskBotLog[];

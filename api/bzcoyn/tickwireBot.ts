@@ -23,7 +23,7 @@ import {
 import { resetFlipBotRuntime, cancelAllBotPendingOrders } from "./flipBot";
 import { ORDER_COMMENT } from "./config";
 import { cachedLoad } from "./cache";
-import { runCoynTick, resetCoynRuntime, applyBreakEvenAll, strategyForPosition, gradeForPosition, publicPendingSignals, allowPendingSignal, denyPendingSignal } from "./coynEngine";
+import { runCoynTick, resetCoynRuntime, applyBreakEvenAll, strategyForPosition, gradeForPosition, publicPendingSignals, allowPendingSignal, denyPendingSignal, lastCoynScanAt } from "./coynEngine";
 import { DEFAULT_GRADE_ORDERS, parseGradeOrders, type GradeOrderMap } from "./setupGrade";
 import { DEFAULT_WATCH_PAIRS, SELECTABLE_PAIRS } from "./coynTrade";
 import { DAILY_LOSS_REACHED, DEFAULT_ACCOUNT_RISK, dailyLossAmountAllows, profitTargetReached } from "./accountRisk";
@@ -60,6 +60,7 @@ export const bot = {
   accountKey: null as string | null,
   startedAt: null as string | null,
   lastTickAt: null as string | null,
+  lastScanAt: null as string | null,
   status: {} as Record<string, string>,
   phase: "Idle",
   log: [] as BotLog[],
@@ -112,6 +113,7 @@ export function publicBot() {
     grokReady: Boolean(process.env.XAI_API_KEY),
     startedAt: bot.startedAt,
     lastTickAt: bot.lastTickAt,
+    lastScanAt: bot.lastScanAt || lastCoynScanAt(),
     status: bot.status,
     phase: bot.phase,
     log: bot.log.slice(0, 40),
@@ -657,14 +659,20 @@ export function shouldEarlyProfitClose(ageMs: number, netProfit: number, timeExi
 // ---- Flip tick loop and startup ----
 
 
+let tickBusy = false;
+
 export async function tick() {
   if (!bot.running || !tickwireConfigured()) return;
+  if (tickBusy) return;
+  tickBusy = true;
   bot.lastTickAt = new Date(new Date().toISOString()).toISOString();
   try {
     const v = await verifyTradingAccount(bot.liveEnabled).catch(() => null);
     if (!v || !v.ok || !v.info) {
       const msg = v?.reasons?.[0] || "Broker demo verification delayed";
-      for (const b of bot.symbols) bot.status[b] = `Account check: ${msg.slice(0, 90)}`;
+      const shown = `Account check: ${msg.slice(0, 90)}`;
+      bot.phase = shown;
+      for (const b of bot.symbols) bot.status[b] = shown;
       addBotLog({ kind: "skip", text: `Account check: ${msg.slice(0, 140)}` });
       return;
     }
@@ -727,6 +735,7 @@ export async function tick() {
       },
       onLog: (e) => addBotLog(e),
     });
+    bot.lastScanAt = lastCoynScanAt();
 
     if (bot.target > 0 && !bot.targetHit) {
       const since = (Number(v.info.equity) || 0) - (bot.targetBase || 0);
@@ -739,6 +748,8 @@ export async function tick() {
     }
   } catch (e) {
     addBotLog({ kind: "error", text: `Loop error (retrying next tick): ${(e instanceof Error ? e.message : "error").slice(0, 140)}` });
+  } finally {
+    tickBusy = false;
   }
 }
 
@@ -803,6 +814,15 @@ export function startTickwireBotLoop() {
   };
   arm();
   (globalThis as { __bzArm?: () => void }).__bzArm = arm;
+  const watchdog = setInterval(() => {
+    if (!bot.running || !bot.lastTickAt) return;
+    const age = Date.now() - Date.parse(bot.lastTickAt);
+    if (Number.isFinite(age) && age > 15_000) {
+      arm();
+      void tick().catch(() => undefined);
+    }
+  }, 5_000);
+  watchdog.unref?.();
 }
 
 function parsePairStrategies(raw: unknown, symbols: string[]): Record<string, StrategyId[]> {
