@@ -196,14 +196,16 @@ export default function DeskChart() {
     const plotH = height - padT - padB;
     let lo = Math.min(...candles.map((c) => c.low));
     let hi = Math.max(...candles.map((c) => c.high));
+    const candleSpan = Math.max(hi - lo, 1);
+    const nearChart = (price: number) => price >= lo - candleSpan * 0.35 && price <= hi + candleSpan * 0.35;
     for (const level of data?.levels ?? []) {
-      if (Number.isFinite(level.price)) {
+      if (Number.isFinite(level.price) && nearChart(level.price)) {
         lo = Math.min(lo, level.price);
         hi = Math.max(hi, level.price);
       }
     }
     for (const structure of data?.overlays?.lines ?? []) {
-      if (Number.isFinite(structure.price)) {
+      if (Number.isFinite(structure.price) && nearChart(structure.price)) {
         lo = Math.min(lo, structure.price);
         hi = Math.max(hi, structure.price);
       }
@@ -237,7 +239,8 @@ export default function DeskChart() {
       ctx.font = "10px monospace";
       ctx.fillText(price.toFixed(digits), width - padR + 6, y + 3);
     }
-    const timeStep = Math.max(1, Math.floor(candles.length / 4));
+    const timeCount = width < 520 ? 2 : 4;
+    const timeStep = Math.max(1, Math.floor(candles.length / timeCount));
     ctx.fillStyle = "rgba(203,213,225,0.62)";
     ctx.font = "9px sans-serif";
     for (let i = 0; i < candles.length; i += timeStep) {
@@ -245,6 +248,7 @@ export default function DeskChart() {
       ctx.fillText(label, Math.min(width - padR - 54, Math.max(padL, xOf(i) - 18)), height - 7);
     }
 
+    const levelLabelY: number[] = [];
     for (const level of data?.levels ?? []) {
       const y = yOf(level.price);
       if (y < padT || y > padT + plotH) continue;
@@ -255,9 +259,12 @@ export default function DeskChart() {
       ctx.lineTo(padL + plotW, y);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = "rgba(241,245,249,0.88)";
-      ctx.font = "9px sans-serif";
-      ctx.fillText(level.label, padL + 4, Math.max(padT + 10, y - 3));
+      if (levelLabelY.every((used) => Math.abs(used - y) >= 11)) {
+        ctx.fillStyle = "rgba(241,245,249,0.88)";
+        ctx.font = "9px sans-serif";
+        ctx.fillText(level.label, padL + 4, Math.max(padT + 10, y - 3));
+        levelLabelY.push(y);
+      }
     }
 
     const slot = plotW / candles.length;
@@ -298,7 +305,7 @@ export default function DeskChart() {
       ctx.lineWidth = 1;
       ctx.fillStyle = "#f8fafc";
       ctx.font = "9px sans-serif";
-      ctx.fillText(line.brokenAt != null ? "Trendline broken" : "Trendline", padL + 4, padT + 12);
+      ctx.fillText(line.brokenAt != null ? "Trendline broken" : "Trendline", padL + 4, padT + plotH - 6);
     }
     for (const structure of data?.overlays?.lines ?? []) {
       const y = yOf(structure.price);
@@ -316,7 +323,7 @@ export default function DeskChart() {
       ctx.fillText(structure.label, Math.min(padL + plotW - 36, xOf(from) + 4), y - 3);
     }
 
-    const recent = (data?.overlays?.marks ?? []).filter((m) => m.i >= candles.length - 70).slice(-12);
+    const recent = (data?.overlays?.marks ?? []).filter((m) => m.i >= candles.length - 70 && m.label !== "Touch" && m.label !== "Break").slice(-8);
     ctx.font = "9px sans-serif";
     const used: number[] = [];
     for (const mark of recent) {
@@ -381,7 +388,7 @@ export default function DeskChart() {
       <canvas ref={canvasRef} className="mt-2 h-[280px] w-full rounded-xl bg-[#07090c] lg:h-[420px]" />
       <p className="mt-1 text-[10px] text-white">{status}</p>
       <p className="text-[10px] text-white">{data?.label || PAIRS.find((p) => p.id === pair)?.label || pair} · Daily bias {biasWord(data?.dailyBias)}{data?.levels?.length ? ` · ${data.levels.length} horizontal levels` : ""}</p>
-      {data?.summary && <p className="text-[10px] text-white">{data.pair} · {data.timeframe} · {data.summary}</p>}
+      {data?.summary && <p className="text-[10px] text-white">{data.label} · {data.timeframe} · {data.summary}</p>}
     </section>
   );
 }
