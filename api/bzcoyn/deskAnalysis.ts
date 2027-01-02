@@ -8,6 +8,7 @@ import { emptyFrames, framesFromBars, type TfBias, type TfName } from "./tfBias"
 import { resolveBrokerSymbol, tickwireConfig, tickwireConfigured, tw } from "./tickwire";
 import { getMarketCached } from "./tickwireTrading";
 import type { Bar } from "./syntxStrategies";
+import { parseTickwireCandleTime } from "./scanHealth";
 import type { TickwireBase } from "./tickwire";
 
 export interface DeskPairAnalysis {
@@ -35,7 +36,7 @@ const EMPTY: DeskAnalysis = {
 };
 
 function toBar(c: { time: string; open: number; high: number; low: number; close: number }): Bar {
-  return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close };
+  return { timeMs: parseTickwireCandleTime(c.time), open: c.open, high: c.high, low: c.low, close: c.close };
 }
 
 function closedOnly(bars: Bar[], spanMs: number, now = Date.now()): Bar[] {

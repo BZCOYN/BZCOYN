@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { Play, Square } from "lucide-react";
+import { Play, RefreshCw, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskPairAnalysis, DeskSnapshot, DeskTfBias, DeskTfName } from "@/lib/deskTypes";
+import { idleReason } from "@/lib/idleReason";
+import { hardRefreshDesk } from "@/lib/hardRefresh";
 
 export const DEFAULT_PAIRS = ["FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5"] as const;
 const TF_ORDER: DeskTfName[] = ["D", "H4", "H1", "M30", "M15", "M5"];
@@ -102,6 +104,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [safetyConfirm, setSafetyConfirm] = useState("");
   const [clock, setClock] = useState(joburgClock);
+  const [refreshing, setRefreshing] = useState(false);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const shownLot = live && bot?.lotSize ? String(bot.lotSize) : lot;
   const savedLoss = bot?.dailyLossAmount ?? 0;
@@ -259,9 +262,24 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
           </div>
           <div className="text-right">
             <p className="font-mono text-[12px] text-white/80">{clock}</p>
-            <span className={`mt-1 inline-block rounded-full border px-2.5 py-1 text-[11px] ${live ? "border-blue-500/50 text-blue-400" : "border-white/15 text-white/50"}`}>
-              {live ? "Running" : "Idle"}
-            </span>
+            <div className="mt-1 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => {
+                  setRefreshing(true);
+                  void hardRefreshDesk();
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1 text-[11px] text-white/75 disabled:opacity-50"
+                title="Hard refresh the whole screen"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+              <span className={`inline-block rounded-full border px-2.5 py-1 text-[11px] ${live ? "border-blue-500/50 text-blue-400" : "border-white/15 text-white/50"}`}>
+                {live ? "Running" : "Idle"}
+              </span>
+            </div>
           </div>
         </header>
 
@@ -326,7 +344,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
 
         <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
           <p className="text-sm font-semibold">{live ? "Scanning" : "Idle"}</p>
-          <p className="mt-1 text-[11px] text-white/55">{live ? (bot?.phase || "Scanning the four pairs.") : "Start the robot to scan FX Vol 20, FX Vol 60, FlipX 4, and FlipX 5."}</p>
+          <p className="mt-1 text-[11px] text-white/55">{idleReason({ running: live, phase: bot?.phase, lastTickAt: bot?.lastTickAt })}</p>
           <div className="mt-3 space-y-2">
             {analysis.map((row: DeskPairAnalysis) => {
               const pending = bot?.pending?.find((s) => s.base === row.pair);
@@ -348,7 +366,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
               );
             })}
           </div>
-          {bot?.lastTickAt && live && <p className="mt-2 text-[10px] text-white/30">Last check {new Date(bot.lastTickAt).toLocaleTimeString("en-GB", { timeZone: "Africa/Johannesburg" })}</p>}
+          {live && <p className="mt-2 text-[10px] text-white/30">Last scan {bot?.lastScanAt ? new Date(bot.lastScanAt).toLocaleTimeString("en-GB", { timeZone: "Africa/Johannesburg" }) : "—"} · Last check {bot?.lastTickAt ? new Date(bot.lastTickAt).toLocaleTimeString("en-GB", { timeZone: "Africa/Johannesburg" }) : "—"}</p>}
         </section>
 
         <section className="mt-4">

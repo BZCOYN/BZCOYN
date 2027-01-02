@@ -2,7 +2,6 @@
  * Live COYN robot: five SyntX tools on user-chosen pairs, Tickwire demo execution.
  * 24h, no session/daily/lot locks. SL/TP from strategy rules, re-anchored to fill.
  */
-import crypto from "node:crypto";
 import {
   tw, tickwireConfig, resolveBrokerSymbol, baseOfBrokerSymbol, type TwCandle, type TwPosition, type TwSpec, type TwPrice,
 } from "./tickwire";
@@ -24,6 +23,7 @@ import {
   isCoynPosition, nextAutoLot, normalizeLot, splitLot, widenStopToBrokerMin,
 } from "./coynTrade";
 import { TW_SUCCESS_CODES, TickwireError } from "./tickwire";
+import { closedM5IsStale, coynOrderKey, parseTickwireCandleTime } from "./scanHealth";
 
 export interface CoynLog {
   kind: "info" | "trade" | "skip" | "error";
@@ -58,6 +58,8 @@ export interface CoynTickInput {
 }
 
 const lastBarByPair = new Map<string, number>();
+const lastScanStatusByPair = new Map<string, string>();
+let lastScanAt: string | null = null;
 const lastSignalBarByStrat = new Map<string, number>();
 const initialRiskByPos = new Map<string, number>();
 const strategyByPos = new Map<string, string>();
@@ -121,8 +123,14 @@ export function gradeForPosition(id: string, comment?: string | null): string | 
   return gradeByPos.get(String(id)) ?? gradeFromComment(comment);
 }
 
+export function lastCoynScanAt(): string | null {
+  return lastScanAt;
+}
+
 export function resetCoynRuntime() {
   lastBarByPair.clear();
+  lastScanStatusByPair.clear();
+  lastScanAt = null;
   lastSignalBarByStrat.clear();
   initialRiskByPos.clear();
   strategyByPos.clear();
@@ -133,18 +141,20 @@ export function resetCoynRuntime() {
 }
 
 function toBar(c: TwCandle): Bar {
-  return { timeMs: Date.parse(c.time), open: c.open, high: c.high, low: c.low, close: c.close };
+  return { timeMs: parseTickwireCandleTime(c.time), open: c.open, high: c.high, low: c.low, close: c.close };
 }
 
 function closedOnly(bars: Bar[], spanMs: number, now = Date.now()): Bar[] {
   return bars.filter((b) => Number.isFinite(b.timeMs) && b.timeMs + spanMs <= now - 250).sort((a, b) => a.timeMs - b.timeMs);
 }
 
-async function loadClosed(symbol: string, tf: "5m" | "15m" | "1h", limit: number): Promise<Bar[]> {
+async function loadClosed(symbol: string, tf: "5m" | "15m" | "1h", limit: number, fresh = false): Promise<Bar[]> {
   const id = tickwireConfig().accountId;
   const span = tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : 3_600_000;
+  const key = `tw:candles:${id}:${symbol}:${tf}:${limit}`;
+  if (fresh) invalidateCache(key);
   const rows = await cachedLoad(
-    `tw:candles:${id}:${symbol}:${tf}:${limit}`,
+    key,
     8_000,
     () => tw.candles(id, symbol, tf, limit, 8_000).then((r) => r.map(toBar)),
     { timeoutMs: 9_000, staleForMs: 60_000 },
@@ -323,7 +333,7 @@ async function tryReentry(
   if (!reentryRejection(bar, setup.side, setup.zoneLo, setup.zoneHi)) return false;
   const samePair = positions.filter((p) => (baseOfBrokerSymbol(p.symbol) || p.symbol) === setup.base);
   if (samePair.length >= 2) return false;
-  const key = `coyn-reentry-${setup.base}-${bar.timeMs}-${crypto.randomUUID().slice(0, 8)}`;
+  const key = coynOrderKey({ kind: "reentry", base: setup.base, strategy: "coyn_structure", barTimeMs: bar.timeMs, chunk: setup.lot });
   const sent = await sendMarket({
     actionType: setup.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL",
     symbol: setup.symbol,
@@ -350,7 +360,10 @@ async function tryReentry(
 export async function runCoynTick(input: CoynTickInput): Promise<void> {
   const v = await verifyTradingAccount(input.risk.liveEnabled);
   if (!v.ok) {
-    logOnce(input.onLog, `Account check: ${(v.reasons[0] || "not verified").slice(0, 120)}`);
+    const msg = `Account check: ${(v.reasons[0] || "not verified").slice(0, 120)}`;
+    input.onPhase?.(msg);
+    for (const base of input.symbols) input.onStatus(base, msg);
+    logOnce(input.onLog, msg);
     return;
   }
   const gate = tradingAllowed({ isDemo: v.isDemo, liveEnabled: input.risk.liveEnabled, emergencyStop: input.risk.emergencyStop });
@@ -456,6 +469,16 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       input.onStatus(base, `Need more M5 history (${m5.length} bars)`);
       continue;
     }
+    if (closedM5IsStale(m5[m5.length - 1].timeMs)) {
+      try {
+        m5 = await loadClosed(symbol, "5m", 400, true);
+      } catch { /* keep the delayed status below if the fresh read also fails */ }
+      if (m5.length < 60 || closedM5IsStale(m5[m5.length - 1].timeMs)) {
+        input.onStatus(base, "M5 candles delayed");
+        input.onPhase?.("M5 candles delayed. Retrying the closed-bar read.");
+        continue;
+      }
+    }
     if (m15.length < 20) m15 = resampleBars(m5, 900_000);
     if (h1.length < 10) h1 = resampleBars(m5, 3_600_000);
     const m30 = resampleBars(m5, 1_800_000);
@@ -464,10 +487,12 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     const prevSeen = lastBarByPair.get(base);
     if (prevSeen === last.timeMs) {
       const pending = pendingByPair.get(base);
-      input.onStatus(base, pending ? `Allow or Deny · ${pending.grade} ${pending.side.toUpperCase()}` : openBases.includes(base) ? "In trade" : "Scanning · waiting for next M5 close");
+      const kept = lastScanStatusByPair.get(base);
+      input.onStatus(base, pending ? `Allow or Deny · ${pending.grade} ${pending.side.toUpperCase()}` : openBases.includes(base) ? "In trade" : (kept || "Scanning · waiting for next M5 close"));
       continue;
     }
     scannedFresh = true;
+    lastScanAt = new Date().toISOString();
 
     const spread = Math.max(0, price.ask - price.bid);
     lastBarByPair.set(base, last.timeMs);
@@ -475,7 +500,9 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       const found = detectCoynStructure(m5, m15, h1, spread, PAIR_LABELS[base] || base, m30);
       if (!found) {
         pendingByPair.delete(base);
-        input.onStatus(base, openBases.includes(base) ? "In trade" : "Scanning · no CP Structure setup");
+        const miss = openBases.includes(base) ? "In trade" : "Scanning · no CP Structure setup";
+        lastScanStatusByPair.set(base, miss);
+        input.onStatus(base, miss);
         continue;
       }
       const gapKeyS = `${base}:coyn_structure`;
@@ -499,7 +526,9 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       }
       const lotS = normalizeLot(requestedS, spS.minVolume, spS.volumeStep);
       if (input.autoLot) input.onAutoLot(lotS);
-      input.onStatus(base, `CP Structure · ${found.side} · ${found.grade}`);
+      const hit = `CP Structure · ${found.side} · ${found.grade}`;
+      lastScanStatusByPair.set(base, hit);
+      input.onStatus(base, hit);
       candidates.push({
         base, symbol, sig: { side: found.side, idx: found.idx, entry: found.entry, stop: stopS, target: targetS, reason: found.reason, strategy: "coyn_structure" },
         fill: fillS, stop: stopS, target: targetS, lot: lotS, lastTime: last.timeMs, structureNote: found.reason, label: `CP Structure ${found.grade}`,
@@ -607,7 +636,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   }
 
   if (!best) {
-    input.onPhase?.(scannedFresh ? (structureMode ? "Scanning · no CP Structure setup on this M5 close." : "Scanning · no high-probability setup on this M5 close.") : "Scanning · waiting for the next M5 close.");
+    input.onPhase?.(scannedFresh ? (structureMode ? "Scanning · no CP Structure setup on this M5 close." : "Scanning · no high-probability setup on this M5 close.") : (lastScanAt ? "Scanning · no valid setup on the last M5 close. Waiting for the next close." : "Scanning · waiting for the next M5 close."));
     if (scannedFresh) logOnce(input.onLog, structureMode ? "Scanning FX Vol 20, FX Vol 60, FlipX 4, FlipX 5 for CP Structure." : "Scanning FX Vol 20, FX Vol 60, FlipX 4, FlipX 5. No high-probability setup yet.");
     return;
   }
@@ -637,7 +666,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   const sp = specOrKnown(best.base, spec);
   const sized = splitLot(best.lot, sp.maxVolume, sp.minVolume, sp.volumeStep);
   for (const chunk of sized) {
-    const key = `coyn-${best.base}-${best.sig.strategy}-${best.lastTime}-${chunk}-${crypto.randomUUID().slice(0, 8)}`;
+    const key = coynOrderKey({ kind: "entry", base: best.base, strategy: best.sig.strategy, barTimeMs: best.lastTime, chunk });
     const body: Record<string, unknown> = {
       actionType: best.sig.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL",
       symbol: best.symbol,
@@ -726,7 +755,7 @@ export async function allowPendingSignal(base: string): Promise<{ ok: boolean; m
     pendingByPair.delete(base);
     return { ok: false, message: "Price already left the entry zone. Signal skipped." };
   }
-  const key = `coyn-allow-${pending.base}-${pending.idx}-${crypto.randomUUID().slice(0, 8)}`;
+  const key = coynOrderKey({ kind: "allow", base: pending.base, strategy: "coyn_structure", barTimeMs: pending.idx, chunk: pending.lot });
   const sent = await sendMarket({
     actionType: pending.side === "buy" ? "ORDER_TYPE_BUY" : "ORDER_TYPE_SELL",
     symbol: pending.symbol,

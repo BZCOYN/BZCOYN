@@ -147,6 +147,26 @@ export const TW_SUCCESS_CODES = new Set([0, 10008, 10009, 10010, 10025]);
 
 const acct = (id: string) => `/users/current/accounts/${encodeURIComponent(id)}`;
 
+/** Tickwire allows 5 historical reads at once. Stay under that so the robot scan is not 429'd by the board. */
+const HIST_MAX = 4;
+let histActive = 0;
+const histWait: Array<() => void> = [];
+
+export function historicalCandleSlots(): { active: number; waiting: number; max: number } {
+  return { active: histActive, waiting: histWait.length, max: HIST_MAX };
+}
+
+async function withHistoricalSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (histActive >= HIST_MAX) await new Promise<void>((resolve) => histWait.push(resolve));
+  histActive += 1;
+  try {
+    return await work();
+  } finally {
+    histActive -= 1;
+    histWait.shift()?.();
+  }
+}
+
 export const tw = {
   account: (id: string, timeoutMs = 8_000) => twCall<TwAccount>(acct(id), { timeoutMs }),
   info: (id: string, timeoutMs = 8_000) => twCall<TwAccountInfo>(`${acct(id)}/account-information`, { timeoutMs }),
@@ -158,7 +178,7 @@ export const tw = {
   price: (id: string, symbol: string, timeoutMs = 7_000) => twCall<TwPrice>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/current-price`, { timeoutMs }),
   spec: (id: string, symbol: string, timeoutMs = 8_000) => twCall<TwSpec>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/specification`, { timeoutMs }),
   candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "1h", limit = 100, timeoutMs = 8_000) =>
-    twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`, { timeoutMs }),
+    withHistoricalSlot(() => twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`, { timeoutMs })),
   positions: async (id: string, timeoutMs = 7_000) => {
     const raw = await twCall<unknown>(`${acct(id)}/positions?includeDeals=false`, { timeoutMs });
     if (Array.isArray(raw)) return raw as TwPosition[];

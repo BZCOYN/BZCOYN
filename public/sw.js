@@ -1,4 +1,4 @@
-const VERSION = 'coyn-power-shell-v10';
+const VERSION = 'coyn-power-shell-v11';
 const OFFLINE_SHELL = 'bzcoyn-offline-shell';
 const BRAND_ASSETS = [
   '/brand/icon.png',
