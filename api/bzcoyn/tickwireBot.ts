@@ -27,6 +27,7 @@ import { runCoynTick, resetCoynRuntime, applyBreakEvenAll, strategyForPosition, 
 import { DEFAULT_GRADE_ORDERS, parseGradeOrders, type GradeOrderMap } from "./setupGrade";
 import { DEFAULT_WATCH_PAIRS, SELECTABLE_PAIRS } from "./coynTrade";
 import { DAILY_LOSS_REACHED, DEFAULT_ACCOUNT_RISK, dailyLossAmountAllows, profitTargetReached } from "./accountRisk";
+import { publicAiAdvisor, refreshAiAvailability } from "./coynAiAdvisor";
 import { STRATEGY_IDS, type StrategyId } from "./syntxStrategies";
 import { verifyTradingAccount } from "./tickwireTrading";
 
@@ -124,6 +125,7 @@ export function publicBot() {
     dailyLossAmount: bot.dailyLossAmount,
     maxSymbols: bot.maxSymbols,
     pending: publicPendingSignals().map((p) => ({ base: p.base, side: p.side, grade: p.grade, label: p.label })),
+    ai: publicAiAdvisor(),
   };
 }
 
@@ -705,6 +707,7 @@ export async function tick() {
 
     const positions = await tw.positions(tickwireConfig().accountId, 5_000).catch(() => []);
     bot.floatingProfit = computeFloatingProfit(positions);
+    void refreshAiAvailability();
     await runCoynTick({
       symbols: bot.symbols,
       lotSize: Number(bot.lotSize) || 0.01,
@@ -712,6 +715,7 @@ export async function tick() {
       orders: bot.orders,
       balance: Number(v.info.balance) || Number(v.info.equity) || 0,
       baselineBalance: bot.baselineEquity || Number(v.info.balance) || 0,
+      baselineEquity: bot.baselineEquity || Number(v.info.equity) || 0,
       lastAutoLot: bot.autoLotLast,
       pairStrategies: bot.pairStrategies,
       multiOrder: false,
@@ -845,7 +849,7 @@ function parsePairStrategies(raw: unknown, symbols: string[]): Record<string, St
   return out;
 }
 
-export async function emergencyShutdown() {
+export async function emergencyShutdown(closePositions = false) {
   bot.emergencyStop = true;
   bot.running = false;
   resetCoynRuntime();
@@ -855,9 +859,19 @@ export async function emergencyShutdown() {
       new Promise((resolve) => setTimeout(resolve, 12_000)),
     ]);
   } catch { /* next start reconciles */ }
-  addBotLog({ kind: "info", text: "Emergency shutdown. Robot stopped. Pending signals cancelled. Open trades keep their stop loss. Use Close all to close trades." });
+  let closed = 0;
+  if (closePositions) {
+    const result = await closeAllDeskPositions();
+    closed = result.closed;
+  }
+  addBotLog({
+    kind: "info",
+    text: closePositions
+      ? `Emergency shutdown. Robot stopped. Pending signals cancelled. Closed ${closed} open trade(s).`
+      : "Emergency shutdown. Robot stopped. Pending signals cancelled. Open trades keep their stop loss.",
+  });
   void persist();
-  return { ok: true as const, closed: 0, bot: publicBot() };
+  return { ok: true as const, closed, bot: publicBot() };
 }
 
 export async function closeAllDeskPositions(): Promise<{ closed: number; failed: number }> {

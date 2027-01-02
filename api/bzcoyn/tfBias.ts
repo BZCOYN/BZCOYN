@@ -7,9 +7,9 @@ import { h1Bias } from "./coynStructure";
 import type { Bar } from "./syntxStrategies";
 
 export type TfBias = "bull" | "bear";
-export type TfName = "D" | "H4" | "H1" | "M30" | "M15" | "M5";
+export type TfName = "D" | "H4" | "H1" | "M30" | "M15" | "M5" | "M1";
 
-export const TF_ORDER: TfName[] = ["D", "H4", "H1", "M30", "M15", "M5"];
+export const TF_ORDER: TfName[] = ["D", "H4", "H1", "M30", "M15", "M5", "M1"];
 
 export function timeframeBias(bars: Bar[]): TfBias | null {
   const bias = h1Bias(bars);
@@ -32,7 +32,7 @@ export function resample(bars: Bar[], tfMs: number): Bar[] {
   return [...map.values()].sort((a, b) => a.timeMs - b.timeMs);
 }
 
-export function framesFromBars(m5: Bar[], m15: Bar[], h1: Bar[]): Record<TfName, TfBias | null> {
+export function framesFromBars(m5: Bar[], m15: Bar[], h1: Bar[], m1: Bar[] = []): Record<TfName, TfBias | null> {
   return {
     D: timeframeBias(resample(h1, 86_400_000)),
     H4: timeframeBias(resample(h1, 4 * 3_600_000)),
@@ -40,9 +40,10 @@ export function framesFromBars(m5: Bar[], m15: Bar[], h1: Bar[]): Record<TfName,
     M30: timeframeBias(resample(m5, 30 * 60_000)),
     M15: timeframeBias(m15),
     M5: timeframeBias(m5),
+    M1: timeframeBias(m1),
   };
 }
 
 export function emptyFrames(): Record<TfName, TfBias | null> {
-  return { D: null, H4: null, H1: null, M30: null, M15: null, M5: null };
+  return { D: null, H4: null, H1: null, M30: null, M15: null, M5: null, M1: null };
 }

@@ -21,9 +21,10 @@ import { coynStrategyMode } from "./strategyMode";
 import { getPositionsCached } from "./tickwireTrading";
 import { PAIR_LABELS } from "./coynTrade";
 import {
-  BREAK_EVEN_R, COYN_MAGIC, KNOWN_SPECS, brokerMinStopDistance, decideBreakEven,
+  BREAK_EVEN_R, COYN_MAGIC, KNOWN_SPECS, accountProtectLock, brokerMinStopDistance, decideBreakEven, decideProfitLock, tp1Progress,
   isCoynPosition, nextAutoLot, normalizeLot, splitLot, widenStopToBrokerMin,
 } from "./coynTrade";
+import { maybeAnalyzeOpportunity } from "./coynAiAdvisor";
 import { TW_SUCCESS_CODES, TickwireError } from "./tickwire";
 import { closedM5IsStale, coynOrderKey, parseTickwireCandleTime } from "./scanHealth";
 
@@ -40,6 +41,7 @@ export interface CoynTickInput {
   orders: number;
   balance: number;
   baselineBalance: number;
+  baselineEquity: number;
   lastAutoLot: number | null;
   pairStrategies: Record<string, StrategyId[]>;
   multiOrder: boolean;
@@ -239,7 +241,7 @@ async function syncManualStops(positions: TwPosition[], onLog: (e: CoynLog) => v
   }
 }
 
-async function maybeAutoBreakEven(positions: TwPosition[], onLog: (e: CoynLog) => void) {
+async function maybeAutoBreakEven(positions: TwPosition[], onLog: (e: CoynLog) => void, baselineEquity: number, equity: number) {
   for (const p of positions) {
     if (!isCoynPosition(p)) continue;
     const side: "buy" | "sell" = String(p.type).toUpperCase().includes("SELL") ? "sell" : "buy";
@@ -255,15 +257,19 @@ async function maybeAutoBreakEven(positions: TwPosition[], onLog: (e: CoynLog) =
       price = side === "buy" ? q.bid : q.ask;
     } catch { /* use position price */ }
     const minDist = brokerMinStopDistance(point, tick, spec?.stopsLevel, spread);
+    const pos = { id: String(p.id), side, openPrice: p.openPrice, currentPrice: price, stopLoss: p.stopLoss ?? null, takeProfit: p.takeProfit ?? null };
+    const setupTp1 = liveSetup && (baseOfBrokerSymbol(p.symbol) || p.symbol) === liveSetup.base ? liveSetup.tp1 : null;
+    const progress = tp1Progress(side, p.openPrice, price, setupTp1);
+    const protect = accountProtectLock({ baselineEquity, equity, travelledToTp1: progress });
+    const locked = protect.active && protect.lockFrac > 0 ? decideProfitLock(pos, { spread, minStopDist: minDist, lockFrac: protect.lockFrac }) : null;
     const risk = initialRiskByPos.get(String(p.id)) ?? (p.stopLoss != null ? Math.abs(p.openPrice - p.stopLoss) : null);
-    const d = decideBreakEven(
-      { id: String(p.id), side, openPrice: p.openPrice, currentPrice: price, stopLoss: p.stopLoss ?? null, takeProfit: p.takeProfit ?? null },
-      { spread, minStopDist: minDist, requireR: BREAK_EVEN_R, initialRisk: risk },
-    );
+    const beReady = progress != null && progress >= 0.5;
+    const be = decideBreakEven(pos, { spread, minStopDist: minDist, requireR: beReady ? 0 : BREAK_EVEN_R, initialRisk: risk });
+    const d = locked?.action === "move" ? locked : be;
     if (d.action !== "move" || d.stopLoss == null) continue;
     const sl = roundPx(d.stopLoss, spec?.digits ?? 2);
     const r = await modifyTickwirePosition(String(p.id), sl, p.takeProfit ?? null, `coyn-be-${p.id}-${Math.floor(Date.now() / 15_000)}`);
-    if (r.ok) onLog({ kind: "trade", symbol: p.symbol, text: `Break even +${BREAK_EVEN_R}R on ${p.symbol} #${p.id}: SL ${sl}` });
+    if (r.ok) onLog({ kind: "trade", symbol: p.symbol, text: `${d.reason === "profit lock" ? `Profit lock · ${protect.reason}` : beReady ? "Break even · halfway to TP1" : `Break even +${BREAK_EVEN_R}R`} on ${p.symbol} #${p.id}: SL ${sl}` });
   }
 }
 
@@ -523,7 +529,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   }
 
   await syncManualStops(positions, input.onLog);
-  await maybeAutoBreakEven(positions, input.onLog);
+  await maybeAutoBreakEven(positions, input.onLog, input.baselineEquity || input.baselineBalance, input.equity);
   await manageTp1(positions, input.onLog);
 
   const day = dailyLossAmountAllows({ baselineEquity: input.lossBaselineEquity || input.dayStartEquity, equity: input.equity, amount: input.dailyLossAmount });
@@ -686,6 +692,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       const hit = `CP Structure · ${found.side} · ${found.grade}`;
       lastScanStatusByPair.set(base, hit);
       input.onStatus(base, hit);
+      maybeAnalyzeOpportunity({ key: `${base}:${last.timeMs}:${found.side}`, pair: PAIR_LABELS[base] || base, side: found.side, grade: found.grade, reason: found.reason });
       candidates.push({
         base, symbol, sig: { side: found.side, idx: found.idx, entry: found.entry, stop: stopS, target: targetS, reason: found.reason, strategy: "coyn_structure" },
         fill: fillS, stop: stopS, target: targetS, tp1: tp1S, tp2: targetS, lot: lotS, lastTime: last.timeMs, structureNote: found.reason, label: `CP Structure ${found.grade}`,
