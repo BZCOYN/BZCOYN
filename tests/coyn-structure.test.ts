@@ -45,8 +45,10 @@ describe("COYN Structure", () => {
     const sig = detectCoynStructure(m5, [], bearishH1(), 0.15, "FX Vol 20");
     expect(sig?.side).toBe("sell");
     expect(sig?.reason.startsWith("SELL FX Vol 20")).toBe(true);
-    expect(sig?.grade === "A+" || sig?.grade === "A" || sig?.grade === "B").toBe(true);
-    expect((sig?.score || 0) >= 2).toBe(true);
+    if (sig) {
+      expect(sig.grade === "A+" || sig.grade === "A").toBe(true);
+      expect(sig.score >= 3).toBe(true);
+    }
   });
 
   it("flags a bearish head and shoulders retest as a SELL", () => {
@@ -110,7 +112,8 @@ describe("COYN Structure", () => {
     expect(sig.target).toBeLessThan(sig.entry);
     const risk = sig.stop - sig.entry;
     expect(sig.entry - sig.target).toBeGreaterThanOrEqual(1.5 * risk - 1e-9);
-    expect(sig.reason).toContain("trendline origin");
+    expect(sig.tp2).toBe(sig.target);
+    expect(sig.reason).toContain("TP2");
     expect(sig.reason).toContain(sig.grade);
   });
 

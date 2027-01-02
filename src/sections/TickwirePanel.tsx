@@ -4,6 +4,7 @@ import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskPairAnalysis, DeskSnapshot, DeskTfBias, DeskTfName } from "@/lib/deskTypes";
 import { idleReason } from "@/lib/idleReason";
 import { hardRefreshDesk } from "@/lib/hardRefresh";
+import DeskChart from "@/sections/DeskChart";
 
 export const DEFAULT_PAIRS = ["FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5"] as const;
 const TF_ORDER: DeskTfName[] = ["D", "H4", "H1", "M30", "M15", "M5"];
@@ -97,6 +98,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
   const [autoLot, setAutoLot] = useState(false);
   const [dailyLoss, setDailyLoss] = useState("0");
   const [profitTarget, setProfitTarget] = useState("0");
+  const [maxSymbols, setMaxSymbols] = useState("4");
   const [lossEdit, setLossEdit] = useState(false);
   const [targetEdit, setTargetEdit] = useState(false);
   const [logsOpen, setLogsOpen] = useState(true);
@@ -109,11 +111,16 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
   const shownLot = live && bot?.lotSize ? String(bot.lotSize) : lot;
   const savedLoss = bot?.dailyLossAmount ?? 0;
   const savedTarget = bot?.target ?? 0;
+  const savedSymbols = bot?.maxSymbols ?? 4;
 
   useEffect(() => {
     const t = window.setInterval(() => setClock(joburgClock()), 1000);
     return () => window.clearInterval(t);
   }, []);
+
+  useEffect(() => {
+    if (bot?.maxSymbols) setMaxSymbols(String(bot.maxSymbols));
+  }, [bot?.maxSymbols]);
 
   const figures = snapshot?.figures ?? null;
   const stats = snapshot?.stats ?? null;
@@ -153,15 +160,17 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
     }
   }
 
-  async function saveLimits(nextLoss = dailyLoss, nextTarget = profitTarget) {
+  async function saveLimits(nextLoss = dailyLoss, nextTarget = profitTarget, nextSymbols = maxSymbols) {
     if (nextLoss === "" || nextTarget === "") return;
     const dailyLossAmount = Number(nextLoss) || 0;
     const target = Number(nextTarget) || 0;
+    const symbolsN = Math.min(4, Math.max(1, Number(nextSymbols) || 4));
     try {
       const updated = await apiFetch<DeskBot>("/api/desk/bot/limits", {
         method: "POST",
-        body: JSON.stringify({ dailyLossAmount, profitTarget: target, equity: figures?.equity ?? 0 }),
+        body: JSON.stringify({ dailyLossAmount, profitTarget: target, equity: figures?.equity ?? 0, maxSymbols: symbolsN }),
       });
+      setMaxSymbols(String(symbolsN));
       onBotChange(updated);
       setLossEdit(false);
       setTargetEdit(false);
@@ -331,7 +340,16 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
           <div className="mt-3 space-y-2">
             <MoneyLimit label="Daily loss ($)" saved={savedLoss} editing={lossEdit || !(savedLoss > 0)} draft={lossEdit || !(savedLoss > 0) ? dailyLoss : String(savedLoss)} onDraft={setDailyLoss} onEdit={() => { setDailyLoss(String(savedLoss)); setLossEdit(true); }} onSave={(value) => void saveLimits(value, targetEdit || !(savedTarget > 0) ? profitTarget : String(savedTarget))} />
             <MoneyLimit label="Profit target ($)" saved={savedTarget} editing={targetEdit || !(savedTarget > 0)} draft={targetEdit || !(savedTarget > 0) ? profitTarget : String(savedTarget)} onDraft={setProfitTarget} onEdit={() => { setProfitTarget(String(savedTarget)); setTargetEdit(true); }} onSave={(value) => void saveLimits(lossEdit || !(savedLoss > 0) ? dailyLoss : String(savedLoss), value)} />
-            <p className="text-[10px] text-white/35">0 means off. A new amount starts counting from now.</p>
+            <label className="flex items-center justify-between gap-2 text-[11px] text-white/55">
+              <span>Max symbols</span>
+              <input
+                value={maxSymbols || String(savedSymbols)}
+                onChange={(e) => setMaxSymbols(e.target.value.replace(/[^1-4]/g, "").slice(0, 1))}
+                onBlur={() => void saveLimits(lossEdit || !(savedLoss > 0) ? dailyLoss : String(savedLoss), targetEdit || !(savedTarget > 0) ? profitTarget : String(savedTarget), maxSymbols)}
+                className="w-20 rounded-lg border border-white/15 bg-black px-2 py-1.5 text-right font-mono text-white"
+              />
+            </label>
+            <p className="text-[10px] text-white/35">0 means off. A new amount starts counting from now. Max symbols is how many pairs may be open or waiting at once. Default 4.</p>
           </div>
           {bot?.phase && (bot.phase.includes("Daily loss reached") || bot.phase.includes("Profit target reached")) && (
             <p className="mt-2 text-[11px] text-red-400">{bot.phase}</p>
@@ -341,6 +359,8 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
           </button>
           {(err || dataError) && <p className="mt-2 text-xs text-red-400">{err || dataError}</p>}
         </section>
+
+        <DeskChart />
 
         <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
           <p className="text-sm font-semibold">{live ? "Scanning" : "Idle"}</p>
@@ -389,6 +409,10 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
                 <div>
                   <p className="text-sm font-semibold">{pairName(p.symbol, p.base)} <span className={p.side === "buy" ? "text-blue-400" : "text-red-400"}>{p.side}</span>{p.grade ? <span className="text-white/45"> · {p.grade}</span> : null}</p>
                   <p className="text-[11px] text-white/40">{p.comment || "—"}</p>
+                  {p.decision?.text && <p className="mt-1 max-w-[220px] text-[10px] leading-snug text-white/45">{p.decision.text}</p>}
+                  {p.stopLoss != null && <p className="text-[10px] text-red-400">SL {p.stopLoss}</p>}
+                  {p.decision?.tp1 != null && <p className="text-[10px] text-blue-300">TP1 {p.decision.tp1}</p>}
+                  {(p.decision?.tp2 ?? p.takeProfit) != null && <p className="text-[10px] text-blue-400">TP2 {p.decision?.tp2 ?? p.takeProfit}</p>}
                 </div>
                 <div className="text-right">
                   <p className={`font-mono text-sm ${p.netProfit >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(p.netProfit, figures?.currency)}</p>

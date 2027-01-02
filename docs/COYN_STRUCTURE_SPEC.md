@@ -1,5 +1,7 @@
 # CP Structure strategy (v1 spec) — SNR + Trendline + SMC + QML + Head & Shoulders
 
+Owner improvement (2 Jan 2027) is recorded in `docs/COYN_IMPROVEMENT_PLAN.md`. Where this file and that plan differ, the plan and the server code win.
+
 Visible name on the board is CP Structure. The order comment stays COYN POWER 1.0.
 
 One combined strategy. Signals on CLOSED M5 bars; context from M15 and H1. Mirror everything for buys.
@@ -39,11 +41,11 @@ Uptrend from ~06:45 with rising trendline; highs ~11:15 (LS/H1), ~14:45 (head / 
 
 ## 6. Owner update v1.1 (overrides sections 3-4 where they conflict)
 Owner's live example (FX Vol 20, 1 Jan 2027): SELL 2 at ~114,700, SL 114,908.73, TP 113,759.11.
-- TP = the ORIGIN of the M5 trendline that was broken (for a sell: the swing low where the broken rising trendline starts; here the 06:05 low 113,759). If that is closer than 1.5R, skip the trade (do not shrink SL).
+- TP1 = the second qualifying trendline touch (body/close touch, not a wick-only tap). If that area is too close, use a nearby identified liquidity swing. TP2 = the origin of the broken trendline. Broker TP on the order is TP2. The robot partial-closes at TP1 when the lot can split; a minimum lot stays open toward TP2. If TP2 is closer than 1.5R, skip the trade (do not shrink SL).
 - SL = just beyond the nearest zone above the entry that price retested: right-shoulder / QML zone / supply zone / order block, whichever is NEAREST above entry, + 0.15 ATR buffer (here the small supply box ~114,880 -> SL 114,908). Still must be >= max(2.5*spread, 0.6 ATR); if wider than 4.5 ATR skip.
 - Entry zone: supply/demand zone or order block, preferring an OB that overlaps a fair value gap (OB+FVG mix). Entry on the retest of that zone after a break of structure (BOS/CHoCH), bearish close in the zone.
 - Multi-timeframe confluence: compute supply/demand zones and liquidity sweeps on M30 and M15 as well. +1 point if an M15 supply zone is respected after a liquidity sweep, +1 if an M30 supply zone is respected after a liquidity sweep (zones respected on two timeframes = strong).
-- Grades: score >= 4 = A+, 3 = A, 2 = B. Trade B and above; log the grade and the list of confluences in plain words.
+- Grades: independent confirmations, not a raw label count. Score >= 5 = A+, >= 3 = A, 2 = B. Trade A and A+ only. Grade B is logged with the missing conditions and does not open an order.
 - Late scanning: the robot also catches setups where the break of structure already happened and price is now retesting the OB/FVG/supply zone (valid for up to 60 M5 bars after the BOS), not only fresh patterns.
 - Re-entry: after an entry, if price pulls back into the same entry zone again (zone still valid, SL not hit, TP not hit) and prints another bearish rejection close, open ONE more order with the SAME lot size, same SL and TP. Maximum 1 re-entry per setup (2 orders total). Re-entry also allowed once if the first trade hit break-even and the zone still holds.
 - Other pairs: when no trade is open, the best valid setup still opens automatically. When a trade is already open and an A+ or A setup appears on another pair, the board asks Allow or Deny. Allow opens it only if price is still inside the entry zone. The ask expires after 15 minutes, or sooner if price leaves the zone or the setup is gone.

@@ -1,9 +1,32 @@
 /**
  * COYN Structure v1 — SNR + trendline + SMC + QML + Head & Shoulders.
- * Signals on the latest closed M5 bar. Context from M15 and H1.
+ * Signals on closed M5 structure. M1 may confirm a retest after the M5 break.
  * Buy rules are the mirror of the sell rules in docs/COYN_STRUCTURE_SPEC.md.
  */
 import { pivots, wilderAtr, type Bar, type Side } from "./syntxStrategies";
+import {
+  brokenTrendline, findTrendline, lineAt, planTrendTargets, type SwingPoint, type Trendline,
+} from "./coynTrendline";
+
+export interface ChartMark {
+  kind: string;
+  i: number;
+  price: number;
+  label: string;
+}
+
+export interface ChartZone {
+  lo: number;
+  hi: number;
+  label: string;
+}
+
+export interface StructureOverlays {
+  swings: Array<{ i: number; price: number; kind: "high" | "low" }>;
+  trendline: Trendline | null;
+  zones: ChartZone[];
+  marks: ChartMark[];
+}
 
 export interface StructureSignal {
   side: Side;
@@ -11,48 +34,58 @@ export interface StructureSignal {
   entry: number;
   stop: number;
   target: number;
+  tp1: number;
+  tp2: number;
   score: number;
-  grade: "A+" | "A" | "B";
+  grade: "A+" | "A";
   trigger: string;
   reason: string;
   zoneLo: number;
   zoneHi: number;
   atr: number;
   strategy: "coyn_structure";
+  confirmations: string[];
+  missing: string[];
+  conflicts: string[];
+  entryType: "market";
+  stopReason: string;
+  targetReason: string;
+  overlays: StructureOverlays;
+}
+
+export interface StructureScan {
+  signal: StructureSignal | null;
+  rejectReason: string | null;
+  waiting: string | null;
+  overlays: StructureOverlays;
+  grade: "A+" | "A" | "B" | null;
 }
 
 export function gradeFromScore(score: number): "A+" | "A" | "B" | null {
-  if (score >= 4) return "A+";
-  if (score === 3) return "A";
+  if (score >= 5) return "A+";
+  if (score >= 3) return "A";
   if (score === 2) return "B";
   return null;
-}
-
-interface Swing {
-  i: number;
-  price: number;
-  kind: "high" | "low";
-  body: number;
 }
 
 const LEFT = 3;
 const RIGHT = 3;
 
-function swingsOf(bars: Bar[]): Swing[] {
+export function swingsOf(bars: Bar[]): SwingPoint[] {
   const h = bars.map((b) => b.high);
   const l = bars.map((b) => b.low);
   const { ph, pl } = pivots(h, l, LEFT, RIGHT);
-  const out: Swing[] = [];
+  const out: SwingPoint[] = [];
   for (let i = 0; i < bars.length; i++) {
     const p = i - RIGHT;
     const isHigh = Number.isFinite(ph[i]);
     const isLow = Number.isFinite(pl[i]);
-    if (isHigh && isLow) continue; // flat bar is not a swing
+    if (isHigh && isLow) continue;
     if (isHigh) out.push({ i: p, price: ph[i], kind: "high", body: Math.max(bars[p].open, bars[p].close) });
     if (isLow) out.push({ i: p, price: pl[i], kind: "low", body: Math.min(bars[p].open, bars[p].close) });
   }
   const sorted = out.sort((a, b) => a.i - b.i || (a.kind === "high" ? -1 : 1));
-  const collapsed: Swing[] = [];
+  const collapsed: SwingPoint[] = [];
   for (const s of sorted) {
     const prev = collapsed[collapsed.length - 1];
     if (prev && prev.kind === s.kind && s.i - prev.i <= RIGHT) {
@@ -83,7 +116,6 @@ export function h1Bias(h1: Bar[]): "bear" | "bull" | "neutral" {
     if (lh && ll) bear = true;
     if (hh && hl) bull = true;
   }
-  // CHoCH: close through the last higher low (bear) or last lower high (bull).
   if (lows.length >= 2 && lows[lows.length - 1].price > lows[lows.length - 2].price && close < lows[lows.length - 1].price) bear = true;
   if (highs.length >= 2 && highs[highs.length - 1].price < highs[highs.length - 2].price && close > highs[highs.length - 1].price) bull = true;
   if (bear && !bull) return "bear";
@@ -92,14 +124,11 @@ export function h1Bias(h1: Bar[]): "bear" | "bull" | "neutral" {
   return "neutral";
 }
 
-function lineAt(i1: number, p1: number, i2: number, p2: number, i: number): number {
-  if (i2 === i1) return p2;
-  return p1 + ((p2 - p1) * (i - i1)) / (i2 - i1);
-}
-
 /** Origin swing of the broken M5 trendline. Sell: the first low of the rising line. Buy: the first high of the falling line. */
 export function brokenTrendlineOrigin(bars: Bar[], side: Side, last: number): number | null {
-  const line = side === "sell" ? risingSellLine(bars, last) : fallingBuyLine(bars, last);
+  const atrs = atrAt(bars);
+  const atr = atrs[last] || 0;
+  const line = brokenTrendline(bars, swingsOf(bars), side, last, atr > 0 ? atr : 1);
   return line?.origin ?? null;
 }
 
@@ -150,46 +179,6 @@ function htfZoneRespected(bars: Bar[], side: Side): boolean {
   return false;
 }
 
-function risingSellLine(bars: Bar[], last: number): { origin: number; broken: boolean } | null {
-  const lows = swingsOf(bars).filter((s) => s.kind === "low" && s.i <= last - RIGHT);
-  for (let n = lows.length - 1; n >= 1; n--) {
-    const a = lows[n - 1];
-    const b = lows[n];
-    if (!(b.price > a.price) || b.i <= a.i) continue;
-    let respected = false;
-    let brokenAt = -1;
-    for (let i = b.i + 1; i <= last; i++) {
-      const line = lineAt(a.i, a.price, b.i, b.price, i);
-      if (bars[i].close > line) respected = true;
-      if (respected && bars[i].close < line) { brokenAt = i; break; }
-    }
-    if (brokenAt >= 0 && last - brokenAt <= 60) return { origin: a.price, broken: true };
-  }
-  return null;
-}
-
-function fallingBuyLine(bars: Bar[], last: number): { origin: number; broken: boolean } | null {
-  const highs = swingsOf(bars).filter((s) => s.kind === "high" && s.i <= last - RIGHT);
-  for (let n = highs.length - 1; n >= 1; n--) {
-    const a = highs[n - 1];
-    const b = highs[n];
-    if (!(b.price < a.price) || b.i <= a.i) continue;
-    let respected = false;
-    let brokenAt = -1;
-    for (let i = b.i + 1; i <= last; i++) {
-      const line = lineAt(a.i, a.price, b.i, b.price, i);
-      if (bars[i].close < line) respected = true;
-      if (respected && bars[i].close > line) { brokenAt = i; break; }
-    }
-    if (brokenAt >= 0 && last - brokenAt <= 60) return { origin: a.price, broken: true };
-  }
-  return null;
-}
-
-function trendlineBroken(bars: Bar[], side: Side, last: number): boolean {
-  return side === "sell" ? Boolean(risingSellLine(bars, last)?.broken) : Boolean(fallingBuyLine(bars, last)?.broken);
-}
-
 interface Zone { lo: number; hi: number; level: number; kind: "res" | "sup" }
 
 function snrZones(m5: Bar[], m15: Bar[], atr: number, last: number): Zone[] {
@@ -207,7 +196,6 @@ function snrZones(m5: Bar[], m15: Bar[], atr: number, last: number): Zone[] {
   };
   add(m5, m5);
   add(m15, m5);
-  // Flip: support closed below becomes resistance, and the reverse.
   for (const z of zones) {
     for (let i = from; i <= last; i++) {
       if (z.kind === "sup" && m5[i].close < z.lo) z.kind = "res";
@@ -286,7 +274,7 @@ function hsTriggers(bars: Bar[], atr: number, last: number): Trigger[] {
       const neck = lineAt(leftLow.i, leftLow.price, rightLow.i, rightLow.price, i);
       if (bars[i].close < neck) { broke = i; break; }
     }
-    if (broke < 0 || broke === last || last - broke > 60) continue; // retest only, within 60 bars of the break
+    if (broke < 0 || broke === last || last - broke > 60) continue;
     const half = 0.25 * atr;
     const neckNow = lineAt(leftLow.i, leftLow.price, rightLow.i, rightLow.price, last);
     out.push({ kind: "H&S", side: "sell", zoneLo: Math.min(rs.price, neckNow) - half, zoneHi: Math.max(rs.price, neckNow) + half, level: neckNow, extreme: rs.price });
@@ -314,7 +302,6 @@ function hsTriggers(bars: Bar[], atr: number, last: number): Trigger[] {
 }
 
 function lastOppositeCandle(bars: Bar[], brk: number, bullish: boolean): number {
-  // The order block is the last opposite candle before the break, not the break candle itself.
   for (let i = brk - 1; i >= Math.max(0, brk - 12); i--) {
     if (bullish ? bars[i].close > bars[i].open : bars[i].close < bars[i].open) return i;
   }
@@ -328,11 +315,6 @@ function firstCloseBeyond(bars: Bar[], from: number, last: number, level: number
   return -1;
 }
 
-/**
- * CHoCH is a change of character: a close through the swing that was protecting the trend.
- * Bearish: close below the latest higher low. Bullish: close above the latest lower high.
- * A liquidity sweep is a separate event and is not required for the CHoCH itself.
- */
 function chochTriggers(bars: Bar[], last: number): Trigger[] {
   const sw = swingsOf(bars).filter((s) => s.i <= last);
   const out: Trigger[] = [];
@@ -361,10 +343,6 @@ function chochTriggers(bars: Bar[], last: number): Trigger[] {
   return out;
 }
 
-/**
- * BOS is continuation: price closes beyond the swing in the direction of the current trend.
- * Bearish BOS breaks a lower low. Bullish BOS breaks a higher high.
- */
 function bosTriggers(bars: Bar[], last: number): Trigger[] {
   const sw = swingsOf(bars).filter((s) => s.i <= last);
   const out: Trigger[] = [];
@@ -401,69 +379,158 @@ function fmt(n: number): string {
   return n >= 1000 ? n.toFixed(0) : n.toFixed(2);
 }
 
-export function detectCoynStructure(m5: Bar[], m15: Bar[], h1: Bar[], spread: number, pairLabel: string, m30: Bar[] = []): StructureSignal | null {
-  if (m5.length < 80) return null;
+function emptyOverlays(): StructureOverlays {
+  return { swings: [], trendline: null, zones: [], marks: [] };
+}
+
+function buildOverlays(m5: Bar[], last: number, atr: number, side: Side | null, triggers: Trigger[], zones: Zone[]): StructureOverlays {
+  const sw = swingsOf(m5).filter((s) => s.i <= last);
+  const line = side ? findTrendline(m5, sw, side, last, atr) : (findTrendline(m5, sw, "sell", last, atr) || findTrendline(m5, sw, "buy", last, atr));
+  const marks: ChartMark[] = [];
+  for (const s of sw.slice(-12)) marks.push({ kind: s.kind === "high" ? "swing-high" : "swing-low", i: s.i, price: s.price, label: s.kind === "high" ? "SH" : "SL" });
+  if (line) {
+    for (const t of line.touches.filter((x) => x.meaningful).slice(-6)) {
+      marks.push({ kind: "touch", i: t.i, price: t.price, label: "Touch" });
+    }
+    if (line.brokenAt != null) {
+      marks.push({ kind: "breakout", i: line.brokenAt, price: m5[line.brokenAt].close, label: "Break" });
+    }
+  }
+  for (const t of triggers.slice(-6)) {
+    marks.push({ kind: t.kind, i: last, price: t.level, label: t.kind });
+  }
+  return {
+    swings: sw.slice(-16).map((s) => ({ i: s.i, price: s.price, kind: s.kind })),
+    trendline: line,
+    zones: zones.slice(-8).map((z) => ({ lo: z.lo, hi: z.hi, label: z.kind === "res" ? "Supply" : "Demand" })),
+    marks,
+  };
+}
+
+function independentScore(opts: {
+  side: Side;
+  bias: "bear" | "bull" | "neutral";
+  lineBroken: boolean;
+  structure: boolean;
+  sweep: boolean;
+  zone: boolean;
+  pattern: boolean;
+  htf: boolean;
+}): { score: number; bits: string[]; missing: string[]; conflicts: string[] } {
+  const bits: string[] = [];
+  const missing: string[] = [];
+  const conflicts: string[] = [];
+  let score = 0;
+  if ((opts.side === "sell" && opts.bias === "bear") || (opts.side === "buy" && opts.bias === "bull")) {
+    score += 1;
+    bits.push(opts.side === "sell" ? "H1 bearish" : "H1 bullish");
+  } else if ((opts.side === "sell" && opts.bias === "bull") || (opts.side === "buy" && opts.bias === "bear")) {
+    conflicts.push("H1 bias conflicts with the setup");
+  } else missing.push("H1 bias is neutral");
+  if (opts.lineBroken) {
+    score += 1;
+    bits.push("trendline broken on a candle close");
+  } else missing.push("no confirmed trendline break");
+  if (opts.structure) {
+    score += 1;
+    bits.push("CHoCH or BOS structure");
+  } else missing.push("no CHoCH or BOS");
+  if (opts.sweep) {
+    score += 1;
+    bits.push("liquidity sweep");
+  } else missing.push("no liquidity sweep");
+  if (opts.zone && (opts.structure || opts.sweep || opts.lineBroken)) {
+    score += 1;
+    bits.push(opts.side === "sell" ? "supply or SNR resistance" : "demand or SNR support");
+  } else if (opts.zone) {
+    missing.push("zone present without structure or liquidity");
+  } else missing.push("no relevant zone");
+  if (opts.pattern) {
+    score += 1;
+    bits.push("QML or head-and-shoulders");
+  }
+  if (opts.htf) {
+    score += 1;
+    bits.push(opts.side === "sell" ? "higher-timeframe supply respected after sweep" : "higher-timeframe demand respected after sweep");
+  }
+  return { score, bits, missing, conflicts };
+}
+
+export function scanCoynStructure(m5: Bar[], m15: Bar[], h1: Bar[], spread: number, pairLabel: string, m30: Bar[] = []): StructureScan {
+  if (m5.length < 80) return { signal: null, rejectReason: "Need more M5 history.", waiting: null, overlays: emptyOverlays(), grade: null };
   const last = m5.length - 1;
   const atrs = atrAt(m5);
   const atr = atrs[last];
-  if (!(atr > 0)) return null;
+  if (!(atr > 0)) return { signal: null, rejectReason: "ATR is unavailable.", waiting: null, overlays: emptyOverlays(), grade: null };
   const bias = h1Bias(h1.length >= 20 ? h1 : m5);
   const bar = m5[last];
   const zones = snrZones(m5, m15, atr, last);
   const triggers = [...qmlTriggers(m5, atr, last), ...hsTriggers(m5, atr, last), ...chochTriggers(m5, last), ...bosTriggers(m5, last)];
+  const overlays = buildOverlays(m5, last, atr, null, triggers, zones);
 
   const scored: StructureSignal[] = [];
+  let rejectReason: string | null = null;
+  let waiting: string | null = null;
+  let bestGrade: "A+" | "A" | "B" | null = null;
+
   for (const side of ["sell", "buy"] as Side[]) {
-    if (side === "sell" && bias === "bull") continue;
-    if (side === "buy" && bias === "bear") continue;
+    if (side === "sell" && bias === "bull") {
+      rejectReason = `${pairLabel}: H1 is bullish, so a sell is blocked.`;
+      continue;
+    }
+    if (side === "buy" && bias === "bear") {
+      rejectReason = `${pairLabel}: H1 is bearish, so a buy is blocked.`;
+      continue;
+    }
     const mine = triggers.filter((t) => t.side === side && inZone(bar, t));
-    if (!mine.length) continue;
+    const line = brokenTrendline(m5, swingsOf(m5), side, last, atr);
+    if (!mine.length) {
+      if (line) waiting = `${pairLabel}: trendline broken. Waiting for a retest rejection.`;
+      continue;
+    }
     const bearishClose = bar.close < bar.open;
     const bullishClose = bar.close > bar.open;
-    if (side === "sell" && !bearishClose) continue;
-    if (side === "buy" && !bullishClose) continue;
+    if (side === "sell" && !bearishClose) {
+      waiting = `${pairLabel}: price is in the sell zone. Waiting for a bearish close.`;
+      continue;
+    }
+    if (side === "buy" && !bullishClose) {
+      waiting = `${pairLabel}: price is in the buy zone. Waiting for a bullish close.`;
+      continue;
+    }
 
     const kinds = [...new Set(mine.map((t) => t.kind))];
-    let score = 0;
-    const bits: string[] = [];
-    if ((side === "sell" && bias === "bear") || (side === "buy" && bias === "bull")) {
-      score += 1;
-      bits.push(side === "sell" ? "H1 bearish" : "H1 bullish");
-    }
-    if (trendlineBroken(m5, side, last)) {
-      score += 1;
-      bits.push("trendline broken");
-    }
+    const structure = kinds.includes("CHoCH") || kinds.includes("BOS");
+    const pattern = kinds.includes("QML") || kinds.includes("H&S") || kinds.includes("inverse H&S");
     const zLo = Math.min(...mine.map((t) => t.zoneLo));
     const zHi = Math.max(...mine.map((t) => t.zoneHi));
-    if (overlaps(zLo, zHi, zones, side === "sell" ? "res" : "sup")) {
-      score += 1;
-      bits.push(side === "sell" ? "SNR resistance" : "SNR support");
+    const zoneHit = overlaps(zLo, zHi, zones, side === "sell" ? "res" : "sup") || structure;
+    const sweep = side === "sell" ? sweptHigh(m5, last) : sweptLow(m5, last);
+    const htf = htfZoneRespected(m15, side) || htfZoneRespected(m30, side);
+    const graded = independentScore({
+      side, bias, lineBroken: Boolean(line), structure, sweep, zone: zoneHit, pattern, htf,
+    });
+    if (graded.conflicts.length) {
+      rejectReason = `${pairLabel}: ${graded.conflicts.join("; ")}.`;
+      continue;
     }
-    if (kinds.length >= 2) {
-      score += 1;
-      bits.push("second trigger");
+    const grade = gradeFromScore(graded.score);
+    if (grade === "B") {
+      bestGrade = "B";
+      rejectReason = `${pairLabel}: grade B skipped. ${graded.bits.join(", ") || "too few confirmations"}. Missing: ${graded.missing.join(", ")}.`;
+      continue;
     }
-    if (side === "sell" ? sweptHigh(m5, last) : sweptLow(m5, last)) {
-      score += 1;
-      bits.push("liquidity sweep");
+    if (!grade || (grade !== "A+" && grade !== "A")) {
+      rejectReason = `${pairLabel}: not enough independent confluence. ${graded.missing.join(", ")}.`;
+      continue;
     }
-    if (htfZoneRespected(m15, side)) {
-      score += 1;
-      bits.push(side === "sell" ? "M15 supply respected after sweep" : "M15 demand respected after sweep");
-    }
-    if (htfZoneRespected(m30, side)) {
-      score += 1;
-      bits.push(side === "sell" ? "M30 supply respected after sweep" : "M30 demand respected after sweep");
-    }
-    const grade = gradeFromScore(score);
-    if (!grade) continue;
+    bestGrade = grade;
 
     const gaps = fairValueGaps(m5, side, last);
     const mix = mine.filter((t) => (t.kind === "CHoCH" || t.kind === "BOS") && overlapsGap(t.zoneLo, t.zoneHi, gaps));
     const entryPool = mix.length ? mix : mine;
     const primary = entryPool[0];
-    if (mix.length) bits.push("order block overlaps fair value gap");
+    if (mix.length) graded.bits.push("order block overlaps fair value gap");
 
     const entry = bar.close;
     const above = entryPool.filter((t) => side === "sell" ? t.zoneHi > entry : t.zoneLo < entry);
@@ -474,30 +541,66 @@ export function detectCoynStructure(m5: Bar[], m15: Bar[], h1: Bar[], spread: nu
     const stop = side === "sell" ? nearest.zoneHi + 0.15 * atr : nearest.zoneLo - 0.15 * atr;
     const risk = Math.abs(entry - stop);
     const minRisk = Math.max(2.5 * spread, 0.6 * atr);
-    if (!(risk > 0) || risk < minRisk || risk > 4.5 * atr) continue;
+    if (!(risk > 0) || risk < minRisk || risk > 4.5 * atr) {
+      rejectReason = `${pairLabel}: stop distance is outside the allowed range.`;
+      continue;
+    }
     if (side === "sell" && !(stop > entry)) continue;
     if (side === "buy" && !(stop < entry)) continue;
-
-    const origin = brokenTrendlineOrigin(m5, side, last);
-    if (origin == null) continue;
-    if (side === "sell" && !(origin < entry)) continue;
-    if (side === "buy" && !(origin > entry)) continue;
-    const reward = Math.abs(entry - origin);
-    if (reward < 1.5 * risk) continue;
-    const target = origin;
+    if (!line) {
+      rejectReason = `${pairLabel}: no confirmed trendline break with two meaningful touches.`;
+      continue;
+    }
+    const targets = planTrendTargets({ side, entry, risk, line, swings: swingsOf(m5), atr, spread });
+    if (!targets) {
+      rejectReason = `${pairLabel}: TP1/TP2 could not be placed from the trendline or a nearby liquidity swing.`;
+      continue;
+    }
 
     const levelWord = side === "sell" ? "resistance" : "support";
-    const reason = `${side.toUpperCase()} ${pairLabel} · ${grade}: ${primary.kind} retest at ${fmt(primary.level)} ${levelWord}. ${bits.join(", ")}. Score ${score}. SL ${fmt(stop)} beyond the nearest retested zone. TP ${fmt(target)} at the trendline origin.`;
-    scored.push({ side, idx: last, entry, stop, target, score, grade, trigger: primary.kind, reason, zoneLo: nearest.zoneLo, zoneHi: nearest.zoneHi, atr, strategy: "coyn_structure" });
+    const reason = `${side.toUpperCase()} ${pairLabel} · ${grade}: ${primary.kind} retest at ${fmt(primary.level)} ${levelWord}. ${graded.bits.join(", ")}. Score ${graded.score}. SL ${fmt(stop)} beyond the nearest retested zone. ${targets.note}`;
+    scored.push({
+      side, idx: last, entry, stop, target: targets.tp2, tp1: targets.tp1, tp2: targets.tp2,
+      score: graded.score, grade, trigger: primary.kind, reason, zoneLo: nearest.zoneLo, zoneHi: nearest.zoneHi, atr,
+      strategy: "coyn_structure", confirmations: graded.bits, missing: graded.missing, conflicts: graded.conflicts,
+      entryType: "market", stopReason: `SL beyond the nearest retested zone plus 0.15 ATR.`,
+      targetReason: targets.note, overlays: buildOverlays(m5, last, atr, side, triggers, zones),
+    });
   }
-  if (!scored.length) return null;
+  if (!scored.length) return { signal: null, rejectReason, waiting, overlays, grade: bestGrade };
   scored.sort((a, b) => b.score - a.score);
-  return scored[0];
+  return { signal: scored[0], rejectReason: null, waiting: null, overlays: scored[0].overlays, grade: scored[0].grade };
+}
+
+export function detectCoynStructure(m5: Bar[], m15: Bar[], h1: Bar[], spread: number, pairLabel: string, m30: Bar[] = []): StructureSignal | null {
+  return scanCoynStructure(m5, m15, h1, spread, pairLabel, m30).signal;
+}
+
+/** Structure is ready, but the last M5 bar has not printed the rejection close yet. */
+export function pendingRetestSetup(m5: Bar[], m15: Bar[], h1: Bar[], spread: number, pairLabel: string, m30: Bar[] = []): StructureSignal | null {
+  if (m5.length < 82) return null;
+  const last = m5[m5.length - 1];
+  const probeClose = last.close >= last.open ? last.open - Math.max(spread, 0.01) : last.open + Math.max(spread, 0.01);
+  const probe: Bar = { ...last, close: probeClose, high: Math.max(last.high, last.open, probeClose), low: Math.min(last.low, last.open, probeClose) };
+  const copy = m5.slice();
+  copy[copy.length - 1] = probe;
+  const found = detectCoynStructure(copy, m15, h1, spread, pairLabel, m30);
+  if (!found) return null;
+  return { ...found, entry: last.close, reason: `${found.reason} Waiting for the rejection close.` };
+}
+
+/** Closed M1 rejection inside the same zone after the M5 structure is already valid. */
+export function m1RetestConfirm(bar: Bar, side: Side, zoneLo: number, zoneHi: number): boolean {
+  const touched = bar.high >= zoneLo && bar.low <= zoneHi;
+  if (!touched) return false;
+  return side === "sell" ? bar.close < bar.open : bar.close > bar.open;
 }
 
 /** One re-entry: price is back in the same zone and the closed bar rejects it. */
 export function reentryRejection(bar: Bar, side: Side, zoneLo: number, zoneHi: number): boolean {
-  const touched = bar.high >= zoneLo && bar.low <= zoneHi;
-  if (!touched) return false;
-  return side === "sell" ? bar.close < bar.open : bar.close > bar.open;
+  return m1RetestConfirm(bar, side, zoneLo, zoneHi);
+}
+
+export function structureOverlaysForChart(m5: Bar[], m15: Bar[], h1: Bar[], spread: number): StructureOverlays {
+  return scanCoynStructure(m5, m15, h1, spread, "chart").overlays;
 }

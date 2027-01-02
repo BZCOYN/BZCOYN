@@ -14,6 +14,8 @@ import {
 import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession, breakEvenAll, emergencyShutdown, positionStrategy, positionGrade, updateDeskLimits, closeAllDeskPositions, allowDeskSignal, denyDeskSignal } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
 import { deskAnalysisCached, emptyDeskAnalysis } from "../bzcoyn/deskAnalysis";
+import { deskChartPayload } from "../bzcoyn/coynChart";
+import { decisionForPosition, publicDecision } from "../bzcoyn/coynDecision";
 import type { TickwireBase } from "../bzcoyn/tickwire";
 
 const route = new Hono();
@@ -66,6 +68,7 @@ type PositionRow = {
   id: string; symbol: string; base: string; side: "buy" | "sell"; volume: number;
   openPrice: number; currentPrice: number | null; profit: number; netProfit: number;
   stopLoss: number | null; takeProfit: number | null; openedAt: string; comment?: string | null;
+  decision?: Record<string, unknown> | null;
 };
 type MarketRow = {
   base: "XAUUSD" | "BTCUSD"; symbol: string | null;
@@ -152,6 +155,7 @@ async function buildSnapshot() {
       strategy: positionStrategy(String(p.id)),
       grade: positionGrade(String(p.id), p.comment),
       comment: p.comment || null,
+      decision: publicDecision(decisionForPosition(String(p.id))),
     };
   });
 
@@ -236,6 +240,13 @@ async function buildSnapshot() {
   };
 }
 
+route.get("/chart", async (c) => {
+  const pair = String(c.req.query("pair") || "FXVOL20");
+  const tf = String(c.req.query("tf") || "5m");
+  const payload = await deskChartPayload(pair, tf);
+  return c.json(payload);
+});
+
 route.get("/state", async (c) => {
   try {
     const useFs = fiveSocketConfigured();
@@ -294,14 +305,14 @@ route.post("/bot/target", async (c) => {
 });
 
 route.post("/bot/limits", async (c) => {
-  const b = await c.req.json().catch(() => ({})) as { dailyLossAmount?: unknown; profitTarget?: unknown; equity?: unknown };
+  const b = await c.req.json().catch(() => ({})) as { dailyLossAmount?: unknown; profitTarget?: unknown; equity?: unknown; maxSymbols?: unknown };
   const dailyLossAmount = Number(b.dailyLossAmount);
   const profitTarget = Number(b.profitTarget);
   const equity = Number(b.equity);
   if (!Number.isFinite(dailyLossAmount) || dailyLossAmount < 0 || !Number.isFinite(profitTarget) || profitTarget < 0) {
     return c.json({ error: "Daily loss and profit target must be zero or more." }, 400);
   }
-  const out = await updateDeskLimits(dailyLossAmount, profitTarget, Number.isFinite(equity) ? equity : 0);
+  const out = await updateDeskLimits(dailyLossAmount, profitTarget, Number.isFinite(equity) ? equity : 0, b.maxSymbols);
   invalidateCache("desk:");
   return c.json(out);
 });

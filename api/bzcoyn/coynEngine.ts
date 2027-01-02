@@ -5,16 +5,18 @@
 import {
   tw, tickwireConfig, resolveBrokerSymbol, baseOfBrokerSymbol, type TwCandle, type TwPosition, type TwSpec, type TwPrice,
 } from "./tickwire";
-import { verifyDemoAccountCached, verifyTradingAccount, getSpecCached, modifyTickwirePosition, closeTickwirePosition } from "./tickwireTrading";
+import { verifyDemoAccountCached, verifyTradingAccount, getSpecCached, modifyTickwirePosition, closeTickwirePosition, partialCloseTickwirePosition } from "./tickwireTrading";
 import { cachedLoad, invalidateCache } from "./cache";
 import {
   prepContext, pickStructuredSignal, liveHitsOnLastBar, reanchorStops, resampleBars, rewardRisk, STRATEGY_LABELS, STRATEGY_IDS, type Bar, type StrategyId, type SSignal,
 } from "./syntxStrategies";
 import { pickBestSetup, type RankedSetup } from "./setupPick";
 import { gradeFromComment } from "./setupGrade";
-import { dailyLossAmountAllows, exposureAllows, profitTargetReached, tradingAllowed, type AccountRiskSettings } from "./accountRisk";
+import { correlatedAllows, dailyLossAmountAllows, exposureAllows, profitTargetReached, symbolsAllow, tradingAllowed, type AccountRiskSettings } from "./accountRisk";
 import { h1Structure, structureAllows } from "./marketStructure";
-import { detectCoynStructure, reentryRejection } from "./coynStructure";
+import { m1RetestConfirm, pendingRetestSetup, reentryRejection, scanCoynStructure, type StructureSignal } from "./coynStructure";
+import { markTp1, rememberDecision, resetDecisions } from "./coynDecision";
+import { partialCloseVolume } from "./coynTrendline";
 import { coynStrategyMode } from "./strategyMode";
 import { getPositionsCached } from "./tickwireTrading";
 import { PAIR_LABELS } from "./coynTrade";
@@ -46,6 +48,7 @@ export interface CoynTickInput {
   equity: number;
   margin: number;
   dailyLossAmount: number;
+  maxSymbols: number;
   lossBaselineEquity: number;
   profitTarget: number;
   profitBaseline: number;
@@ -78,7 +81,12 @@ let liveSetup: {
   zoneLo: number;
   zoneHi: number;
   reentries: number;
+  tp1: number;
+  tp2: number;
 } | null = null;
+const waitingByPair = new Map<string, StructureSignal & { symbol: string; base: string }>();
+const lastM1ByPair = new Map<string, number>();
+const tp1Done = new Set<string>();
 
 export interface PendingSignal {
   base: string;
@@ -138,6 +146,10 @@ export function resetCoynRuntime() {
   missingLogged.clear();
   liveSetup = null;
   pendingByPair.clear();
+  waitingByPair.clear();
+  lastM1ByPair.clear();
+  tp1Done.clear();
+  resetDecisions();
 }
 
 function toBar(c: TwCandle): Bar {
@@ -148,9 +160,9 @@ function closedOnly(bars: Bar[], spanMs: number, now = Date.now()): Bar[] {
   return bars.filter((b) => Number.isFinite(b.timeMs) && b.timeMs + spanMs <= now - 250).sort((a, b) => a.timeMs - b.timeMs);
 }
 
-async function loadClosed(symbol: string, tf: "5m" | "15m" | "1h", limit: number, fresh = false): Promise<Bar[]> {
+async function loadClosed(symbol: string, tf: "1m" | "5m" | "15m" | "1h", limit: number, fresh = false): Promise<Bar[]> {
   const id = tickwireConfig().accountId;
-  const span = tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : 3_600_000;
+  const span = tf === "1m" ? 60_000 : tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : 3_600_000;
   const key = `tw:candles:${id}:${symbol}:${tf}:${limit}`;
   if (fresh) invalidateCache(key);
   const rows = await cachedLoad(
@@ -304,6 +316,125 @@ export async function closeCoynPositions(): Promise<number> {
   return n;
 }
 
+async function manageTp1(positions: TwPosition[], onLog: (e: CoynLog) => void) {
+  for (const p of positions) {
+    if (!isCoynPosition(p) && !strategyByPos.has(String(p.id))) continue;
+    if (tp1Done.has(String(p.id))) continue;
+    const setup = liveSetup;
+    const tp1 = setup && (baseOfBrokerSymbol(p.symbol) || p.symbol) === setup.base ? setup.tp1 : null;
+    if (tp1 == null || !(tp1 > 0)) continue;
+    const side: "buy" | "sell" = String(p.type).toUpperCase().includes("SELL") ? "sell" : "buy";
+    let price = p.currentPrice ?? null;
+    try {
+      const q = await tw.price(tickwireConfig().accountId, p.symbol, 4_000);
+      price = side === "buy" ? q.bid : q.ask;
+    } catch { /* use position price */ }
+    if (price == null) continue;
+    const hit = side === "buy" ? price >= tp1 : price <= tp1;
+    if (!hit) continue;
+    let spec: TwSpec | null = null;
+    try { spec = await getSpecCached(p.symbol); } catch { spec = null; }
+    const base = baseOfBrokerSymbol(p.symbol) || p.symbol;
+    const sp = specOrKnown(base, spec);
+    const vol = partialCloseVolume(Number(p.volume) || 0, sp.minVolume, sp.volumeStep);
+    if (vol == null) {
+      tp1Done.add(String(p.id));
+      markTp1(String(p.id), false);
+      onLog({ kind: "trade", symbol: p.symbol, text: `TP1 ${tp1} reached on ${p.symbol} #${p.id}. Lot ${p.volume} is at the broker minimum, so the full position stays open toward TP2.` });
+      continue;
+    }
+    const r = await partialCloseTickwirePosition(String(p.id), vol, `coyn-tp1-${p.id}-${Math.floor(tp1 * 100)}`);
+    if (r.ok) {
+      tp1Done.add(String(p.id));
+      markTp1(String(p.id), true);
+      onLog({ kind: "trade", symbol: p.symbol, text: `TP1 ${tp1} hit on ${p.symbol} #${p.id}. Closed ${vol} lot. Remainder stays open toward TP2.` });
+    } else {
+      onLog({ kind: "error", symbol: p.symbol, text: `TP1 partial close failed on ${p.symbol} #${p.id}: ${(r.message || "rejected").slice(0, 120)}` });
+    }
+  }
+}
+
+type EngineCandidate = {
+  base: string;
+  symbol: string;
+  sig: SSignal;
+  fill: number;
+  stop: number;
+  target: number;
+  tp1?: number;
+  tp2?: number;
+  lot: number;
+  lastTime: number;
+  structureNote: string;
+  label: string;
+  zoneLo?: number;
+  zoneHi?: number;
+  confirmations?: string[];
+  missing?: string[];
+  trigger?: string;
+  stopReason?: string;
+  targetReason?: string;
+  side: "buy" | "sell";
+  strategy: string;
+  msnr: boolean;
+  agreeCount: number;
+  rr: number;
+  structureOk: boolean;
+};
+
+async function confirmWaitingOnM1(
+  base: string,
+  symbol: string,
+  held: StructureSignal & { symbol: string; base: string },
+  price: TwPrice,
+  spec: TwSpec | null,
+  input: CoynTickInput,
+): Promise<EngineCandidate | null> {
+  let m1: Bar[] = [];
+  try { m1 = await loadClosed(symbol, "1m", 80); } catch { m1 = []; }
+  if (m1.length < 2) {
+    input.onStatus(base, "Waiting · M1 candles delayed. M5 structure is held.");
+    return null;
+  }
+  const bar = m1[m1.length - 1];
+  if (lastM1ByPair.get(base) === bar.timeMs) {
+    input.onStatus(base, `Waiting · ${held.grade} ${held.side} zone held. Watching the next M1 close.`);
+    return null;
+  }
+  lastM1ByPair.set(base, bar.timeMs);
+  lastScanAt = new Date().toISOString();
+  if (!m1RetestConfirm(bar, held.side, held.zoneLo, held.zoneHi)) {
+    input.onStatus(base, `Waiting · ${held.side.toUpperCase()} zone ${held.zoneLo.toFixed(2)}-${held.zoneHi.toFixed(2)}. M1 has not rejected yet.`);
+    return null;
+  }
+  const fill = held.side === "buy" ? price.ask : price.bid;
+  const spread = Math.max(0, price.ask - price.bid);
+  const spS = specOrKnown(base, spec);
+  const minDistS = brokerMinStopDistance(spS.point, spS.tickSize, spS.stopsLevel, spread);
+  let stopS = widenStopToBrokerMin(held.side, fill, held.stop, minDistS);
+  stopS = roundPx(stopS, spS.digits);
+  const targetS = roundPx(held.tp2, spS.digits);
+  const requestedS = input.autoLot
+    ? nextAutoLot({ baseLot: input.lotSize, balance: input.balance, baselineBalance: input.baselineBalance, lastAutoLot: input.lastAutoLot, minVolume: spS.minVolume, step: spS.volumeStep })
+    : input.lotSize;
+  if (requestedS + 1e-12 < spS.minVolume || normalizeLot(requestedS, spS.minVolume, spS.volumeStep) > requestedS + 1e-9) {
+    logOnce(input.onLog, `Skip ${base}: lot ${requestedS} would be changed by the broker minimum. Lot was not raised.`, base);
+    return null;
+  }
+  const lotS = normalizeLot(requestedS, spS.minVolume, spS.volumeStep);
+  waitingByPair.delete(base);
+  input.onStatus(base, `CP Structure · ${held.side} · ${held.grade} · M1 rejection`);
+  input.onLog({ kind: "info", symbol: base, text: `${held.reason} M1 closed back through the zone, so the robot is not waiting for the next M5 close.` });
+  return {
+    base, symbol, sig: { side: held.side, idx: held.idx, entry: held.entry, stop: stopS, target: targetS, reason: held.reason, strategy: "coyn_structure" },
+    fill, stop: stopS, target: targetS, tp1: roundPx(held.tp1, spS.digits), tp2: targetS, lot: lotS, lastTime: bar.timeMs,
+    structureNote: `${held.reason} Entry confirmed on the closed M1 rejection.`, label: `CP Structure ${held.grade}`,
+    side: held.side, strategy: "coyn_structure", msnr: false, agreeCount: held.score, rr: held.score, structureOk: true,
+    zoneLo: held.zoneLo, zoneHi: held.zoneHi, confirmations: held.confirmations, missing: held.missing, trigger: held.trigger,
+    stopReason: held.stopReason, targetReason: held.targetReason,
+  };
+}
+
 async function tryReentry(
   setup: NonNullable<typeof liveSetup>,
   positions: TwPosition[],
@@ -393,6 +524,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
 
   await syncManualStops(positions, input.onLog);
   await maybeAutoBreakEven(positions, input.onLog);
+  await manageTp1(positions, input.onLog);
 
   const day = dailyLossAmountAllows({ baselineEquity: input.lossBaselineEquity || input.dayStartEquity, equity: input.equity, amount: input.dailyLossAmount });
   if (!day.ok) {
@@ -428,12 +560,19 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     fill: number;
     stop: number;
     target: number;
+    tp1?: number;
+    tp2?: number;
     lot: number;
     lastTime: number;
     structureNote: string;
     label: string;
     zoneLo?: number;
     zoneHi?: number;
+    confirmations?: string[];
+    missing?: string[];
+    trigger?: string;
+    stopReason?: string;
+    targetReason?: string;
   };
   const candidates: Candidate[] = [];
   let scannedFresh = false;
@@ -485,26 +624,43 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
 
     const last = m5[m5.length - 1];
     const prevSeen = lastBarByPair.get(base);
+    const spread = Math.max(0, price.ask - price.bid);
     if (prevSeen === last.timeMs) {
       const pending = pendingByPair.get(base);
       const kept = lastScanStatusByPair.get(base);
-      input.onStatus(base, pending ? `Allow or Deny · ${pending.grade} ${pending.side.toUpperCase()}` : openBases.includes(base) ? "In trade" : (kept || "Scanning · waiting for next M5 close"));
+      if (coynStrategyMode() === "structure" && waitingByPair.has(base) && !openBases.includes(base)) {
+        const confirmed = await confirmWaitingOnM1(base, symbol, waitingByPair.get(base)!, price, spec, input);
+        if (confirmed) candidates.push(confirmed);
+        continue;
+      }
+      input.onStatus(base, pending ? `Allow or Deny · ${pending.grade} ${pending.side.toUpperCase()}` : openBases.includes(base) ? "In trade" : (kept || "Scanning · M5 structure held. Watching M1 for a retest close."));
       continue;
     }
     scannedFresh = true;
     lastScanAt = new Date().toISOString();
 
-    const spread = Math.max(0, price.ask - price.bid);
     lastBarByPair.set(base, last.timeMs);
     if (coynStrategyMode() === "structure") {
-      const found = detectCoynStructure(m5, m15, h1, spread, PAIR_LABELS[base] || base, m30);
+      const scan = scanCoynStructure(m5, m15, h1, spread, PAIR_LABELS[base] || base, m30);
+      const found = scan.signal;
       if (!found) {
         pendingByPair.delete(base);
-        const miss = openBases.includes(base) ? "In trade" : "Scanning · no CP Structure setup";
+        if (scan.waiting) {
+          const held = pendingRetestSetup(m5, m15, h1, spread, PAIR_LABELS[base] || base, m30);
+          if (held) waitingByPair.set(base, { ...held, symbol, base });
+          const waitText = scan.waiting;
+          lastScanStatusByPair.set(base, waitText);
+          input.onStatus(base, waitText);
+          continue;
+        }
+        waitingByPair.delete(base);
+        const miss = openBases.includes(base) ? "In trade" : (scan.rejectReason || "Scanning · no CP Structure setup");
         lastScanStatusByPair.set(base, miss);
         input.onStatus(base, miss);
+        if (scan.rejectReason) logOnce(input.onLog, scan.rejectReason, base);
         continue;
       }
+      waitingByPair.delete(base);
       const gapKeyS = `${base}:coyn_structure`;
       const lastSigS = lastSignalBarByStrat.get(gapKeyS);
       if (lastSigS != null && found.idx - lastSigS < 6) {
@@ -516,7 +672,8 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       const minDistS = brokerMinStopDistance(spS.point, spS.tickSize, spS.stopsLevel, spread);
       let stopS = widenStopToBrokerMin(found.side, fillS, found.stop, minDistS);
       stopS = roundPx(stopS, spS.digits);
-      const targetS = roundPx(found.target, spS.digits);
+      const targetS = roundPx(found.tp2, spS.digits);
+      const tp1S = roundPx(found.tp1, spS.digits);
       const requestedS = input.autoLot
         ? nextAutoLot({ baseLot: input.lotSize, balance: input.balance, baselineBalance: input.baselineBalance, lastAutoLot: input.lastAutoLot, minVolume: spS.minVolume, step: spS.volumeStep })
         : input.lotSize;
@@ -531,9 +688,10 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
       input.onStatus(base, hit);
       candidates.push({
         base, symbol, sig: { side: found.side, idx: found.idx, entry: found.entry, stop: stopS, target: targetS, reason: found.reason, strategy: "coyn_structure" },
-        fill: fillS, stop: stopS, target: targetS, lot: lotS, lastTime: last.timeMs, structureNote: found.reason, label: `CP Structure ${found.grade}`,
+        fill: fillS, stop: stopS, target: targetS, tp1: tp1S, tp2: targetS, lot: lotS, lastTime: last.timeMs, structureNote: found.reason, label: `CP Structure ${found.grade}`,
         side: found.side, strategy: "coyn_structure", msnr: false, agreeCount: found.score, rr: found.score, structureOk: true,
-        zoneLo: found.zoneLo, zoneHi: found.zoneHi,
+        zoneLo: found.zoneLo, zoneHi: found.zoneHi, confirmations: found.confirmations, missing: found.missing, trigger: found.trigger,
+        stopReason: found.stopReason, targetReason: found.targetReason,
       });
       continue;
     }
@@ -636,7 +794,7 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   }
 
   if (!best) {
-    input.onPhase?.(scannedFresh ? (structureMode ? "Scanning · no CP Structure setup on this M5 close." : "Scanning · no high-probability setup on this M5 close.") : (lastScanAt ? "Scanning · no valid setup on the last M5 close. Waiting for the next close." : "Scanning · waiting for the next M5 close."));
+    input.onPhase?.(scannedFresh ? (structureMode ? "Scanning · H1 context, M5 structure, M1 confirmation. No A or A+ setup yet." : "Scanning · no high-probability setup on this M5 close.") : (lastScanAt ? "Scanning · holding the last structure read and watching M1 closes." : "Scanning · waiting for the first structure read."));
     if (scannedFresh) logOnce(input.onLog, structureMode ? "Scanning FX Vol 20, FX Vol 60, FlipX 4, FlipX 5 for CP Structure." : "Scanning FX Vol 20, FX Vol 60, FlipX 4, FlipX 5. No high-probability setup yet.");
     return;
   }
@@ -653,6 +811,29 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
   });
   if (!room.ok) {
     logOnce(input.onLog, room.reason, best.base);
+    return;
+  }
+  const symbolsRoom = symbolsAllow({
+    openBases,
+    pendingBases: [...pendingByPair.keys()],
+    nextBase: best.base,
+    maxSymbols: input.maxSymbols || 4,
+  });
+  if (!symbolsRoom.ok) {
+    logOnce(input.onLog, symbolsRoom.reason, best.base);
+    return;
+  }
+  const corr = correlatedAllows({
+    nextBase: best.base,
+    nextSide: best.sig.side,
+    open: positions.map((p) => ({
+      base: baseOfBrokerSymbol(p.symbol) || p.symbol,
+      side: String(p.type).toUpperCase().includes("SELL") ? "sell" as const : "buy" as const,
+    })),
+    grade: best.label.includes("A+") ? "A+" : "A",
+  });
+  if (!corr.ok) {
+    logOnce(input.onLog, corr.reason, best.base);
     return;
   }
 
@@ -680,21 +861,31 @@ export async function runCoynTick(input: CoynTickInput): Promise<void> {
     const sent = await sendMarket(body, key);
     if (sent.ok) {
       lastSignalBarByStrat.set(`${best.base}:${best.sig.strategy}`, best.sig.idx);
+      const grade = best.label.includes("A+") ? "A+" : "A";
       if (sent.positionId) {
         initialRiskByPos.set(String(sent.positionId), Math.abs(best.fill - best.stop));
         strategyByPos.set(String(sent.positionId), best.label);
+        gradeByPos.set(String(sent.positionId), grade);
+        rememberDecision({
+          id: String(sent.positionId), base: best.base, symbol: best.symbol, side: best.sig.side, grade,
+          trigger: best.trigger || best.sig.strategy, confirmations: best.confirmations || [], missing: best.missing || [], conflicts: [],
+          entryType: "market", entryReason: "Market order after a closed rejection in the entry zone.",
+          stop: best.stop, tp1: best.tp1 ?? best.target, tp2: best.tp2 ?? best.target, lot: chunk, barTimeMs: best.lastTime,
+          stopReason: best.stopReason || "SL beyond the nearest retested zone.", targetReason: best.targetReason || `TP2 ${best.target}.`,
+          openedAt: new Date().toISOString(), tp1Hit: false, tp1PartialDone: false, closeReason: null, text: best.structureNote,
+        });
       }
       input.onLog({
         kind: "trade",
         symbol: best.base,
-        text: `Filled ${best.sig.side.toUpperCase()} ${chunk} ${best.symbol} @ ${sent.price ?? best.fill} SL ${best.stop} TP ${best.target} · ${best.label}`,
+        text: `Filled ${best.sig.side.toUpperCase()} ${chunk} ${best.symbol} @ ${sent.price ?? best.fill} SL ${best.stop} TP1 ${best.tp1 ?? "—"} TP2 ${best.target} · ${best.label}`,
       });
       input.onStatus(best.base, `In trade · ${best.label} ${best.sig.side}`);
       input.onPhase?.(`In trade on ${best.base}. Other pairs keep scanning.`);
       if (structureMode) {
         liveSetup = {
           base: best.base, symbol: best.symbol, side: best.sig.side, lot: best.lot,
-          stop: best.stop, target: best.target,
+          stop: best.stop, target: best.target, tp1: best.tp1 ?? best.target, tp2: best.tp2 ?? best.target,
           zoneLo: best.zoneLo ?? Math.min(best.fill, best.stop), zoneHi: best.zoneHi ?? Math.max(best.fill, best.stop),
           reentries: 0,
         };

@@ -497,6 +497,13 @@ export async function closeTickwirePosition(positionId: string, key: string): Pr
   if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
   return twTradeLimited({ actionType: "POSITION_CLOSE_ID", positionId: String(positionId) }, key, "BZCOYN close", { priority: "urgent", timeoutMs: 8_000 });
 }
+/** Partial close. Volume must stay on the broker step and leave at least the minimum lot. */
+export async function partialCloseTickwirePosition(positionId: string, volume: number, key: string): Promise<TwOrderOutcome> {
+  const v = await verifyDemoAccountCached(4_000);
+  if (!v.ok) return { ok: false, state: "not_sent", code: "DEMO_VERIFICATION_FAILED", message: v.reasons.join(" "), reasons: v.reasons };
+  if (!(volume > 0)) return { ok: false, state: "not_sent", code: "VOLUME_REQUIRED", message: "Partial close volume is required." };
+  return twTradeLimited({ actionType: "POSITION_PARTIAL", positionId: String(positionId), volume }, key, "BZCOYN TP1 partial close", { priority: "urgent", timeoutMs: 8_000 });
+}
 /** SL can be moved but never removed. */
 export function modifyTickwirePosition(positionId: string, stopLoss: number, takeProfit: number | null, key: string) {
   if (!Number.isFinite(stopLoss) || stopLoss <= 0) return Promise.resolve<TwOrderOutcome>({ ok: false, state: "not_sent", code: "SL_REQUIRED", message: "A stop loss is mandatory." });

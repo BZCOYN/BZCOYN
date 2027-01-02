@@ -46,6 +46,47 @@ export function tradingAllowed(opts: {
   return { ok: false, reason: "Account type is unknown. Robot will not send orders." };
 }
 
+export const CORRELATED_PAIRS: Record<string, string> = {
+  FXVOL20: "FXVOL60",
+  FXVOL60: "FXVOL20",
+  FLIPX4: "FLIPX5",
+  FLIPX5: "FLIPX4",
+};
+
+export function parseMaxSymbols(raw: unknown, fallback = 4): number {
+  const n = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+  if (!Number.isInteger(n) || n < 1) return fallback;
+  return Math.min(n, 4);
+}
+
+export function symbolsAllow(opts: {
+  openBases: string[];
+  pendingBases: string[];
+  nextBase: string;
+  maxSymbols: number;
+}): { ok: true } | { ok: false; reason: string } {
+  const used = new Set([...opts.openBases, ...opts.pendingBases].filter(Boolean));
+  if (used.has(opts.nextBase)) return { ok: true };
+  if (opts.maxSymbols > 0 && used.size >= opts.maxSymbols) {
+    return { ok: false, reason: `Max simultaneous symbols ${opts.maxSymbols} reached.` };
+  }
+  return { ok: true };
+}
+
+export function correlatedAllows(opts: {
+  nextBase: string;
+  nextSide: "buy" | "sell";
+  open: Array<{ base: string; side: "buy" | "sell" }>;
+  grade: string;
+}): { ok: true } | { ok: false; reason: string } {
+  const sibling = CORRELATED_PAIRS[opts.nextBase];
+  if (!sibling) return { ok: true };
+  const same = opts.open.find((p) => p.base === sibling && p.side === opts.nextSide);
+  if (!same) return { ok: true };
+  if (opts.grade === "A+") return { ok: true };
+  return { ok: false, reason: `${opts.nextBase} is correlated with an open ${sibling} ${opts.nextSide}. Only an A+ setup may add that exposure.` };
+}
+
 export function exposureAllows(opts: {
   openLots: number;
   addLots: number;
