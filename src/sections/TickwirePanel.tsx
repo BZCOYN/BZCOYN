@@ -1,13 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Play, RefreshCw, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
-import type { DeskBot, DeskPairAnalysis, DeskSnapshot, DeskTfBias, DeskTfName } from "@/lib/deskTypes";
+import type { DeskBot, DeskPairAnalysis, DeskPosition, DeskSnapshot, DeskTfBias, DeskTfName } from "@/lib/deskTypes";
 import { idleReason } from "@/lib/idleReason";
 import { hardRefreshDesk } from "@/lib/hardRefresh";
 import DeskChart from "@/sections/DeskChart";
 
 export const DEFAULT_PAIRS = ["FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5"] as const;
-const TF_ORDER: DeskTfName[] = ["D", "H4", "H1", "M30", "M15", "M5"];
+const TF_ORDER: DeskTfName[] = ["D", "H4", "H1", "M30", "M15", "M5", "M1"];
 const PAIR_LABEL: Record<string, string> = {
   FXVOL20: "FX Vol 20",
   FXVOL60: "FX Vol 60",
@@ -55,40 +55,6 @@ function isWeltrade(snapshot: DeskSnapshot | null) {
   return name.includes("weltrade");
 }
 
-function MoneyLimit({ label, saved, editing, draft, onDraft, onEdit, onSave }: {
-  label: string;
-  saved: number;
-  editing: boolean;
-  draft: string;
-  onDraft: (v: string) => void;
-  onEdit: () => void;
-  onSave: (value: string) => void;
-}) {
-  if (!editing && saved > 0) {
-    return (
-      <div className="flex items-center justify-between text-[11px] text-white/55">
-        <span>{label}</span>
-        <span className="flex items-center gap-2">
-          <span className="font-mono text-white">{saved}</span>
-          <button type="button" onClick={onEdit} className="rounded-lg border border-white/15 px-2 py-1 text-white/70">Edit</button>
-        </span>
-      </div>
-    );
-  }
-  return (
-    <label className="flex items-center justify-between gap-2 text-[11px] text-white/55">
-      <span>{label}</span>
-      <input
-        value={draft}
-        onChange={(e) => onDraft(e.target.value.replace(/[^0-9.]/g, ""))}
-        onBlur={(e) => onSave(e.currentTarget.value)}
-        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-        className="w-20 rounded-lg border border-white/15 bg-black px-2 py-1.5 text-right font-mono text-white"
-      />
-    </label>
-  );
-}
-
 export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, onBotChange }: TickwirePanelProps) {
   const bot = snapshot?.bot ?? null;
   const live = Boolean(bot?.running);
@@ -99,12 +65,11 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
   const [dailyLoss, setDailyLoss] = useState("0");
   const [profitTarget, setProfitTarget] = useState("0");
   const [maxSymbols, setMaxSymbols] = useState("4");
-  const [lossEdit, setLossEdit] = useState(false);
-  const [targetEdit, setTargetEdit] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(true);
+  const [logsOpen, setLogsOpen] = useState(false);
   const [beNote, setBeNote] = useState<string | null>(null);
-  const [safetyOpen, setSafetyOpen] = useState(false);
-  const [safetyConfirm, setSafetyConfirm] = useState("");
+  const [emergencyOpen, setEmergencyOpen] = useState(false);
+  const [closeOnEmergency, setCloseOnEmergency] = useState(false);
+  const [openSymbol, setOpenSymbol] = useState<string | null>(null);
   const [clock, setClock] = useState(joburgClock);
   const [refreshing, setRefreshing] = useState(false);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
@@ -125,8 +90,16 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
   const figures = snapshot?.figures ?? null;
   const stats = snapshot?.stats ?? null;
   const positions = (snapshot?.positions ?? []).filter((p) => !hiddenIds.includes(p.id));
+  const grouped = useMemo(() => {
+    const map = new Map<string, DeskPosition[]>();
+    for (const p of positions) {
+      const key = pairName(p.symbol, p.base);
+      map.set(key, [...(map.get(key) || []), p]);
+    }
+    return [...map.entries()];
+  }, [positions]);
   const analysis = snapshot?.analysis?.pairs?.length ? snapshot.analysis.pairs : DEFAULT_PAIRS.map((pair) => ({
-    pair, label: PAIR_LABEL[pair], bid: null, ask: null, frames: { D: null, H4: null, H1: null, M30: null, M15: null, M5: null },
+    pair, label: PAIR_LABEL[pair], bid: null, ask: null, frames: { D: null, H4: null, H1: null, M30: null, M15: null, M5: null, M1: null },
   }));
   const floating = stats?.floatingProfit ?? null;
   const pnlColor = floating == null || floating === 0 ? "text-white" : floating > 0 ? "text-blue-400" : "text-red-400";
@@ -146,7 +119,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
       } else {
         const updated = await apiFetch<DeskBot>("/api/desk/bot/start", {
           method: "POST",
-          body: JSON.stringify({ symbols: [...DEFAULT_PAIRS], useAi: true, target: savedTarget || 0, mode: "hft", lotSize: shownLot || "0.01", autoLot, orders: 1, basket: 0, overall: 0, maxOpenLots: 0, maxMarginUsagePct: 0, maxDailyLossPct: 0, liveEnabled: false, multiOrder: false }),
+          body: JSON.stringify({ symbols: [...DEFAULT_PAIRS], useAi: false, target: savedTarget || 0, mode: "hft", lotSize: shownLot || "0.01", autoLot, orders: 1, basket: 0, overall: 0, maxOpenLots: 0, maxMarginUsagePct: 0, maxDailyLossPct: 0, liveEnabled: false, multiOrder: false }),
           timeoutMs: 16_000,
         });
         onBotChange(updated);
@@ -171,11 +144,9 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
         body: JSON.stringify({ dailyLossAmount, profitTarget: target, equity: figures?.equity ?? 0, maxSymbols: symbolsN }),
       });
       setMaxSymbols(String(symbolsN));
-      onBotChange(updated);
-      setLossEdit(false);
-      setTargetEdit(false);
       setDailyLoss(String(dailyLossAmount));
       setProfitTarget(String(target));
+      onBotChange(updated);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not save the money limits.");
     }
@@ -213,17 +184,13 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
   }
 
   async function emergency() {
-    if (safetyConfirm !== "EMERGENCY") {
-      setErr("Type EMERGENCY to confirm shutdown.");
-      return;
-    }
     try {
       await apiFetch("/api/desk/bot/emergency", {
         method: "POST",
-        body: JSON.stringify({ confirm: "EMERGENCY" }),
+        body: JSON.stringify({ confirm: "ACCEPT", closePositions: closeOnEmergency }),
         timeoutMs: 20_000,
       });
-      setSafetyConfirm("");
+      setEmergencyOpen(false);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Emergency shutdown failed.");
     }
@@ -260,217 +227,197 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
 
   return (
     <div className="min-h-100dvh bg-black text-white">
-      <div className="mx-auto w-full max-w-[560px] px-3 pb-10 pt-4">
-        <header className="flex items-center justify-between gap-3">
+      <div className="mx-auto w-full max-w-[1440px] px-3 pb-6 pt-3 lg:px-5">
+        <header className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2.5">
-            <img src="/brand/coyn-logo.png" alt="COYN POWER" className="h-10 w-10 object-contain" />
-            <div>
-              <p className="text-sm font-semibold tracking-wide">COYN POWER 1.0</p>
+            <img src="/brand/coyn-logo.png" alt="COYN POWER" className="h-9 w-9 shrink-0 object-contain" />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold tracking-wide">COYN POWER 1.0</p>
               <p className="text-[10px] uppercase tracking-[0.18em] text-white/45">{fresh ? "Live" : "Connecting"}</p>
             </div>
           </div>
-          <div className="text-right">
+          <div className="flex flex-wrap items-center gap-1.5">
             <p className="font-mono text-[12px] text-white/80">{clock}</p>
-            <div className="mt-1 flex items-center justify-end gap-1.5">
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={() => {
-                  setRefreshing(true);
-                  void hardRefreshDesk();
-                }}
-                className="inline-flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1 text-[11px] text-white/75 disabled:opacity-50"
-                title="Hard refresh the whole screen"
-              >
-                <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
-                Refresh
-              </button>
-              <span className={`inline-block rounded-full border px-2.5 py-1 text-[11px] ${live ? "border-blue-500/50 text-blue-400" : "border-white/15 text-white/50"}`}>
-                {live ? "Running" : "Idle"}
-              </span>
-            </div>
+            <button type="button" disabled={refreshing} onClick={() => { setRefreshing(true); void hardRefreshDesk(); }} className="inline-flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1 text-[11px] text-white/75 disabled:opacity-50">
+              <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+            <button type="button" onClick={() => setEmergencyOpen(true)} className="rounded-full border border-red-500/50 px-2.5 py-1 text-[11px] text-red-400">Emergency</button>
+            <span className={`inline-block rounded-full border px-2.5 py-1 text-[11px] ${live ? "border-blue-500/50 text-blue-400" : "border-white/15 text-white/50"}`}>{live ? "Running" : "Idle"}</span>
           </div>
         </header>
 
-        <section className="mt-4 grid grid-cols-3 gap-2">
-          <div className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
-            <p className="text-[10px] uppercase tracking-wider text-white/40">Balance</p>
-            <p className="mt-1 font-mono text-sm font-semibold">{money(figures?.balance, figures?.currency)}</p>
-          </div>
-          <div className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
-            <p className="text-[10px] uppercase tracking-wider text-white/40">Equity</p>
-            <p className="mt-1 font-mono text-sm font-semibold text-blue-400">{money(figures?.equity, figures?.currency)}</p>
-          </div>
-          <div className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
-            <p className="text-[10px] uppercase tracking-wider text-white/40">Open P&L</p>
-            <p className={`mt-1 font-mono text-sm font-semibold ${pnlColor}`}>{money(floating, figures?.currency)}</p>
-          </div>
-        </section>
-
-        <div className="mt-2 flex items-center gap-2 text-[11px] text-white/40">
-          {weltrade && <img src="/brand/weltrade-logo.svg" alt="Weltrade" className="h-5 w-auto" />}
-          <p>
-            {snapshot?.broker?.login ? `#${snapshot.broker.login}` : "Account"} · {snapshot?.broker?.server || "Linked"} · {snapshot?.broker?.connected ? "connected" : "checking"}
-            {snapshot?.broker?.isDemo ? " · demo" : ""}
-          </p>
-        </div>
-
-        <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold">Start</p>
-              <p className="mt-0.5 text-[11px] text-white/45">Scans four pairs with CP Structure.</p>
-            </div>
-            <div className="flex items-center gap-2 text-[11px] text-white/50">
-              <label>
-                Lot
-                <input value={shownLot} onChange={(e) => setLot(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="ml-2 w-16 rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
-              </label>
-              <button
-                type="button"
-                disabled={live}
-                onClick={() => setAutoLot((v) => !v)}
-                className={`rounded-lg border px-2 py-1.5 ${autoLot ? "border-blue-500 text-blue-400" : "border-white/15 text-white/50"}`}
-                title="Raise the lot as the balance grows"
-              >
-                Auto
-              </button>
-            </div>
-          </div>
-          <div className="mt-3 space-y-2">
-            <MoneyLimit label="Daily loss ($)" saved={savedLoss} editing={lossEdit || !(savedLoss > 0)} draft={lossEdit || !(savedLoss > 0) ? dailyLoss : String(savedLoss)} onDraft={setDailyLoss} onEdit={() => { setDailyLoss(String(savedLoss)); setLossEdit(true); }} onSave={(value) => void saveLimits(value, targetEdit || !(savedTarget > 0) ? profitTarget : String(savedTarget))} />
-            <MoneyLimit label="Profit target ($)" saved={savedTarget} editing={targetEdit || !(savedTarget > 0)} draft={targetEdit || !(savedTarget > 0) ? profitTarget : String(savedTarget)} onDraft={setProfitTarget} onEdit={() => { setProfitTarget(String(savedTarget)); setTargetEdit(true); }} onSave={(value) => void saveLimits(lossEdit || !(savedLoss > 0) ? dailyLoss : String(savedLoss), value)} />
-            <label className="flex items-center justify-between gap-2 text-[11px] text-white/55">
-              <span>Max symbols</span>
-              <input
-                value={maxSymbols || String(savedSymbols)}
-                onChange={(e) => setMaxSymbols(e.target.value.replace(/[^1-4]/g, "").slice(0, 1))}
-                onBlur={() => void saveLimits(lossEdit || !(savedLoss > 0) ? dailyLoss : String(savedLoss), targetEdit || !(savedTarget > 0) ? profitTarget : String(savedTarget), maxSymbols)}
-                className="w-20 rounded-lg border border-white/15 bg-black px-2 py-1.5 text-right font-mono text-white"
-              />
+        {emergencyOpen && (
+          <div className="mt-3 rounded-2xl border border-red-500/40 bg-[#0b0b0b] p-3">
+            <p className="text-sm font-semibold text-white">Emergency shutdown</p>
+            <p className="mt-1 text-[12px] text-white/80">Accept stops new entries and automated trading, and cancels pending signals. Open trades stay open with their stop loss unless you also choose Close all. Deny cancels this action. Nothing happens before you accept.</p>
+            <label className="mt-2 flex items-center gap-2 text-[12px] text-white">
+              <input type="checkbox" checked={closeOnEmergency} onChange={(e) => setCloseOnEmergency(e.target.checked)} />
+              Also close all open positions
             </label>
-            <p className="text-[10px] text-white/35">0 means off. A new amount starts counting from now. Max symbols is how many pairs may be open or waiting at once. Default 4.</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => void emergency()} className="flex-1 rounded-xl bg-red-600 py-2 text-sm font-semibold">Accept</button>
+              <button type="button" onClick={() => setEmergencyOpen(false)} className="flex-1 rounded-xl border border-white/15 py-2 text-sm">Deny</button>
+            </div>
           </div>
-          {bot?.phase && (bot.phase.includes("Daily loss reached") || bot.phase.includes("Profit target reached")) && (
-            <p className="mt-2 text-[11px] text-red-400">{bot.phase}</p>
-          )}
-          <button type="button" onClick={() => void toggle()} disabled={busy} className={`mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${live ? "bg-red-600 text-white" : "bg-blue-600 text-white"} disabled:opacity-50`}>
-            {busy ? "Working…" : live ? <><Square className="h-4 w-4" /> Stop</> : <><Play className="h-4 w-4" /> Start</>}
-          </button>
+        )}
+
+        <section className="mt-3 rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-white/40">Balance</p>
+              <p className="font-mono text-sm font-semibold">{money(figures?.balance, figures?.currency)}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-white/40">Equity</p>
+              <p className="font-mono text-sm font-semibold text-blue-400">{money(figures?.equity, figures?.currency)}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-white/40">Open P&L</p>
+              <p className={`font-mono text-sm font-semibold ${pnlColor}`}>{money(floating, figures?.currency)}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-white/40">Daily P&L</p>
+              <p className={`font-mono text-sm font-semibold ${(stats?.todayNetProfit ?? 0) >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(stats?.todayNetProfit, figures?.currency)}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-white/40">Risk</p>
+              <p className="font-mono text-sm font-semibold">{savedLoss > 0 ? money(savedLoss, figures?.currency) : "Off"}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-white/40">Status</p>
+              <p className="text-sm font-semibold">{live ? "Running" : "Idle"}</p>
+            </div>
+          </div>
+          <div className="mt-2 flex items-center gap-2 text-[11px] text-white/50">
+            {weltrade && <img src="/brand/weltrade-logo.svg" alt="Weltrade" className="h-4 w-auto" />}
+            <p>{snapshot?.broker?.login ? `#${snapshot.broker.login}` : "Account"} · {snapshot?.broker?.server || "Linked"} · {snapshot?.broker?.connected ? "connected" : "checking"}{snapshot?.broker?.isDemo ? " · demo" : ""}</p>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-white/60 sm:grid-cols-4">
+            <label>Lot <input value={shownLot} onChange={(e) => setLot(e.target.value.replace(/[^0-9.]/g, ""))} disabled={live} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" /></label>
+            <label>Daily loss ($)<input value={dailyLoss || String(savedLoss)} onChange={(e) => setDailyLoss(e.target.value.replace(/[^0-9.]/g, ""))} onBlur={() => void saveLimits()} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" /></label>
+            <label>Profit target ($)<input value={profitTarget || String(savedTarget)} onChange={(e) => setProfitTarget(e.target.value.replace(/[^0-9.]/g, ""))} onBlur={() => void saveLimits()} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" /></label>
+            <label>Max symbols<input value={maxSymbols || String(savedSymbols)} onChange={(e) => setMaxSymbols(e.target.value.replace(/[^1-4]/g, "").slice(0, 1))} onBlur={() => void saveLimits()} className="mt-1 w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" /></label>
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <button type="button" disabled={live} onClick={() => setAutoLot((v) => !v)} className={`rounded-lg border px-2 py-1.5 text-[11px] ${autoLot ? "border-blue-500 text-blue-400" : "border-white/15 text-white/50"}`}>Auto lot</button>
+            <button type="button" onClick={() => void toggle()} disabled={busy} className={`flex min-h-10 flex-1 items-center justify-center gap-2 rounded-xl text-sm font-semibold ${live ? "bg-red-600 text-white" : "bg-blue-600 text-white"} disabled:opacity-50`}>
+              {busy ? "Working…" : live ? <><Square className="h-4 w-4" /> Stop</> : <><Play className="h-4 w-4" /> Start</>}
+            </button>
+          </div>
           {(err || dataError) && <p className="mt-2 text-xs text-red-400">{err || dataError}</p>}
+          {bot?.ai?.available && <p className="mt-2 text-[10px] text-white">{bot.ai.busy ? "AI reading this setup…" : (bot.ai.text || "AI key detected. It will read a setup, then stop.")}</p>}
         </section>
 
-        <DeskChart />
-
-        <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
-          <p className="text-sm font-semibold">{live ? "Scanning" : "Idle"}</p>
-          <p className="mt-1 text-[11px] text-white/55">{idleReason({ running: live, phase: bot?.phase, lastTickAt: bot?.lastTickAt })}</p>
-          <div className="mt-3 space-y-2">
-            {analysis.map((row: DeskPairAnalysis) => {
-              const pending = bot?.pending?.find((s) => s.base === row.pair);
-              return (
-                <div key={row.pair}>
-                  <div className="flex items-start justify-between gap-3 text-[11px]">
-                    <span className="text-white/70">{row.label}</span>
-                    <span className="text-right font-mono text-white/70">{row.bid ?? "—"}</span>
-                  </div>
-                  <p className="text-right text-[11px] text-white/45">{live ? (bot?.status?.[row.pair] || "Waiting for first scan") : "Start the robot to scan this pair."}</p>
-                  {pending && (
-                    <div className="mt-1 flex items-center justify-end gap-2">
-                      <span className="text-[11px] text-white/70">{pending.grade} {pending.side.toUpperCase()}</span>
-                      <button type="button" onClick={() => void decide(row.pair, "allow")} className="rounded-lg border border-blue-500/50 px-2 py-1 text-[11px] text-blue-400">Allow</button>
-                      <button type="button" onClick={() => void decide(row.pair, "deny")} className="rounded-lg border border-white/15 px-2 py-1 text-[11px] text-white/70">Deny</button>
+        <div className="mt-3 grid gap-3 lg:grid-cols-[1.7fr_1fr]">
+          <div className="space-y-3">
+            <DeskChart />
+            <section className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
+              <div className="flex items-baseline justify-between">
+                <h2 className="text-sm font-semibold">Multi-timeframe</h2>
+                <span className="text-[10px] uppercase tracking-wider text-white/35">Closed bars</span>
+              </div>
+              <div className="mt-2 grid grid-cols-7 text-center text-[9px] uppercase tracking-wider text-white/35">
+                {TF_ORDER.map((tf) => <span key={tf}>{tf}</span>)}
+              </div>
+              <div className="mt-1 space-y-1.5">
+                {analysis.map((row) => (
+                  <div key={row.pair} className="grid grid-cols-[72px_1fr] items-center gap-2">
+                    <p className="text-[11px] text-white/70">{row.label}</p>
+                    <div className="grid grid-cols-7 text-center">
+                      {TF_ORDER.map((tf) => {
+                        const bias = row.frames?.[tf] ?? null;
+                        const tone = bias === "bull" ? "text-blue-400" : bias === "bear" ? "text-red-400" : "text-white/25";
+                        return <span key={tf} className={`font-mono text-[10px] ${tone}`}>{biasWord(bias)}</span>;
+                      })}
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  </div>
+                ))}
+              </div>
+            </section>
           </div>
-          {live && <p className="mt-2 text-[10px] text-white/30">Last scan {bot?.lastScanAt ? new Date(bot.lastScanAt).toLocaleTimeString("en-GB", { timeZone: "Africa/Johannesburg" }) : "—"} · Last check {bot?.lastTickAt ? new Date(bot.lastTickAt).toLocaleTimeString("en-GB", { timeZone: "Africa/Johannesburg" }) : "—"}</p>}
-        </section>
 
-        <section className="mt-4">
-          <div className="flex items-center justify-between gap-2">
-            <button type="button" onClick={() => void breakEven()} className="rounded-lg border border-white/15 px-2.5 py-1.5 text-[11px] text-white/80" title="Moves the stop to entry plus the spread on every open trade that is in profit beyond the broker minimum stop distance. This is not a trailing stop. The robot also does this automatically at +1R.">
-              Break even
-            </button>
-            <h2 className="text-sm font-semibold">Live trades</h2>
-            <button type="button" onClick={() => void closeAll()} className="rounded-lg border border-red-500/40 px-2.5 py-1.5 text-[11px] text-red-400">
-              Close all
-            </button>
-          </div>
-          <p className="mt-1 text-right font-mono text-[12px] text-white/60">Floating {money(floating, figures?.currency)}</p>
-          <p className="mt-1 text-[10px] leading-snug text-white/35">Break even moves SL to entry plus spread on each open trade that is past the broker minimum stop distance. Auto break-even still waits for +1R. It does not trail.</p>
-          {beNote && <p className="mt-1 text-[11px] text-white/50">{beNote}</p>}
-          <div className="mt-2 max-h-80 space-y-2 overflow-y-auto pr-1">
-            {positions.length === 0 && <p className="rounded-2xl border border-white/10 bg-[#0b0b0b] px-3 py-4 text-xs text-white/40">No open trades.</p>}
-            {positions.map((p) => (
-              <div key={p.id} className="flex items-center justify-between rounded-2xl border border-white/10 bg-[#0b0b0b] px-3 py-3">
-                <div>
-                  <p className="text-sm font-semibold">{pairName(p.symbol, p.base)} <span className={p.side === "buy" ? "text-blue-400" : "text-red-400"}>{p.side}</span>{p.grade ? <span className="text-white/45"> · {p.grade}</span> : null}</p>
-                  <p className="text-[11px] text-white/40">{p.comment || "—"}</p>
-                  {p.decision?.text && <p className="mt-1 max-w-[220px] text-[10px] leading-snug text-white/45">{p.decision.text}</p>}
-                  {p.stopLoss != null && <p className="text-[10px] text-red-400">SL {p.stopLoss}</p>}
-                  {p.decision?.tp1 != null && <p className="text-[10px] text-blue-300">TP1 {p.decision.tp1}</p>}
-                  {(p.decision?.tp2 ?? p.takeProfit) != null && <p className="text-[10px] text-blue-400">TP2 {p.decision?.tp2 ?? p.takeProfit}</p>}
-                </div>
-                <div className="text-right">
-                  <p className={`font-mono text-sm ${p.netProfit >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(p.netProfit, figures?.currency)}</p>
-                  <button type="button" onClick={() => void closeOne(p.id)} className="mt-1 text-[11px] text-red-400">Close</button>
+          <div className="space-y-3">
+            <section className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
+              <p className="text-sm font-semibold">{live ? "Scanning" : "Idle"}</p>
+              <p className="mt-1 text-[11px] text-white/70">{idleReason({ running: live, phase: bot?.phase, lastTickAt: bot?.lastTickAt })}</p>
+              <div className="mt-2 space-y-1.5">
+                {analysis.map((row: DeskPairAnalysis) => {
+                  const pending = bot?.pending?.find((s) => s.base === row.pair);
+                  return (
+                    <div key={row.pair} className="flex items-start justify-between gap-2 text-[11px]">
+                      <span className="text-white/80">{row.label}</span>
+                      <span className="text-right">
+                        <span className="font-mono text-white">{row.bid ?? "—"}</span>
+                        <span className="block text-white/50">{live ? (bot?.status?.[row.pair] || "Waiting") : "Idle"}</span>
+                        {pending && (
+                          <span className="mt-1 flex justify-end gap-1">
+                            <button type="button" onClick={() => void decide(row.pair, "allow")} className="rounded border border-blue-500/50 px-1.5 py-0.5 text-blue-400">Allow</button>
+                            <button type="button" onClick={() => void decide(row.pair, "deny")} className="rounded border border-white/15 px-1.5 py-0.5">Deny</button>
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold">Live trades</h2>
+                <div className="flex gap-1.5">
+                  <button type="button" onClick={() => void breakEven()} className="rounded-lg border border-white/15 px-2 py-1 text-[11px]">Break even</button>
+                  <button type="button" onClick={() => void closeAll()} className="rounded-lg border border-red-500/40 px-2 py-1 text-[11px] text-red-400">Close all</button>
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="mt-4 rounded-2xl border border-white/10 bg-[#0b0b0b] p-4">
-          <div className="flex items-baseline justify-between">
-            <h2 className="text-sm font-semibold">Multi-timeframe</h2>
-            <span className="text-[10px] uppercase tracking-wider text-white/35">Closed bars</span>
-          </div>
-          <div className="mt-2 grid grid-cols-6 text-center text-[9px] uppercase tracking-wider text-white/35">
-            {TF_ORDER.map((tf) => <span key={tf}>{tf}</span>)}
-          </div>
-          <div className="mt-2 space-y-3">
-            {analysis.map((row) => (
-              <div key={row.pair}>
-                <p className="text-[11px] text-white/70">{row.label}</p>
-                <div className="mt-1 grid grid-cols-6 text-center">
-                  {TF_ORDER.map((tf) => {
-                    const bias = row.frames?.[tf] ?? null;
-                    const tone = bias === "bull" ? "text-blue-400" : bias === "bear" ? "text-red-400" : "text-white/25";
-                    return <span key={tf} className={`font-mono text-[10px] ${tone}`}>{biasWord(bias)}</span>;
-                  })}
-                </div>
+              <p className={`mt-1 font-mono text-sm ${pnlColor}`}>Floating {money(floating, figures?.currency)}</p>
+              {beNote && <p className="mt-1 text-[11px] text-white/60">{beNote}</p>}
+              <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+                {grouped.length === 0 && <p className="text-xs text-white/40">No open trades.</p>}
+                {grouped.map(([name, rows]) => {
+                  const pnl = rows.reduce((s, p) => s + p.netProfit, 0);
+                  const lots = rows.reduce((s, p) => s + p.volume, 0);
+                  const beCount = rows.filter((p) => p.stopLoss != null && ((p.side === "buy" && p.stopLoss >= p.openPrice) || (p.side === "sell" && p.stopLoss <= p.openPrice))).length;
+                  const open = openSymbol === name;
+                  return (
+                    <div key={name} className="rounded-xl border border-white/10 p-2">
+                      <button type="button" onClick={() => setOpenSymbol(open ? null : name)} className="flex w-full items-center justify-between text-left">
+                        <span>
+                          <span className="text-sm font-semibold">{name} · {rows.length} {rows.length === 1 ? "order" : "orders"}</span>
+                          <span className="mt-0.5 block text-[10px] text-white/55">{lots.toFixed(2)} lot · BE {beCount}/{rows.length} · SL {rows.every((p) => p.stopLoss != null) ? "set" : "missing"}</span>
+                        </span>
+                        <span className={`font-mono text-sm ${pnl >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(pnl, figures?.currency)}</span>
+                      </button>
+                      {open && rows.map((p) => (
+                        <div key={p.id} className="mt-1 flex items-center justify-between text-[11px]">
+                          <span><span className={p.side === "buy" ? "text-blue-400" : "text-red-400"}>{p.side}</span> {p.volume} · SL {p.stopLoss ?? "—"}</span>
+                          <span className="flex items-center gap-2">
+                            <span className={p.netProfit >= 0 ? "text-blue-400" : "text-red-400"}>{money(p.netProfit, figures?.currency)}</span>
+                            <button type="button" onClick={() => void closeOne(p.id)} className="text-red-400">Close</button>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
               </div>
-            ))}
+            </section>
+
+            <section>
+              <button type="button" onClick={() => setLogsOpen((v) => !v)} className="text-sm font-semibold">Logs</button>
+              {!logsOpen && <p className="mt-1 text-[11px] text-white/40">{logs.length === 1 ? "1 recent event" : logs.length ? `${logs.length} recent events` : "No logs yet."}</p>}
+              {logsOpen && (
+                <div className="mt-2 max-h-40 space-y-1 overflow-auto rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
+                  {logs.length === 0 && <p className="text-xs text-white/40">No logs yet.</p>}
+                  {logs.slice(0, 12).map((l, i) => (
+                    <p key={`${l.at}-${i}`} className={`text-[11px] leading-relaxed ${l.kind === "error" ? "text-red-400" : l.kind === "trade" ? "text-blue-300" : "text-white/70"}`}>{l.text}</p>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
-        </section>
-
-        <section className="mt-4">
-          <button type="button" onClick={() => setSafetyOpen((v) => !v)} className="text-sm font-semibold">Safety</button>
-          {safetyOpen && (
-            <div className="mt-2 space-y-2 rounded-2xl border border-white/10 bg-[#0b0b0b] p-3 text-[11px] text-white/60">
-              <p>Emergency shutdown stops the robot and cancels pending signals. It does not close open trades. Use Close all for that.</p>
-              <input value={safetyConfirm} onChange={(e) => setSafetyConfirm(e.target.value)} placeholder="Type EMERGENCY" className="w-full rounded-lg border border-white/15 bg-black px-2 py-1.5 font-mono text-white" />
-              <button type="button" onClick={() => void emergency()} className="flex min-h-10 w-full items-center justify-center rounded-xl border border-red-500/40 text-sm text-red-400">Emergency shutdown</button>
-            </div>
-          )}
-        </section>
-
-        <section className="mt-4">
-          <button type="button" onClick={() => setLogsOpen((v) => !v)} className="text-sm font-semibold">Logs</button>
-          {logsOpen && (
-            <div className="mt-2 max-h-64 space-y-1 overflow-auto rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
-              {logs.length === 0 && <p className="text-xs text-white/40">No logs yet.</p>}
-              {logs.map((l, i) => (
-                <p key={`${l.at}-${i}`} className={`text-[11px] leading-relaxed ${l.kind === "error" ? "text-red-400" : l.kind === "trade" ? "text-blue-300" : "text-white/60"}`}>
-                  {l.text}
-                </p>
-              ))}
-            </div>
-          )}
-        </section>
+        </div>
       </div>
     </div>
   );

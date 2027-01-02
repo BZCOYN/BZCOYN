@@ -1,68 +1,78 @@
 /**
- * Desk chart payload from real Tickwire candles and the same CP Structure rules.
- * Missing broker data stays empty. Never invents candles or trade markers.
+ * Desk chart payload from real broker candles on the selected timeframe.
+ * Missing data stays empty. Never invents candles or trade markers.
  */
-import { cachedLoad } from "./cache";
-import { structureOverlaysForChart } from "./coynStructure";
+import { analyzeChartBars } from "./coynChartMarks";
 import { decisionForBase, decisionForPosition, publicDecision } from "./coynDecision";
 import { DEFAULT_WATCH_PAIRS, PAIR_LABELS } from "./coynTrade";
-import { parseTickwireCandleTime } from "./scanHealth";
-import { resampleBars, type Bar } from "./syntxStrategies";
-import { resolveBrokerSymbol, tickwireConfig, tickwireConfigured, tw } from "./tickwire";
+import { feedConfigured, feedMissingReason, loadFeedBars, loadFeedQuote, loadFormingCandle, mergeLiveCandle, resolveFeedSymbol } from "./marketFeed";
 import { getPositionsCached } from "./tickwireTrading";
 import { baseOfBrokerSymbol } from "./tickwire";
 
-export type ChartTf = "1m" | "5m" | "15m" | "1h";
-
-function toBar(c: { time: string; open: number; high: number; low: number; close: number }): Bar {
-  return { timeMs: parseTickwireCandleTime(c.time), open: c.open, high: c.high, low: c.low, close: c.close };
-}
+export type ChartTf = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
 function spanOf(tf: ChartTf): number {
-  return tf === "1m" ? 60_000 : tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : 3_600_000;
+  if (tf === "1m") return 60_000;
+  if (tf === "5m") return 300_000;
+  if (tf === "15m") return 900_000;
+  if (tf === "30m") return 1_800_000;
+  if (tf === "1h") return 3_600_000;
+  if (tf === "4h") return 14_400_000;
+  return 86_400_000;
 }
 
-async function loadBars(symbol: string, tf: ChartTf, limit: number): Promise<Bar[]> {
-  const id = tickwireConfig().accountId;
-  const rows = await cachedLoad(
-    `tw:candles:${id}:${symbol}:${tf}:${limit}`,
-    8_000,
-    () => tw.candles(id, symbol, tf, limit, 8_000).then((r) => r.map(toBar)),
-    { timeoutMs: 9_000, staleForMs: 60_000 },
-  );
-  return rows.filter((b) => Number.isFinite(b.timeMs)).sort((a, b) => a.timeMs - b.timeMs).slice(-limit);
+function parseTf(tfRaw: string): ChartTf {
+  return tfRaw === "1m" || tfRaw === "15m" || tfRaw === "30m" || tfRaw === "1h" || tfRaw === "4h" || tfRaw === "1d" ? tfRaw : "5m";
+}
+
+export async function deskChartQuote(pairRaw: string, tfRaw: string) {
+  const pair = String(pairRaw || "FXVOL20").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const tf = parseTf(tfRaw);
+  if (!feedConfigured()) return { pair, timeframe: tf, live: false, quote: null, forming: null, reason: feedMissingReason() };
+  try {
+    const symbol = await resolveFeedSymbol(pair);
+    if (!symbol) return { pair, timeframe: tf, live: false, quote: null, forming: null, reason: "Symbol is not on this account." };
+    const [quote, forming] = await Promise.all([loadFeedQuote(symbol), loadFormingCandle(symbol, tf === "1m" || tf === "5m" ? tf : "5m")]);
+    return {
+      pair,
+      timeframe: tf,
+      live: Boolean(quote),
+      quote,
+      forming: forming ? { timeMs: forming.timeMs, open: forming.open, high: forming.high, low: forming.low, close: forming.close } : null,
+      reason: quote ? null : "Live quote unavailable. Chart is showing historical candles.",
+      updatedAt: new Date().toISOString(),
+      spanMs: spanOf(tf),
+    };
+  } catch (e) {
+    return { pair, timeframe: tf, live: false, quote: null, forming: null, reason: e instanceof Error ? e.message : "Quote unavailable." };
+  }
 }
 
 export async function deskChartPayload(pairRaw: string, tfRaw: string) {
   const pair = String(pairRaw || "FXVOL20").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const tf: ChartTf = tfRaw === "1m" || tfRaw === "15m" || tfRaw === "1h" ? tfRaw : "5m";
+  const tf = parseTf(tfRaw);
   const label = PAIR_LABELS[pair] || pair;
   if (!(DEFAULT_WATCH_PAIRS as readonly string[]).includes(pair)) {
-    return { pair, label, timeframe: tf, available: false, reason: "Unknown pair.", candles: [], overlays: null, quote: null, trades: [] };
+    return { pair, label, timeframe: tf, available: false, reason: "Unknown pair.", candles: [], overlays: null, quote: null, trades: [], summary: null };
   }
-  if (!tickwireConfigured()) {
-    return { pair, label, timeframe: tf, available: false, reason: "Tickwire is not configured on this server.", candles: [], overlays: null, quote: null, trades: [] };
+  if (!feedConfigured()) {
+    return { pair, label, timeframe: tf, available: false, reason: feedMissingReason(), candles: [], overlays: null, quote: null, trades: [], summary: null };
   }
   try {
-    const id = tickwireConfig().accountId;
-    const symbols = await cachedLoad(`tw:symbols:${id}`, 5 * 60_000, () => tw.symbols(id, 8_000), { timeoutMs: 9_000, staleForMs: 30 * 60_000 }).catch(() => [] as string[]);
-    const symbol = resolveBrokerSymbol(pair, symbols);
+    const symbol = await resolveFeedSymbol(pair);
     if (!symbol) {
-      return { pair, label, timeframe: tf, available: false, reason: `${label} is not on this account.`, candles: [], overlays: null, quote: null, trades: [] };
+      return { pair, label, timeframe: tf, available: false, reason: `${label} is not on this account.`, candles: [], overlays: null, quote: null, trades: [], summary: null };
     }
-    const [candles, m5, m15, h1, quote] = await Promise.all([
-      loadBars(symbol, tf, tf === "1m" ? 180 : 160),
-      tf === "5m" ? Promise.resolve(null) : loadBars(symbol, "5m", 400).catch(() => [] as Bar[]),
-      loadBars(symbol, "15m", 200).catch(() => [] as Bar[]),
-      loadBars(symbol, "1h", 120).catch(() => [] as Bar[]),
-      tw.price(id, symbol, 4_000).catch(() => null),
+    const [raw, quote, forming] = await Promise.all([
+      loadFeedBars(symbol, tf, tf === "1m" ? 180 : 160),
+      loadFeedQuote(symbol),
+      loadFormingCandle(symbol, tf),
     ]);
+    const candles = mergeLiveCandle(raw, forming, quote, spanOf(tf));
     if (!candles.length) {
-      return { pair, label, timeframe: tf, available: false, reason: "No candles returned by Tickwire.", candles: [], overlays: null, quote: null, trades: [] };
+      return { pair, label, timeframe: tf, available: false, reason: "No candles returned by the market feed.", candles: [], overlays: null, quote: null, trades: [], summary: null };
     }
-    const structureBars = tf === "5m" ? candles : (m5 && m5.length ? m5 : resampleBars(candles, 300_000));
-    const spread = quote ? Math.max(0, quote.ask - quote.bid) : 0;
-    const overlays = structureBars.length >= 80 ? structureOverlaysForChart(structureBars, m15 || [], h1 || [], spread) : null;
+    const overlays = analyzeChartBars(candles);
     const positions = await getPositionsCached(1_500).catch(() => []);
     const trades = positions
       .filter((p) => (baseOfBrokerSymbol(p.symbol) || p.symbol) === pair)
@@ -88,15 +98,19 @@ export async function deskChartPayload(pairRaw: string, tfRaw: string) {
       reason: null,
       candles: candles.map((b) => ({ timeMs: b.timeMs, open: b.open, high: b.high, low: b.low, close: b.close })),
       overlays,
-      quote: quote ? { bid: quote.bid, ask: quote.ask } : null,
+      quote,
       trades,
+      summary: overlays.summary,
       spanMs: spanOf(tf),
+      live: Boolean(quote),
+      mode: quote ? "live" : "historical",
+      updatedAt: new Date().toISOString(),
     };
   } catch (e) {
     return {
       pair, label, timeframe: tf, available: false,
       reason: e instanceof Error ? e.message : "Chart data unavailable.",
-      candles: [], overlays: null, quote: null, trades: [],
+      candles: [], overlays: null, quote: null, trades: [], summary: null,
     };
   }
 }

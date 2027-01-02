@@ -32,6 +32,7 @@ export interface DeskBot {
   dailyLossAmount?: number;
   maxSymbols?: number;
   pending?: Array<{ base: string; side: "buy" | "sell"; grade: string; label: string }>;
+  ai?: { available: boolean; busy: boolean; lastAt: string | null; text: string | null; model: string | null };
 }
 
 export interface DeskMarket {
@@ -72,7 +73,7 @@ export interface DeskPosition {
   } | null;
 }
 
-export type DeskTfName = "D" | "H4" | "H1" | "M30" | "M15" | "M5";
+export type DeskTfName = "D" | "H4" | "H1" | "M30" | "M15" | "M5" | "M1";
 export type DeskTfBias = "bull" | "bear";
 
 export interface DeskPairAnalysis {

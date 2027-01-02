@@ -145,6 +145,50 @@ export interface BeDecision {
  * or the new SL would sit inside the broker min stop distance.
  * Automatic BE waits until unrealized move is at least +1R.
  */
+export function accountProtectLock(opts: {
+  baselineEquity: number;
+  equity: number;
+  travelledToTp1?: number | null;
+}): { active: boolean; lockFrac: number; reason: string } {
+  const progress = opts.travelledToTp1;
+  if (progress != null && progress >= 1) return { active: true, lockFrac: 0.35, reason: "TP1 reached" };
+  if (progress != null && progress >= 0.5) return { active: true, lockFrac: 0, reason: "halfway to TP1" };
+  if (!(opts.baselineEquity > 0) || !(opts.equity > 0)) return { active: false, lockFrac: 0, reason: "no baseline" };
+  const ratio = opts.equity / opts.baselineEquity;
+  if (ratio >= 2 && progress != null && progress >= 0.4) return { active: true, lockFrac: 0.25, reason: "account doubled and trade is in profit" };
+  if (ratio >= 1.5 && progress != null && progress >= 0.5) return { active: true, lockFrac: 0.15, reason: "account growth with TP1 progress" };
+  return { active: false, lockFrac: 0, reason: "protect not armed" };
+}
+
+export function tp1Progress(side: "buy" | "sell", entry: number, price: number | null, tp1: number | null | undefined): number | null {
+  if (price == null || tp1 == null || !Number.isFinite(tp1)) return null;
+  const span = side === "buy" ? tp1 - entry : entry - tp1;
+  if (!(span > 0)) return null;
+  const moved = side === "buy" ? price - entry : entry - price;
+  return moved / span;
+}
+
+export function decideProfitLock(
+  pos: BePosition,
+  opts: { spread: number; minStopDist: number; lockFrac: number },
+): BeDecision {
+  const entry = pos.openPrice;
+  const price = pos.currentPrice;
+  if (price == null || !Number.isFinite(price) || !(opts.lockFrac > 0)) return { id: pos.id, action: "skip", reason: "protect not armed" };
+  const move = pos.side === "buy" ? price - entry : entry - price;
+  if (!(move > 0)) return { id: pos.id, action: "skip", reason: "price not beyond entry" };
+  const lock = Math.max(opts.spread, move * opts.lockFrac);
+  const sl = pos.side === "buy" ? entry + lock : entry - lock;
+  if (pos.side === "buy") {
+    if (price - sl < opts.minStopDist) return { id: pos.id, action: "skip", reason: "within min stop distance" };
+    if (pos.stopLoss != null && pos.stopLoss >= sl - 1e-12) return { id: pos.id, action: "skip", reason: "SL already locked" };
+    return { id: pos.id, action: "move", stopLoss: sl, reason: "profit lock" };
+  }
+  if (sl - price < opts.minStopDist) return { id: pos.id, action: "skip", reason: "within min stop distance" };
+  if (pos.stopLoss != null && pos.stopLoss > 0 && pos.stopLoss <= sl + 1e-12) return { id: pos.id, action: "skip", reason: "SL already locked" };
+  return { id: pos.id, action: "move", stopLoss: sl, reason: "profit lock" };
+}
+
 export function decideBreakEven(
   pos: BePosition,
   opts: { spread: number; minStopDist: number; requireR?: number; initialRisk?: number | null },

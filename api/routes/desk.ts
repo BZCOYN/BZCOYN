@@ -14,7 +14,7 @@ import {
 import { publicBot, startBot, stopBot, updateBotTarget, resetSession, getSession, breakEvenAll, emergencyShutdown, positionStrategy, positionGrade, updateDeskLimits, closeAllDeskPositions, allowDeskSignal, denyDeskSignal } from "../bzcoyn/tickwireBot";
 import { cachedLoad, invalidateCache } from "../bzcoyn/cache";
 import { deskAnalysisCached, emptyDeskAnalysis } from "../bzcoyn/deskAnalysis";
-import { deskChartPayload } from "../bzcoyn/coynChart";
+import { deskChartPayload, deskChartQuote } from "../bzcoyn/coynChart";
 import { decisionForPosition, publicDecision } from "../bzcoyn/coynDecision";
 import type { TickwireBase } from "../bzcoyn/tickwire";
 
@@ -247,6 +247,12 @@ route.get("/chart", async (c) => {
   return c.json(payload);
 });
 
+route.get("/chart/quote", async (c) => {
+  const pair = String(c.req.query("pair") || "FXVOL20");
+  const tf = String(c.req.query("tf") || "5m");
+  return c.json(await deskChartQuote(pair, tf));
+});
+
 route.get("/state", async (c) => {
   try {
     const useFs = fiveSocketConfigured();
@@ -275,9 +281,9 @@ route.post("/bot/start", async (c) => {
 });
 
 route.post("/bot/emergency", async (c) => {
-  const b = await c.req.json().catch(() => ({})) as { confirm?: unknown };
-  if (b.confirm !== "EMERGENCY") return c.json({ error: "Type EMERGENCY to confirm shutdown." }, 400);
-  const r = await emergencyShutdown();
+  const b = await c.req.json().catch(() => ({})) as { confirm?: unknown; closePositions?: unknown };
+  if (b.confirm !== "EMERGENCY" && b.confirm !== "ACCEPT") return c.json({ error: "Accept emergency shutdown to continue." }, 400);
+  const r = await emergencyShutdown(b.closePositions === true);
   invalidateCache("desk:");
   return c.json(r);
 });
