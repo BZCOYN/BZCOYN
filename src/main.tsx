@@ -11,6 +11,9 @@ import { BrowserRouter } from "react-router";
 import "./index.css";
 import { TRPCProvider } from "@/providers/trpc";
 import App from "./App.tsx";
+import { stripRefreshParam } from "@/lib/hardRefresh";
+
+stripRefreshParam();
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {

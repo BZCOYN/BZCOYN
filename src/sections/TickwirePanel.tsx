@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Play, Square } from "lucide-react";
+import { Play, RefreshCw, Square } from "lucide-react";
 import { apiFetch, fmtNum } from "@/lib/api";
 import type { DeskBot, DeskPairAnalysis, DeskSnapshot, DeskTfBias, DeskTfName } from "@/lib/deskTypes";
 import { idleReason } from "@/lib/idleReason";
+import { hardRefreshDesk } from "@/lib/hardRefresh";
 
 export const DEFAULT_PAIRS = ["FXVOL20", "FXVOL60", "FLIPX4", "FLIPX5"] as const;
 const TF_ORDER: DeskTfName[] = ["D", "H4", "H1", "M30", "M15", "M5"];
@@ -103,6 +104,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [safetyConfirm, setSafetyConfirm] = useState("");
   const [clock, setClock] = useState(joburgClock);
+  const [refreshing, setRefreshing] = useState(false);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const shownLot = live && bot?.lotSize ? String(bot.lotSize) : lot;
   const savedLoss = bot?.dailyLossAmount ?? 0;
@@ -260,9 +262,24 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
           </div>
           <div className="text-right">
             <p className="font-mono text-[12px] text-white/80">{clock}</p>
-            <span className={`mt-1 inline-block rounded-full border px-2.5 py-1 text-[11px] ${live ? "border-blue-500/50 text-blue-400" : "border-white/15 text-white/50"}`}>
-              {live ? "Running" : "Idle"}
-            </span>
+            <div className="mt-1 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => {
+                  setRefreshing(true);
+                  void hardRefreshDesk();
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1 text-[11px] text-white/75 disabled:opacity-50"
+                title="Hard refresh the whole screen"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+              <span className={`inline-block rounded-full border px-2.5 py-1 text-[11px] ${live ? "border-blue-500/50 text-blue-400" : "border-white/15 text-white/50"}`}>
+                {live ? "Running" : "Idle"}
+              </span>
+            </div>
           </div>
         </header>
 
