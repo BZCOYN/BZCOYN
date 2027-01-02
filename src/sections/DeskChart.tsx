@@ -7,6 +7,7 @@ type Overlay = {
   trendline: { aIndex: number; bIndex: number; aPrice: number; bPrice: number; brokenAt: number | null; touches: Array<{ i: number; price: number; meaningful: boolean }> } | null;
   zones: Array<{ lo: number; hi: number; label: string }>;
   marks: Array<{ kind: string; i: number; price: number; label: string }>;
+  lines?: Array<{ kind: string; price: number; from: number; label: string }>;
   summary?: string;
 };
 type Level = {
@@ -201,6 +202,12 @@ export default function DeskChart() {
         hi = Math.max(hi, level.price);
       }
     }
+    for (const structure of data?.overlays?.lines ?? []) {
+      if (Number.isFinite(structure.price)) {
+        lo = Math.min(lo, structure.price);
+        hi = Math.max(hi, structure.price);
+      }
+    }
     for (const t of data?.trades ?? []) {
       for (const px of [t.openPrice, t.stopLoss, t.takeProfit, t.tp1, t.tp2]) {
         if (px != null && Number.isFinite(px)) {
@@ -273,16 +280,40 @@ export default function DeskChart() {
 
     const line = data?.overlays?.trendline;
     if (line) {
-      ctx.strokeStyle = line.brokenAt != null ? "#e15b64" : "rgba(241,245,249,0.85)";
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = line.brokenAt != null ? "#e15b64" : "#f8fafc";
+      ctx.lineWidth = 2;
       ctx.beginPath();
       const start = Math.max(0, line.aIndex);
+      let started = false;
       for (let i = start; i < candles.length; i++) {
         const px = lineAt(line.aIndex, line.aPrice, line.bIndex, line.bPrice, i);
-        if (i === start) ctx.moveTo(xOf(i), yOf(px));
-        else ctx.lineTo(xOf(i), yOf(px));
+        const y = yOf(px);
+        if (y < padT - 8 || y > padT + plotH + 8) continue;
+        if (!started) {
+          ctx.moveTo(xOf(i), y);
+          started = true;
+        } else ctx.lineTo(xOf(i), y);
       }
       ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "9px sans-serif";
+      ctx.fillText(line.brokenAt != null ? "Trendline broken" : "Trendline", padL + 4, padT + 12);
+    }
+    for (const structure of data?.overlays?.lines ?? []) {
+      const y = yOf(structure.price);
+      if (y < padT || y > padT + plotH) continue;
+      const from = Math.max(0, Math.min(candles.length - 1, structure.from));
+      ctx.strokeStyle = structure.kind === "qml" ? "#f8fafc" : structure.kind === "choch" ? "#93c5fd" : "#fca5a5";
+      ctx.setLineDash(structure.kind === "qml" ? [] : [4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xOf(from), y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "9px sans-serif";
+      ctx.fillText(structure.label, Math.min(padL + plotW - 36, xOf(from) + 4), y - 3);
     }
 
     const recent = (data?.overlays?.marks ?? []).filter((m) => m.i >= candles.length - 70).slice(-12);

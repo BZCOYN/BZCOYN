@@ -35,7 +35,12 @@ describe("timeframe bias", () => {
   });
 
   it("returns null when there are not enough bars", () => {
-    expect(timeframeBias(path([90, 102], 3_600_000).slice(0, 8))).toBeNull();
+    expect(timeframeBias(path([90, 102], 3_600_000).slice(0, 6))).toBeNull();
+  });
+
+  it("still gives a direction when swing structure is mixed but price moved", () => {
+    const bars = path([100, 104, 101, 103, 99, 106], 900_000);
+    expect(timeframeBias(bars)).toBe("bull");
   });
 
   it("builds H4 and daily bars from hourly candles", () => {
