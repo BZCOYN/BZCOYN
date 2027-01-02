@@ -21,6 +21,10 @@ The robot now uses **only Eagle Way** for scalping (stop-flip HFT is no longer t
 
 5. **Target** is a short scalp (about 1.5R or the next opposite swing). No HFT. No pending stop-flip pair.
 
+## Chart levels
+
+The desk chart draws horizontal lines, not rectangles, where higher-timeframe price touched and turned. Weekly, daily and H4 levels count repeated wick touches and repeated body closes in the same area. One touch is not a level. These lines show where price is coming from and the next area it can travel toward. They are chart context. CP Structure still decides entries.
+
 ## Code
 
 - `api/bzcoyn/eagleWay.ts` — pure functions: `higherTimeframeTrend`, `findZones`, `eagleWaySignal`.

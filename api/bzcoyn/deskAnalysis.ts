@@ -4,7 +4,7 @@
  */
 import { cachedLoad, peekCache } from "./cache";
 import { DEFAULT_WATCH_PAIRS, PAIR_LABELS } from "./coynTrade";
-import { emptyFrames, framesFromBars, type TfBias, type TfName } from "./tfBias";
+import { emptyFrames, framesFromBars, timeframeBias, type TfBias, type TfName } from "./tfBias";
 import { resolveBrokerSymbol, tickwireConfig, tickwireConfigured, tw } from "./tickwire";
 import { getMarketCached } from "./tickwireTrading";
 import type { Bar } from "./syntxStrategies";
@@ -43,9 +43,9 @@ function closedOnly(bars: Bar[], spanMs: number, now = Date.now()): Bar[] {
   return bars.filter((b) => Number.isFinite(b.timeMs) && b.timeMs + spanMs <= now - 250).sort((a, b) => a.timeMs - b.timeMs);
 }
 
-async function loadClosed(symbol: string, tf: "1m" | "5m" | "15m" | "1h", limit: number): Promise<Bar[]> {
+async function loadClosed(symbol: string, tf: "1m" | "5m" | "15m" | "1h" | "1d", limit: number): Promise<Bar[]> {
   const id = tickwireConfig().accountId;
-  const span = tf === "1m" ? 60_000 : tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : 3_600_000;
+  const span = tf === "1m" ? 60_000 : tf === "5m" ? 300_000 : tf === "15m" ? 900_000 : tf === "1d" ? 86_400_000 : 3_600_000;
   const rows = await cachedLoad(
     `tw:candles:${id}:${symbol}:${tf}:${limit}`,
     20_000,
@@ -68,13 +68,16 @@ async function pairRow(base: TickwireBase): Promise<DeskPairAnalysis> {
   const bid = market?.quote?.bid ?? null;
   const ask = market?.quote?.ask ?? null;
   if (!symbol) return { pair: base, label, bid, ask, frames: emptyFrames() };
-  const [m1, m5, m15, h1] = await Promise.all([
+  const [m1, m5, m15, h1, d1] = await Promise.all([
     loadClosed(symbol, "1m", 180).catch(() => [] as Bar[]),
     loadClosed(symbol, "5m", 400).catch(() => [] as Bar[]),
     loadClosed(symbol, "15m", 200).catch(() => [] as Bar[]),
     loadClosed(symbol, "1h", 800).catch(() => [] as Bar[]),
+    loadClosed(symbol, "1d", 120).catch(() => [] as Bar[]),
   ]);
-  return { pair: base, label, bid, ask, frames: framesFromBars(m5, m15, h1, m1) };
+  const frames = framesFromBars(m5, m15, h1, m1);
+  if (d1.length >= 20) frames.D = timeframeBias(d1);
+  return { pair: base, label, bid, ask, frames };
 }
 
 async function loadAnalysis(): Promise<DeskAnalysis> {

@@ -3,13 +3,15 @@
  * Missing data stays empty. Never invents candles or trade markers.
  */
 import { analyzeChartBars } from "./coynChartMarks";
+import { findHorizontalLevels, mergeHorizontalLevels } from "./eagleLevels";
+import { h1Bias } from "./coynStructure";
 import { decisionForBase, decisionForPosition, publicDecision } from "./coynDecision";
 import { DEFAULT_WATCH_PAIRS, PAIR_LABELS } from "./coynTrade";
 import { feedConfigured, feedMissingReason, loadFeedBars, loadFeedQuote, loadFormingCandle, mergeLiveCandle, resolveFeedSymbol } from "./marketFeed";
 import { getPositionsCached } from "./tickwireTrading";
 import { baseOfBrokerSymbol } from "./tickwire";
 
-export type ChartTf = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
+export type ChartTf = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d" | "1w";
 
 function spanOf(tf: ChartTf): number {
   if (tf === "1m") return 60_000;
@@ -18,11 +20,12 @@ function spanOf(tf: ChartTf): number {
   if (tf === "30m") return 1_800_000;
   if (tf === "1h") return 3_600_000;
   if (tf === "4h") return 14_400_000;
-  return 86_400_000;
+  if (tf === "1d") return 86_400_000;
+  return 7 * 86_400_000;
 }
 
 function parseTf(tfRaw: string): ChartTf {
-  return tfRaw === "1m" || tfRaw === "15m" || tfRaw === "30m" || tfRaw === "1h" || tfRaw === "4h" || tfRaw === "1d" ? tfRaw : "5m";
+  return tfRaw === "1m" || tfRaw === "15m" || tfRaw === "30m" || tfRaw === "1h" || tfRaw === "4h" || tfRaw === "1d" || tfRaw === "1w" ? tfRaw : "5m";
 }
 
 export async function deskChartQuote(pairRaw: string, tfRaw: string) {
@@ -73,6 +76,17 @@ export async function deskChartPayload(pairRaw: string, tfRaw: string) {
       return { pair, label, timeframe: tf, available: false, reason: "No candles returned by the market feed.", candles: [], overlays: null, quote: null, trades: [], summary: null };
     }
     const overlays = analyzeChartBars(candles);
+    const [h4, d1, w1] = await Promise.all([
+      loadFeedBars(symbol, "4h", 240).catch(() => []),
+      loadFeedBars(symbol, "1d", 180).catch(() => []),
+      loadFeedBars(symbol, "1w", 80).catch(() => []),
+    ]);
+    const levels = mergeHorizontalLevels([
+      findHorizontalLevels(h4, "H4"),
+      findHorizontalLevels(d1, "D1"),
+      findHorizontalLevels(w1, "W1"),
+    ]);
+    const dailyBias = h1Bias(d1);
     const positions = await getPositionsCached(1_500).catch(() => []);
     const trades = positions
       .filter((p) => (baseOfBrokerSymbol(p.symbol) || p.symbol) === pair)
@@ -101,6 +115,8 @@ export async function deskChartPayload(pairRaw: string, tfRaw: string) {
       quote,
       trades,
       summary: overlays.summary,
+      levels,
+      dailyBias,
       spanMs: spanOf(tf),
       live: Boolean(quote),
       mode: quote ? "live" : "historical",
