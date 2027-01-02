@@ -323,17 +323,24 @@ export default function DeskChart() {
       ctx.fillText(structure.label, Math.min(padL + plotW - 36, xOf(from) + 4), y - 3);
     }
 
-    const recent = (data?.overlays?.marks ?? []).filter((m) => m.i >= candles.length - 70 && m.label !== "Touch" && m.label !== "Break").slice(-8);
+    const recent = (data?.overlays?.marks ?? []).filter((m) => m.i >= candles.length - 70 && m.label !== "Touch" && m.label !== "Break").slice(-6);
     ctx.font = "9px sans-serif";
-    const used: number[] = [];
+    const used: Array<{ x: number; y: number }> = [];
     for (const mark of recent) {
       if (mark.i < 0 || mark.i >= candles.length) continue;
       const x = xOf(mark.i);
       let y = yOf(mark.price);
+      if (y < padT || y > padT + plotH) continue;
       const above = mark.kind === "swing-high" || mark.kind === "hs" || mark.label === "HH" || mark.label === "LH" || mark.label === "Head" || mark.label.includes("shoulder") || mark.label === "Liq high";
       y = above ? y - 5 : y + 12;
-      while (used.some((u) => Math.abs(u - y) < 10)) y += above ? -10 : 10;
-      used.push(y);
+      let guard = 0;
+      while (used.some((u) => Math.abs(u.y - y) < 11 && Math.abs(u.x - x) < 46) && guard < 6) {
+        y += above ? -11 : 11;
+        guard += 1;
+      }
+      if (y < padT + 8 || y > padT + plotH - 4) continue;
+      if (used.some((u) => Math.abs(u.y - y) < 11 && Math.abs(u.x - x) < 46)) continue;
+      used.push({ x, y });
       ctx.fillStyle = "#f8fafc";
       ctx.fillText(mark.label, Math.min(width - padR - 8, Math.max(2, x - 10)), y);
     }

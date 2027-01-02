@@ -82,10 +82,28 @@ async function pairRow(base: TickwireBase): Promise<DeskPairAnalysis> {
   return { pair: base, label, bid, ask, frames };
 }
 
+function keepKnownFrames(next: DeskAnalysis, prev: DeskAnalysis | null): DeskAnalysis {
+  if (!prev) return next;
+  return {
+    computedAt: next.computedAt,
+    pairs: next.pairs.map((row) => {
+      const old = prev.pairs.find((p) => p.pair === row.pair);
+      if (!old) return row;
+      const frames = { ...row.frames };
+      for (const tf of Object.keys(frames) as Array<keyof typeof frames>) {
+        if (frames[tf] == null && old.frames[tf] != null) frames[tf] = old.frames[tf];
+      }
+      return { ...row, bid: row.bid ?? old.bid, ask: row.ask ?? old.ask, frames };
+    }),
+  };
+}
+
 async function loadAnalysis(): Promise<DeskAnalysis> {
   if (!tickwireConfigured()) return EMPTY;
+  const key = `desk:mtf:${tickwireConfig().accountId}`;
+  const prev = peekCache<DeskAnalysis>(key)?.value ?? null;
   const pairs = await Promise.all(DEFAULT_WATCH_PAIRS.map((pair) => pairRow(pair)));
-  return { computedAt: new Date().toISOString(), pairs };
+  return keepKnownFrames({ computedAt: new Date().toISOString(), pairs }, prev);
 }
 
 export function emptyDeskAnalysis(): DeskAnalysis {
@@ -97,6 +115,6 @@ export async function deskAnalysisCached(): Promise<DeskAnalysis> {
   if (!tickwireConfigured()) return EMPTY;
   const key = `desk:mtf:${tickwireConfig().accountId}`;
   const hit = peekCache<DeskAnalysis>(key);
-  void cachedLoad(key, 15_000, loadAnalysis, { timeoutMs: 11_000, staleForMs: 120_000, swr: true }).catch(() => undefined);
+  void cachedLoad(key, 15_000, loadAnalysis, { timeoutMs: 25_000, staleForMs: 180_000, swr: true }).catch(() => undefined);
   return hit?.value ?? EMPTY;
 }
