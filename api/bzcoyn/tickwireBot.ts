@@ -49,6 +49,7 @@ export const bot = {
   maxMarginUsagePct: DEFAULT_ACCOUNT_RISK.maxMarginUsagePct,
   maxDailyLossPct: DEFAULT_ACCOUNT_RISK.maxDailyLossPct,
   dailyLossAmount: 0,
+  maxSymbols: 4,
   lossBaselineEquity: 0,
   dayStartEquity: 0,
   dayKey: "",
@@ -84,7 +85,7 @@ function persist() {
     startedAt: bot.startedAt, target: bot.target, targetBase: bot.targetBase, lotSize: bot.lotSize, autoLot: bot.autoLot, orders: bot.orders, accountFp: bot.accountFp,
     pairStrategies: bot.pairStrategies, maxOpenLots: 0, maxMarginUsagePct: bot.maxMarginUsagePct, liveEnabled: bot.liveEnabled,
     multiOrder: bot.multiOrder, gradeOrders: bot.gradeOrders,
-    dailyLossAmount: bot.dailyLossAmount, lossBaselineEquity: bot.lossBaselineEquity,
+    dailyLossAmount: bot.dailyLossAmount, maxSymbols: bot.maxSymbols, lossBaselineEquity: bot.lossBaselineEquity,
     dayKey: bot.dayKey, dayStartEquity: bot.dayStartEquity,
   });
 }
@@ -121,6 +122,7 @@ export function publicBot() {
     targetHit: bot.targetHit,
     floatingProfit: Number(bot.floatingProfit.toFixed(2)),
     dailyLossAmount: bot.dailyLossAmount,
+    maxSymbols: bot.maxSymbols,
     pending: publicPendingSignals().map((p) => ({ base: p.base, side: p.side, grade: p.grade, label: p.label })),
   };
 }
@@ -138,7 +140,11 @@ function johannesburgDayKey(now = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
 
-export async function updateDeskLimits(dailyLossAmount: number, profitTarget: number, equity: number) {
+export async function updateDeskLimits(dailyLossAmount: number, profitTarget: number, equity: number, maxSymbolsRaw?: unknown) {
+  if (maxSymbolsRaw !== undefined) {
+    const n = Number(maxSymbolsRaw);
+    if (Number.isInteger(n) && n >= 1 && n <= 4) bot.maxSymbols = n;
+  }
   const loss = Number.isFinite(dailyLossAmount) && dailyLossAmount > 0 ? Number(dailyLossAmount.toFixed(2)) : 0;
   const target = Number.isFinite(profitTarget) && profitTarget > 0 ? Number(profitTarget.toFixed(2)) : 0;
   const equityNow = await liveEquity(equity);
@@ -721,6 +727,7 @@ export async function tick() {
       equity: Number(v.info.equity) || 0,
       margin: Number(v.info.margin) || 0,
       dailyLossAmount: bot.dailyLossAmount,
+      maxSymbols: bot.maxSymbols || 4,
       lossBaselineEquity: bot.lossBaselineEquity || bot.dayStartEquity || Number(v.info.equity) || 0,
       profitTarget: bot.target,
       profitBaseline: bot.targetBase || 0,
@@ -770,6 +777,7 @@ export function startTickwireBotLoop() {
       const sameAccount = v.accountFp === curFp;
       if (sameAccount) {
         bot.dailyLossAmount = typeof v.dailyLossAmount === "number" ? v.dailyLossAmount : 0;
+        bot.maxSymbols = typeof v.maxSymbols === "number" && v.maxSymbols >= 1 && v.maxSymbols <= 4 ? v.maxSymbols : 4;
         bot.lossBaselineEquity = typeof v.lossBaselineEquity === "number" ? v.lossBaselineEquity : 0;
         bot.dayKey = typeof v.dayKey === "string" ? v.dayKey : bot.dayKey;
         bot.dayStartEquity = typeof v.dayStartEquity === "number" ? v.dayStartEquity : bot.dayStartEquity;
@@ -791,6 +799,7 @@ export function startTickwireBotLoop() {
         bot.target = typeof v.target === "number" ? v.target : 0;
         bot.targetBase = typeof v.targetBase === "number" ? v.targetBase : 0;
         bot.dailyLossAmount = typeof v.dailyLossAmount === "number" ? v.dailyLossAmount : 0;
+        bot.maxSymbols = typeof v.maxSymbols === "number" && v.maxSymbols >= 1 && v.maxSymbols <= 4 ? v.maxSymbols : 4;
         bot.lossBaselineEquity = typeof v.lossBaselineEquity === "number" ? v.lossBaselineEquity : 0;
         bot.dayKey = typeof v.dayKey === "string" ? v.dayKey : bot.dayKey;
         bot.dayStartEquity = typeof v.dayStartEquity === "number" ? v.dayStartEquity : bot.dayStartEquity;

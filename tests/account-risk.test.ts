@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exposureAllows, tradingAllowed } from "../api/bzcoyn/accountRisk";
+import { exposureAllows, symbolsAllow, tradingAllowed } from "../api/bzcoyn/accountRisk";
 
 describe("account protection", () => {
   it("allows demo always and live only when enabled", () => {
@@ -14,5 +14,9 @@ describe("account protection", () => {
     expect(exposureAllows({ openLots: 0.2, addLots: 0.1, maxOpenLots: 1, margin: 40, equity: 100, maxMarginUsagePct: 30, openCount: 1, maxPositions: 3 }).ok).toBe(false);
     expect(exposureAllows({ openLots: 0.2, addLots: 0.1, maxOpenLots: 1, margin: 10, equity: 100, maxMarginUsagePct: 30, openCount: 3, maxPositions: 3 }).ok).toBe(false);
     expect(exposureAllows({ openLots: 5, addLots: 5, maxOpenLots: 0, margin: 90, equity: 100, maxMarginUsagePct: 0, openCount: 1, maxPositions: 3 }).ok).toBe(true);
+  });
+
+  it("defaults the global symbol cap to the current four-pair desk", () => {
+    expect(symbolsAllow({ openBases: [], pendingBases: [], nextBase: "FXVOL20", maxSymbols: 4 }).ok).toBe(true);
   });
 });

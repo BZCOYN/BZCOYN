@@ -53,7 +53,7 @@ export default function UserApp() {
             stats: snap.stats,
             broker: snap.broker,
             analysis: snap.analysis,
-            bot: { running: snap.bot.running, phase: snap.bot.phase, status: snap.bot.status, pending: snap.bot.pending, log: snap.bot.log, dailyLossAmount: snap.bot.dailyLossAmount, target: snap.bot.target, lastTickAt: snap.bot.lastTickAt, lastScanAt: snap.bot.lastScanAt },
+            bot: { running: snap.bot.running, phase: snap.bot.phase, status: snap.bot.status, pending: snap.bot.pending, log: snap.bot.log, dailyLossAmount: snap.bot.dailyLossAmount, maxSymbols: snap.bot.maxSymbols, target: snap.bot.target, lastTickAt: snap.bot.lastTickAt, lastScanAt: snap.bot.lastScanAt },
           });
           if (!prev || signature(prev) !== signature(s)) {
             setSnapshot(s);

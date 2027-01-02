@@ -30,6 +30,7 @@ export interface DeskBot {
   targetHit: boolean;
   floatingProfit: number;
   dailyLossAmount?: number;
+  maxSymbols?: number;
   pending?: Array<{ base: string; side: "buy" | "sell"; grade: string; label: string }>;
 }
 
@@ -58,6 +59,17 @@ export interface DeskPosition {
   strategy?: string | null;
   grade?: string | null;
   comment?: string | null;
+  decision?: {
+    grade?: string;
+    trigger?: string;
+    confirmations?: string[];
+    text?: string;
+    tp1?: number;
+    tp2?: number;
+    targetReason?: string;
+    stopReason?: string;
+    closeReason?: string | null;
+  } | null;
 }
 
 export type DeskTfName = "D" | "H4" | "H1" | "M30" | "M15" | "M5";

@@ -18,6 +18,8 @@ Clean MT5 automated scalping/intraday web app for **XAUUSD and BTCUSD**. On the 
 - [`docs/API_AND_SECRETS.md`](docs/API_AND_SECRETS.md) — environment variable names and secret handling
 - [`docs/TESTING_AND_DEPLOYMENT.md`](docs/TESTING_AND_DEPLOYMENT.md) — tests, worker setup and demo testing gate
 - [`docs/REFERENCE_BOT_WORKFLOW.md`](docs/REFERENCE_BOT_WORKFLOW.md) — observed review of the 4 reference Drive videos
+- [`docs/COYN_STRUCTURE_SPEC.md`](docs/COYN_STRUCTURE_SPEC.md) — CP Structure rules
+- [`docs/COYN_IMPROVEMENT_PLAN.md`](docs/COYN_IMPROVEMENT_PLAN.md) — inspection, staged plan and chosen defaults
 
 Rules for AI builders are in `AGENTS.md`; verified results/pending work are in `HANDOVER.md`. Markdown never executes trades or enforces risk — server code does.
 
