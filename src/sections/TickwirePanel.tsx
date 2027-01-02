@@ -310,7 +310,9 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
                 {analysis.map((row) => (
                   <div key={row.pair} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <p className="w-[72px] shrink-0 text-[11px] text-white/70">{row.label}</p>
-                    {TF_ORDER.map((tf) => {
+                    {TF_ORDER.every((tf) => (row.frames?.[tf] ?? null) == null) ? (
+                      <span className="text-[11px] text-white/40">Reading</span>
+                    ) : TF_ORDER.map((tf) => {
                       const bias = row.frames?.[tf] ?? null;
                       const tone = bias === "bull" ? "text-blue-400" : bias === "bear" ? "text-red-400" : "text-white/25";
                       return (

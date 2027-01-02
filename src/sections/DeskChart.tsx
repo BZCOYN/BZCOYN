@@ -323,7 +323,7 @@ export default function DeskChart() {
       ctx.fillText(structure.label, Math.min(padL + plotW - 36, xOf(from) + 4), y - 3);
     }
 
-    const recent = (data?.overlays?.marks ?? []).filter((m) => m.i >= candles.length - 70 && m.label !== "Touch" && m.label !== "Break").slice(-6);
+    const recent = (data?.overlays?.marks ?? []).filter((m) => m.i >= candles.length - 70 && m.label !== "Touch" && m.label !== "Break" && m.label !== "QML" && m.label !== "BOS" && m.label !== "CHoCH").slice(-6);
     ctx.font = "9px sans-serif";
     const used: Array<{ x: number; y: number }> = [];
     for (const mark of recent) {
