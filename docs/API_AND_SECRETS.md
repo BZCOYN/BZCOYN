@@ -17,3 +17,5 @@ Encrypted DB key storage: AES-256-GCM with random 12-byte IV and SHA-256-derived
 
 ## Tickwire
 See `docs/TICKWIRE.md` for the required `TICKWIRE_*` variables, routes, demo-only rules and the webhook contract.
+
+`BROKER_PROVIDER` defaults to `tickwire`. Leave it there while Tickwire is the live feed. A later broker subscription can be named in `BROKER_PROVIDER`, with `BROKER_API_KEY` and `BROKER_ACCOUNT_ID` reserved for that adapter. Those names do not replace the current Tickwire keys.

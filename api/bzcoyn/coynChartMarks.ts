@@ -13,11 +13,19 @@ export interface ChartMark {
   label: string;
 }
 
+export interface ChartLine {
+  kind: "qml" | "bos" | "choch" | "neckline";
+  price: number;
+  from: number;
+  label: string;
+}
+
 export interface ChartAnalysis {
   swings: Array<{ i: number; price: number; kind: "high" | "low" }>;
   trendline: ReturnType<typeof findTrendline>;
   zones: Array<{ lo: number; hi: number; label: string }>;
   marks: ChartMark[];
+  lines: ChartLine[];
   summary: string;
 }
 
@@ -60,19 +68,22 @@ function structureMarks(bars: Bar[]): { marks: ChartMark[]; summary: string } {
   return { marks, summary };
 }
 
-function qmlMarks(bars: Bar[]): ChartMark[] {
+function qmlMarks(bars: Bar[]): { marks: ChartMark[]; lines: ChartLine[] } {
   const sw = swingsOf(bars);
   const marks: ChartMark[] = [];
+  const lines: ChartLine[] = [];
   for (let n = 0; n + 3 < sw.length; n++) {
     const a = sw[n], b = sw[n + 1], c = sw[n + 2], d = sw[n + 3];
     if (a.kind === "high" && b.kind === "low" && c.kind === "high" && d.kind === "low" && c.price > a.price && bars[d.i]?.close < b.price) {
       marks.push({ kind: "QML", i: a.i, price: a.price, label: "QML" });
+      lines.push({ kind: "qml", price: a.price, from: a.i, label: "QML" });
     }
     if (a.kind === "low" && b.kind === "high" && c.kind === "low" && d.kind === "high" && c.price < a.price && bars[d.i]?.close > b.price) {
       marks.push({ kind: "QML", i: a.i, price: a.price, label: "QML" });
+      lines.push({ kind: "qml", price: a.price, from: a.i, label: "QML" });
     }
   }
-  return marks.slice(-2);
+  return { marks: marks.slice(-2), lines: lines.slice(-2) };
 }
 
 function liquidityMarks(bars: Bar[]): ChartMark[] {
@@ -112,6 +123,7 @@ function hsMarks(bars: Bar[]): ChartMark[] {
   for (let n = 0; n + 2 < highs.length; n++) {
     const ls = highs[n], head = highs[n + 1], rs = highs[n + 2];
     if (!(head.price > ls.price && rs.price < head.price)) continue;
+    if (Math.abs(ls.price - rs.price) > 0.45 * (head.price - Math.min(ls.price, rs.price))) continue;
     marks.push({ kind: "hs", i: ls.i, price: ls.price, label: "Left shoulder" });
     marks.push({ kind: "hs", i: head.i, price: head.price, label: "Head" });
     marks.push({ kind: "hs", i: rs.i, price: rs.price, label: "Right shoulder" });
@@ -119,6 +131,7 @@ function hsMarks(bars: Bar[]): ChartMark[] {
   for (let n = 0; n + 2 < lows.length; n++) {
     const ls = lows[n], head = lows[n + 1], rs = lows[n + 2];
     if (!(head.price < ls.price && rs.price > head.price)) continue;
+    if (Math.abs(ls.price - rs.price) > 0.45 * (Math.max(ls.price, rs.price) - head.price)) continue;
     marks.push({ kind: "ihs", i: ls.i, price: ls.price, label: "Left shoulder" });
     marks.push({ kind: "ihs", i: head.i, price: head.price, label: "Head" });
     marks.push({ kind: "ihs", i: rs.i, price: rs.price, label: "Right shoulder" });
@@ -167,7 +180,7 @@ function chochBosMarks(bars: Bar[]): ChartMark[] {
 
 export function analyzeChartBars(bars: Bar[]): ChartAnalysis {
   if (bars.length < 30) {
-    return { swings: [], trendline: null, zones: [], marks: [], summary: "Need more candles for structure." };
+    return { swings: [], trendline: null, zones: [], marks: [], lines: [], summary: "Need more candles for structure." };
   }
   const last = bars.length - 1;
   const atr = atrOf(bars);
@@ -176,12 +189,23 @@ export function analyzeChartBars(bars: Bar[]): ChartAnalysis {
   const sellLine = findTrendline(bars, sw, "sell", last, atr);
   const buyLine = findTrendline(bars, sw, "buy", last, atr);
   const line = (sellLine?.brokenAt != null ? sellLine : null) || (buyLine?.brokenAt != null ? buyLine : null) || sellLine || buyLine;
+  const qml = qmlMarks(bars);
+  const breaks = chochBosMarks(bars).slice(-4);
   const marks = [
     ...structure.marks.slice(-8),
     ...hsMarks(bars).slice(-6),
-    ...chochBosMarks(bars).slice(-4),
-    ...qmlMarks(bars),
+    ...breaks,
+    ...qml.marks,
     ...liquidityMarks(bars),
+  ];
+  const lines: ChartLine[] = [
+    ...qml.lines,
+    ...breaks.map((mark) => ({
+      kind: mark.label === "CHoCH" ? "choch" as const : "bos" as const,
+      price: mark.price,
+      from: mark.i,
+      label: mark.label,
+    })),
   ];
   if (line) {
     for (const t of line.touches.filter((x) => x.meaningful).slice(-4)) {
@@ -195,11 +219,6 @@ export function analyzeChartBars(bars: Bar[]): ChartAnalysis {
     const half = 0.15 * atr;
     return { lo: s.body - half, hi: s.body + half, label: s.kind === "high" ? "Supply" : "Demand" };
   });
-  const rangeHigh = Math.max(...bars.slice(-40).map((b) => b.high));
-  const rangeLow = Math.min(...bars.slice(-40).map((b) => b.low));
-  const mid = (rangeHigh + rangeLow) / 2;
-  zones.push({ lo: mid, hi: rangeHigh, label: "Premium" });
-  zones.push({ lo: rangeLow, hi: mid, label: "Discount" });
   let summary = structure.summary;
   if (line?.brokenAt != null) summary += line.kind === "rising" ? " · rising trendline broken" : " · falling trendline broken";
   else if (line) summary += line.kind === "rising" ? " · rising trendline" : " · falling trendline";
@@ -208,6 +227,7 @@ export function analyzeChartBars(bars: Bar[]): ChartAnalysis {
     trendline: line,
     zones,
     marks,
+    lines,
     summary,
   };
 }

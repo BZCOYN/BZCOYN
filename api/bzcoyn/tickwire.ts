@@ -177,7 +177,7 @@ export const tw = {
   symbols: (id: string, timeoutMs = 10_000) => twCall<string[]>(`${acct(id)}/symbols`, { timeoutMs }),
   price: (id: string, symbol: string, timeoutMs = 7_000) => twCall<TwPrice>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/current-price`, { timeoutMs }),
   spec: (id: string, symbol: string, timeoutMs = 8_000) => twCall<TwSpec>(`${acct(id)}/symbols/${encodeURIComponent(symbol)}/specification`, { timeoutMs }),
-  candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "1h", limit = 100, timeoutMs = 8_000) =>
+  candles: (id: string, symbol: string, timeframe: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d" | "1w", limit = 100, timeoutMs = 8_000) =>
     withHistoricalSlot(() => twCall<TwCandle[]>(`${acct(id)}/historical-market-data/symbols/${encodeURIComponent(symbol)}/timeframes/${timeframe}/candles?limit=${Math.min(1000, Math.max(1, limit))}`, { timeoutMs })),
   positions: async (id: string, timeoutMs = 7_000) => {
     const raw = await twCall<unknown>(`${acct(id)}/positions?includeDeals=false`, { timeoutMs });

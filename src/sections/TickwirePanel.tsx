@@ -44,10 +44,10 @@ function joburgClock() {
   return new Date().toLocaleTimeString("en-GB", { timeZone: "Africa/Johannesburg", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function biasWord(bias: DeskTfBias | null | undefined) {
-  if (bias === "bull") return "BULL";
-  if (bias === "bear") return "BEAR";
-  return "—";
+function biasArrow(bias: DeskTfBias | null | undefined) {
+  if (bias === "bull") return "↑";
+  if (bias === "bear") return "↓";
+  return "·";
 }
 
 function isWeltrade(snapshot: DeskSnapshot | null) {
@@ -228,22 +228,19 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
   return (
     <div className="min-h-100dvh bg-black text-white">
       <div className="mx-auto w-full max-w-[1440px] px-3 pb-6 pt-3 lg:px-5">
-        <header className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2.5">
+        <header className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <img src="/brand/coyn-logo.png" alt="COYN POWER" className="h-9 w-9 shrink-0 object-contain" />
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold tracking-wide">COYN POWER 1.0</p>
-              <p className="text-[10px] uppercase tracking-[0.18em] text-white/45">{fresh ? "Live" : "Connecting"}</p>
-            </div>
+            <p className="whitespace-nowrap text-[13px] font-semibold tracking-wide sm:text-sm">COYN POWER 1.0</p>
+            <span className="shrink-0 text-[10px] uppercase tracking-[0.16em] text-white/55">{fresh ? "Live" : "Connecting"}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <p className="font-mono text-[12px] text-white/80">{clock}</p>
-            <button type="button" disabled={refreshing} onClick={() => { setRefreshing(true); void hardRefreshDesk(); }} className="inline-flex items-center gap-1 rounded-full border border-white/15 px-2.5 py-1 text-[11px] text-white/75 disabled:opacity-50">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <p className="hidden font-mono text-[12px] text-white/80 sm:block">{clock}</p>
+            <button type="button" aria-label="Refresh" disabled={refreshing} onClick={() => { setRefreshing(true); void hardRefreshDesk(); }} className="inline-flex items-center gap-1 rounded-full border border-white/15 px-2 py-1 text-[11px] text-white/75 disabled:opacity-50 sm:px-2.5">
               <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
-              Refresh
+              <span className="hidden sm:inline">Refresh</span>
             </button>
             <button type="button" onClick={() => setEmergencyOpen(true)} className="rounded-full border border-red-500/50 px-2.5 py-1 text-[11px] text-red-400">Emergency</button>
-            <span className={`inline-block rounded-full border px-2.5 py-1 text-[11px] ${live ? "border-blue-500/50 text-blue-400" : "border-white/15 text-white/50"}`}>{live ? "Running" : "Idle"}</span>
           </div>
         </header>
 
@@ -263,7 +260,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
         )}
 
         <section className="mt-3 rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
             <div>
               <p className="text-[10px] uppercase tracking-wider text-white/40">Balance</p>
               <p className="font-mono text-sm font-semibold">{money(figures?.balance, figures?.currency)}</p>
@@ -271,14 +268,6 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
             <div>
               <p className="text-[10px] uppercase tracking-wider text-white/40">Equity</p>
               <p className="font-mono text-sm font-semibold text-blue-400">{money(figures?.equity, figures?.currency)}</p>
-            </div>
-            <div>
-              <p className="text-[10px] uppercase tracking-wider text-white/40">Open P&L</p>
-              <p className={`font-mono text-sm font-semibold ${pnlColor}`}>{money(floating, figures?.currency)}</p>
-            </div>
-            <div>
-              <p className="text-[10px] uppercase tracking-wider text-white/40">Daily P&L</p>
-              <p className={`font-mono text-sm font-semibold ${(stats?.todayNetProfit ?? 0) >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(stats?.todayNetProfit, figures?.currency)}</p>
             </div>
             <div>
               <p className="text-[10px] uppercase tracking-wider text-white/40">Risk</p>
@@ -290,7 +279,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
             </div>
           </div>
           <div className="mt-2 flex items-center gap-2 text-[11px] text-white/50">
-            {weltrade && <img src="/brand/weltrade-logo.svg" alt="Weltrade" className="h-4 w-auto" />}
+            {weltrade && <img src="/brand/weltrade-mark.svg" alt="" className="h-5 w-5 shrink-0 object-contain" />}
             <p>{snapshot?.broker?.login ? `#${snapshot.broker.login}` : "Account"} · {snapshot?.broker?.server || "Linked"} · {snapshot?.broker?.connected ? "connected" : "checking"}{snapshot?.broker?.isDemo ? " · demo" : ""}</p>
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-white/60 sm:grid-cols-4">
@@ -314,23 +303,22 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
             <DeskChart />
             <section className="rounded-2xl border border-white/10 bg-[#0b0b0b] p-3">
               <div className="flex items-baseline justify-between">
-                <h2 className="text-sm font-semibold">Multi-timeframe</h2>
+                <h2 className="text-sm font-semibold">Direction</h2>
                 <span className="text-[10px] uppercase tracking-wider text-white/35">Closed bars</span>
               </div>
-              <div className="mt-2 grid grid-cols-7 text-center text-[9px] uppercase tracking-wider text-white/35">
-                {TF_ORDER.map((tf) => <span key={tf}>{tf}</span>)}
-              </div>
-              <div className="mt-1 space-y-1.5">
+              <div className="mt-2 space-y-2">
                 {analysis.map((row) => (
-                  <div key={row.pair} className="grid grid-cols-[72px_1fr] items-center gap-2">
-                    <p className="text-[11px] text-white/70">{row.label}</p>
-                    <div className="grid grid-cols-7 text-center">
-                      {TF_ORDER.map((tf) => {
-                        const bias = row.frames?.[tf] ?? null;
-                        const tone = bias === "bull" ? "text-blue-400" : bias === "bear" ? "text-red-400" : "text-white/25";
-                        return <span key={tf} className={`font-mono text-[10px] ${tone}`}>{biasWord(bias)}</span>;
-                      })}
-                    </div>
+                  <div key={row.pair} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <p className="w-[72px] shrink-0 text-[11px] text-white/70">{row.label}</p>
+                    {TF_ORDER.map((tf) => {
+                      const bias = row.frames?.[tf] ?? null;
+                      const tone = bias === "bull" ? "text-blue-400" : bias === "bear" ? "text-red-400" : "text-white/25";
+                      return (
+                        <span key={tf} className={`font-mono text-[11px] ${tone}`}>
+                          {tf} {biasArrow(bias)}
+                        </span>
+                      );
+                    })}
                   </div>
                 ))}
               </div>
@@ -371,7 +359,9 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
                   <button type="button" onClick={() => void closeAll()} className="rounded-lg border border-red-500/40 px-2 py-1 text-[11px] text-red-400">Close all</button>
                 </div>
               </div>
-              <p className={`mt-1 font-mono text-sm ${pnlColor}`}>Floating {money(floating, figures?.currency)}</p>
+              {positions.length >= 2 && (
+                <p className={`mt-1 font-mono text-sm ${pnlColor}`}>{money(floating, figures?.currency)}</p>
+              )}
               {beNote && <p className="mt-1 text-[11px] text-white/60">{beNote}</p>}
               <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
                 {grouped.length === 0 && <p className="text-xs text-white/40">No open trades.</p>}
@@ -387,7 +377,7 @@ export default function TickwirePanel({ snapshot, fresh, dataError, onRefresh, o
                           <span className="text-sm font-semibold">{name} · {rows.length} {rows.length === 1 ? "order" : "orders"}</span>
                           <span className="mt-0.5 block text-[10px] text-white/55">{lots.toFixed(2)} lot · BE {beCount}/{rows.length} · SL {rows.every((p) => p.stopLoss != null) ? "set" : "missing"}</span>
                         </span>
-                        <span className={`font-mono text-sm ${pnl >= 0 ? "text-blue-400" : "text-red-400"}`}>{money(pnl, figures?.currency)}</span>
+                        <span className={`font-mono text-sm ${pnl >= 0 ? "text-blue-400" : "text-red-400"}`}>{rows.length >= 2 ? money(pnl, figures?.currency) : money(rows[0].netProfit, figures?.currency)}</span>
                       </button>
                       {open && rows.map((p) => (
                         <div key={p.id} className="mt-1 flex items-center justify-between text-[11px]">

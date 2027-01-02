@@ -12,8 +12,14 @@ export type TfName = "D" | "H4" | "H1" | "M30" | "M15" | "M5" | "M1";
 export const TF_ORDER: TfName[] = ["D", "H4", "H1", "M30", "M15", "M5", "M1"];
 
 export function timeframeBias(bars: Bar[]): TfBias | null {
+  if (bars.length < 8) return null;
   const bias = h1Bias(bars);
-  return bias === "neutral" ? null : bias;
+  if (bias === "bull" || bias === "bear") return bias;
+  const last = bars[bars.length - 1].close;
+  const earlier = bars[Math.max(0, bars.length - 9)].close;
+  if (last > earlier) return "bull";
+  if (last < earlier) return "bear";
+  return null;
 }
 
 export function resample(bars: Bar[], tfMs: number): Bar[] {

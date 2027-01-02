@@ -7,7 +7,17 @@ type Overlay = {
   trendline: { aIndex: number; bIndex: number; aPrice: number; bPrice: number; brokenAt: number | null; touches: Array<{ i: number; price: number; meaningful: boolean }> } | null;
   zones: Array<{ lo: number; hi: number; label: string }>;
   marks: Array<{ kind: string; i: number; price: number; label: string }>;
+  lines?: Array<{ kind: string; price: number; from: number; label: string }>;
   summary?: string;
+};
+type Level = {
+  price: number;
+  timeframe: "H4" | "D1" | "W1";
+  touches: number;
+  wickTouches: number;
+  bodyCloses: number;
+  kind: "support" | "resistance";
+  label: string;
 };
 type TradeMark = {
   id: string;
@@ -29,6 +39,8 @@ type ChartPayload = {
   quote: { bid: number; ask: number } | null;
   trades: TradeMark[];
   summary?: string | null;
+  levels?: Level[];
+  dailyBias?: "bull" | "bear" | "neutral";
   live?: boolean;
   mode?: string;
   spanMs?: number;
@@ -48,14 +60,17 @@ const PAIRS = [
   { id: "FLIPX4", label: "FlipX 4" },
   { id: "FLIPX5", label: "FlipX 5" },
 ] as const;
-const TFS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"] as const;
+const TFS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
 
 function lineAt(i1: number, p1: number, i2: number, p2: number, i: number) {
   if (i2 === i1) return p2;
   return p1 + ((p2 - p1) * (i - i1)) / (i2 - i1);
 }
 
-function timeLabel(ms: number) {
+function timeLabel(ms: number, tf: string) {
+  if (tf === "1d" || tf === "1w") {
+    return new Date(ms).toLocaleString("en-GB", { timeZone: "Africa/Johannesburg", day: "2-digit", month: "short" });
+  }
   return new Date(ms).toLocaleString("en-GB", { timeZone: "Africa/Johannesburg", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
@@ -66,6 +81,14 @@ function countdown(spanMs: number, openMs: number) {
   const h = Math.floor(m / 60);
   if (h > 0) return `${h}:${String(m % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
   return `${m}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function priceDigits(price: number) {
+  const abs = Math.abs(price);
+  if (abs >= 1000) return 2;
+  if (abs >= 100) return 2;
+  if (abs >= 10) return 3;
+  return 5;
 }
 
 function applyLive(candles: Candle[], quote: { bid: number; ask: number } | null, forming: Candle | null, spanMs: number): Candle[] {
@@ -85,6 +108,13 @@ function applyLive(candles: Candle[], quote: { bid: number; ask: number } | null
   return next;
 }
 
+function biasWord(bias: ChartPayload["dailyBias"]) {
+  if (bias === "bull") return "bullish";
+  if (bias === "bear") return "bearish";
+  if (bias === "neutral") return "range";
+  return "unavailable";
+}
+
 export default function DeskChart() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [pair, setPair] = useState<(typeof PAIRS)[number]["id"]>("FXVOL20");
@@ -97,7 +127,7 @@ export default function DeskChart() {
     let stopped = false;
     const load = async () => {
       try {
-        const next = await apiFetch<ChartPayload>(`/api/desk/chart?pair=${pair}&tf=${tf}`, { timeoutMs: 10_000 });
+        const next = await apiFetch<ChartPayload>(`/api/desk/chart?pair=${pair}&tf=${tf}`, { timeoutMs: 12_000 });
         if (!stopped) {
           setData(next);
           setError(null);
@@ -148,24 +178,36 @@ export default function DeskChart() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = "#000000";
+    ctx.fillStyle = "#07090c";
     ctx.fillRect(0, 0, width, height);
     if (!candles.length) {
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = "#d7dde6";
       ctx.font = "12px sans-serif";
       ctx.fillText("Chart disconnected.", 12, 28);
-      ctx.fillStyle = "rgba(255,255,255,0.7)";
+      ctx.fillStyle = "rgba(215,221,230,0.7)";
       ctx.fillText("Waiting for broker candles.", 12, 46);
       return;
     }
-    const padL = 6;
-    const padR = 62;
-    const padT = 16;
-    const padB = 22;
+    const padL = 8;
+    const padR = 68;
+    const padT = 14;
+    const padB = 24;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
     let lo = Math.min(...candles.map((c) => c.low));
     let hi = Math.max(...candles.map((c) => c.high));
+    for (const level of data?.levels ?? []) {
+      if (Number.isFinite(level.price)) {
+        lo = Math.min(lo, level.price);
+        hi = Math.max(hi, level.price);
+      }
+    }
+    for (const structure of data?.overlays?.lines ?? []) {
+      if (Number.isFinite(structure.price)) {
+        lo = Math.min(lo, structure.price);
+        hi = Math.max(hi, structure.price);
+      }
+    }
     for (const t of data?.trades ?? []) {
       for (const px of [t.openPrice, t.stopLoss, t.takeProfit, t.tp1, t.tp2]) {
         if (px != null && Number.isFinite(px)) {
@@ -174,75 +216,145 @@ export default function DeskChart() {
         }
       }
     }
+    const pad = (hi - lo) * 0.06 || 1;
+    lo -= pad;
+    hi += pad;
     if (!(hi > lo)) hi = lo + 1;
     const xOf = (i: number) => padL + ((i + 0.5) / candles.length) * plotW;
     const yOf = (price: number) => padT + ((hi - price) / (hi - lo)) * plotH;
-    const overlays = data?.overlays;
-    if (overlays?.zones) {
-      for (const z of overlays.zones.slice(-4)) {
-        ctx.fillStyle = z.label === "Supply" || z.label === "Premium" ? "rgba(239,68,68,0.10)" : "rgba(59,130,246,0.10)";
-        const y1 = yOf(z.hi);
-        const y2 = yOf(z.lo);
-        ctx.fillRect(padL, Math.min(y1, y2), plotW, Math.max(2, Math.abs(y2 - y1)));
-      }
+    const digits = priceDigits((hi + lo) / 2);
+
+    ctx.strokeStyle = "rgba(148,163,184,0.12)";
+    ctx.lineWidth = 1;
+    for (let n = 0; n <= 5; n++) {
+      const y = padT + (plotH * n) / 5;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+      const price = hi - ((hi - lo) * n) / 5;
+      ctx.fillStyle = "rgba(203,213,225,0.72)";
+      ctx.font = "10px monospace";
+      ctx.fillText(price.toFixed(digits), width - padR + 6, y + 3);
     }
-    const cw = Math.max(2, plotW / candles.length - 1);
+    const timeStep = Math.max(1, Math.floor(candles.length / 4));
+    ctx.fillStyle = "rgba(203,213,225,0.62)";
+    ctx.font = "9px sans-serif";
+    for (let i = 0; i < candles.length; i += timeStep) {
+      const label = timeLabel(candles[i].timeMs, data?.timeframe || tf);
+      ctx.fillText(label, Math.min(width - padR - 54, Math.max(padL, xOf(i) - 18)), height - 7);
+    }
+
+    for (const level of data?.levels ?? []) {
+      const y = yOf(level.price);
+      if (y < padT || y > padT + plotH) continue;
+      ctx.strokeStyle = level.timeframe === "W1" ? "rgba(250,250,250,0.72)" : level.timeframe === "D1" ? "rgba(226,232,240,0.55)" : "rgba(148,163,184,0.45)";
+      ctx.setLineDash(level.timeframe === "H4" ? [5, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(241,245,249,0.88)";
+      ctx.font = "9px sans-serif";
+      ctx.fillText(level.label, padL + 4, Math.max(padT + 10, y - 3));
+    }
+
+    const slot = plotW / candles.length;
+    const cw = Math.max(1.6, Math.min(9, slot * 0.62));
     candles.forEach((c, i) => {
       const up = c.close >= c.open;
-      ctx.strokeStyle = up ? "#3b82f6" : "#ef4444";
-      ctx.fillStyle = up ? "#3b82f6" : "#ef4444";
+      const color = up ? "#3d8bfd" : "#e15b64";
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 1;
       const x = xOf(i);
       ctx.beginPath();
       ctx.moveTo(x, yOf(c.high));
       ctx.lineTo(x, yOf(c.low));
       ctx.stroke();
-      ctx.fillRect(x - cw / 2, yOf(Math.max(c.open, c.close)), cw, Math.max(1, yOf(Math.min(c.open, c.close)) - yOf(Math.max(c.open, c.close))));
+      const top = yOf(Math.max(c.open, c.close));
+      const body = Math.max(1.2, yOf(Math.min(c.open, c.close)) - top);
+      ctx.fillRect(x - cw / 2, top, cw, body);
     });
-    const line = overlays?.trendline;
+
+    const line = data?.overlays?.trendline;
     if (line) {
-      ctx.strokeStyle = line.brokenAt != null ? "#ef4444" : "#ffffff";
+      ctx.strokeStyle = line.brokenAt != null ? "#e15b64" : "#f8fafc";
+      ctx.lineWidth = 2;
       ctx.beginPath();
       const start = Math.max(0, line.aIndex);
+      let started = false;
       for (let i = start; i < candles.length; i++) {
         const px = lineAt(line.aIndex, line.aPrice, line.bIndex, line.bPrice, i);
-        if (i === start) ctx.moveTo(xOf(i), yOf(px));
-        else ctx.lineTo(xOf(i), yOf(px));
+        const y = yOf(px);
+        if (y < padT - 8 || y > padT + plotH + 8) continue;
+        if (!started) {
+          ctx.moveTo(xOf(i), y);
+          started = true;
+        } else ctx.lineTo(xOf(i), y);
       }
       ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "9px sans-serif";
+      ctx.fillText(line.brokenAt != null ? "Trendline broken" : "Trendline", padL + 4, padT + 12);
     }
-    const recent = (overlays?.marks ?? []).filter((m) => m.i >= candles.length - 80).slice(-14);
+    for (const structure of data?.overlays?.lines ?? []) {
+      const y = yOf(structure.price);
+      if (y < padT || y > padT + plotH) continue;
+      const from = Math.max(0, Math.min(candles.length - 1, structure.from));
+      ctx.strokeStyle = structure.kind === "qml" ? "#f8fafc" : structure.kind === "choch" ? "#93c5fd" : "#fca5a5";
+      ctx.setLineDash(structure.kind === "qml" ? [] : [4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xOf(from), y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "9px sans-serif";
+      ctx.fillText(structure.label, Math.min(padL + plotW - 36, xOf(from) + 4), y - 3);
+    }
+
+    const recent = (data?.overlays?.marks ?? []).filter((m) => m.i >= candles.length - 70).slice(-12);
     ctx.font = "9px sans-serif";
-    ctx.fillStyle = "#ffffff";
+    const used: number[] = [];
     for (const mark of recent) {
       if (mark.i < 0 || mark.i >= candles.length) continue;
       const x = xOf(mark.i);
-      const y = yOf(mark.price);
+      let y = yOf(mark.price);
       const above = mark.kind === "swing-high" || mark.kind === "hs" || mark.label === "HH" || mark.label === "LH" || mark.label === "Head" || mark.label.includes("shoulder") || mark.label === "Liq high";
-      ctx.fillText(mark.label, Math.min(width - padR - 4, Math.max(2, x - 10)), above ? y - 4 : y + 11);
+      y = above ? y - 5 : y + 12;
+      while (used.some((u) => Math.abs(u - y) < 10)) y += above ? -10 : 10;
+      used.push(y);
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText(mark.label, Math.min(width - padR - 8, Math.max(2, x - 10)), y);
     }
+
     for (const trade of data?.trades ?? []) {
-      const color = trade.side === "buy" ? "#3b82f6" : "#ef4444";
+      const color = trade.side === "buy" ? "#3d8bfd" : "#e15b64";
       drawLevel(ctx, yOf(trade.openPrice), padL, padL + plotW, color, trade.side.toUpperCase());
-      if (trade.stopLoss != null) drawLevel(ctx, yOf(trade.stopLoss), padL, padL + plotW, "#ef4444", "SL");
+      if (trade.stopLoss != null) drawLevel(ctx, yOf(trade.stopLoss), padL, padL + plotW, "#e15b64", "SL");
       if (trade.tp1 != null) drawLevel(ctx, yOf(trade.tp1), padL, padL + plotW, "#93c5fd", "TP1");
-      if ((trade.tp2 ?? trade.takeProfit) != null) drawLevel(ctx, yOf((trade.tp2 ?? trade.takeProfit)!), padL, padL + plotW, "#3b82f6", "TP2");
+      if ((trade.tp2 ?? trade.takeProfit) != null) drawLevel(ctx, yOf((trade.tp2 ?? trade.takeProfit)!), padL, padL + plotW, "#3d8bfd", "TP2");
     }
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "10px monospace";
-    ctx.fillText(hi.toFixed(2), width - 58, padT + 8);
-    ctx.fillText(lo.toFixed(2), width - 58, height - padB + 4);
+
     if (data?.quote?.bid != null) {
       const y = yOf(data.quote.bid);
-      ctx.fillStyle = "#3b82f6";
-      ctx.fillRect(width - 60, y - 7, 58, 14);
-      ctx.fillStyle = "#000000";
-      ctx.fillText(data.quote.bid.toFixed(2), width - 58, y + 4);
+      ctx.strokeStyle = "rgba(61,139,253,0.7)";
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#3d8bfd";
+      ctx.fillRect(width - padR + 2, y - 8, padR - 4, 16);
+      ctx.fillStyle = "#041018";
+      ctx.font = "10px monospace";
+      ctx.fillText(data.quote.bid.toFixed(digits), width - padR + 6, y + 4);
     }
-    ctx.fillStyle = "rgba(255,255,255,0.75)";
-    ctx.font = "9px sans-serif";
-    ctx.fillText(timeLabel(candles[0].timeMs), padL, height - 6);
-    ctx.fillText(timeLabel(candles[candles.length - 1].timeMs), Math.max(padL, width - padR - 86), height - 6);
-  }, [data, error, tick]);
+  }, [data, error, tick, tf]);
 
   const last = data?.candles?.[data.candles.length - 1];
   const span = data?.spanMs || 300_000;
@@ -266,8 +378,9 @@ export default function DeskChart() {
           <button key={name} type="button" onClick={() => setTf(name)} className={`rounded-lg border px-2 py-1 text-[11px] ${tf === name ? "border-white/40 text-white" : "border-white/15 text-white/45"}`}>{name}</button>
         ))}
       </div>
-      <canvas ref={canvasRef} className="mt-2 h-[280px] w-full rounded-xl bg-black lg:h-[420px]" />
+      <canvas ref={canvasRef} className="mt-2 h-[280px] w-full rounded-xl bg-[#07090c] lg:h-[420px]" />
       <p className="mt-1 text-[10px] text-white">{status}</p>
+      <p className="text-[10px] text-white">{data?.label || PAIRS.find((p) => p.id === pair)?.label || pair} · Daily bias {biasWord(data?.dailyBias)}{data?.levels?.length ? ` · ${data.levels.length} horizontal levels` : ""}</p>
       {data?.summary && <p className="text-[10px] text-white">{data.pair} · {data.timeframe} · {data.summary}</p>}
     </section>
   );
@@ -281,7 +394,7 @@ function drawLevel(ctx: CanvasRenderingContext2D, y: number, x1: number, x2: num
   ctx.lineTo(x2, y);
   ctx.stroke();
   ctx.setLineDash([]);
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = "#f8fafc";
   ctx.font = "9px monospace";
   ctx.fillText(label, x2 + 3, y + 3);
 }
